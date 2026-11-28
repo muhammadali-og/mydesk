@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MyDesk</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0e1116">
+<meta name="color-scheme" content="dark">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MyDesk">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="login" class="screen" hidden>
+  <form id="loginForm" autocomplete="on">
+    <img class="logo" src="icon.svg" alt="" width="72" height="72">
+    <h1>MyDesk</h1>
+    <p class="sub" id="loginSub">Remote desktop</p>
+    <input type="password" id="pw" name="password" autocomplete="current-password" placeholder="Password" required>
+    <button type="submit" id="loginBtn" class="btn primary big">Sign in</button>
+    <p id="loginErr" class="err" role="alert"></p>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <div id="stage" tabindex="0">
+    <div id="wrap"><canvas id="screen" width="16" height="9"></canvas></div>
+  </div>
+
+  <div id="banner" hidden></div>
+  <div id="reconnect" hidden><div class="spinner"></div><span>Reconnecting&hellip;</span></div>
+  <div id="toasts" aria-live="polite"></div>
+
+  <button id="fab" type="button" aria-label="Open toolbar"><span></span><span></span><span></span></button>
+
+  <div id="sheet" hidden>
+    <div class="sheet-head">
+      <div id="status" class="status">Connecting&hellip;</div>
+      <button id="sheetClose" type="button" class="btn icon" aria-label="Close toolbar">&times;</button>
+    </div>
+    <div id="tools" class="tools"></div>
+
+    <section id="p-quality" class="panel" hidden>
+      <div class="row" id="qualityRow"></div>
+    </section>
+
+    <section id="p-monitor" class="panel" hidden>
+      <div class="row" id="monitorRow"></div>
+    </section>
+
+    <section id="p-keys" class="panel" hidden>
+      <div class="row" id="modRow"></div>
+      <div class="row" id="keyRow1"></div>
+      <div class="row" id="keyRow2"></div>
+      <div class="row"><button type="button" id="fnToggle" class="btn small">F1&ndash;F12 &#9662;</button></div>
+      <div class="row" id="fnRow" hidden></div>
+      <div class="row" id="shortRow"></div>
+    </section>
+
+    <section id="p-clip" class="panel" hidden>
+      <div class="row"><button type="button" id="clipGet" class="btn">Get PC clipboard</button><button type="button" id="clipCopy" class="btn">Copy to phone</button></div>
+      <textarea id="clipOut" rows="3" placeholder="PC clipboard appears here" spellcheck="false"></textarea>
+      <textarea id="clipIn" rows="3" placeholder="Text to send to the PC" spellcheck="false"></textarea>
+      <div class="row"><button type="button" id="clipPaste" class="btn">Paste from phone</button><button type="button" id="clipSend" class="btn primary">Send to PC</button></div>
+    </section>
+
+    <section id="p-files" class="panel" hidden>
+      <div class="row crumbs" id="crumbs"></div>
+      <div class="row">
+        <button type="button" id="filesUp" class="btn small">Up</button>
+        <button type="button" id="filesRefresh" class="btn small">Refresh</button>
+        <button type="button" id="filesUpload" class="btn small primary">Upload</button>
+        <input type="file" id="fileInput" multiple hidden>
+      </div>
+      <div id="upProg" class="prog" hidden><div id="upBar"></div><span id="upTxt"></span></div>
+      <div id="fileList" class="filelist"></div>
+    </section>
+  </div>
+
+  <textarea id="kbd" aria-hidden="true" tabindex="-1" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

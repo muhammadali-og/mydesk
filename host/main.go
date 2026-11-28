@@ -1,0 +1,368 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func main() {
+	var (
+		port        = flag.Int("port", 7777, "port to listen on")
+		bind        = flag.String("bind", "0.0.0.0", "address to bind (use 127.0.0.1 with -tunnel to hide from LAN)")
+		setPassword = flag.Bool("set-password", false, "prompt for a new access password and exit")
+		password    = flag.String("password", "", "set the access password non-interactively and exit")
+		tunnel      = flag.Bool("tunnel", false, "expose via a Cloudflare quick tunnel (needs cloudflared)")
+		useTLS      = flag.Bool("tls", false, "serve HTTPS with a self-signed certificate")
+		viewOnly    = flag.Bool("viewonly", false, "allow watching only; ignore all remote input")
+		noFiles     = flag.Bool("no-files", false, "disable file browsing/transfer")
+		logPath     = flag.String("log", "", "also write the log to this file")
+		background  = flag.Bool("background", false, "no console output; log to %AppData%\\MyDesk\\mydesk.log")
+		awake       = flag.Bool("keepawake", true, "prevent the PC from sleeping while MyDesk runs")
+		serverURL   = flag.String("server", "", "MyDesk server URL for ID-based access over the internet (saved)")
+		serverKey   = flag.String("server-key", "", "registration key of the MyDesk server, if it requires one (saved)")
+		devName     = flag.String("name", "", "device name shown to others (saved)")
+		noUI        = flag.Bool("noui", false, "don't open the control window at start")
+		lanMode     = flag.Bool("lan", true, "also serve the v1 LAN web app on -port")
+		svcCmd      = flag.String("service", "", "Windows service mode: install | uninstall (run as administrator); run = started by Windows")
+		machine     = flag.Bool("machine", false, "with -password/-set-password/-server/-server-key/-name: change the installed service's settings (as administrator)")
+		openUI      = flag.Bool("ui", false, "open the control window of the installed MyDesk service")
+		helper      = flag.Bool("service-helper", false, "internal: desktop helper started by the service")
+		pipeName    = flag.String("pipe", "", "internal: service pipe name")
+		svcPID      = flag.Int("svcpid", 0, "internal: service process ID")
+	)
+	flag.Parse()
+
+	switch {
+	case *helper:
+		if err := runHelper(*pipeName, *svcPID); err != nil {
+			fatal(nil, "%v", err)
+		}
+		return
+	case *svcCmd != "":
+		if err := serviceCommand(*svcCmd); err != nil {
+			fatal(nil, "%v", err)
+		}
+		return
+	case *openUI:
+		if err := openServiceUI(); err != nil {
+			fatal(nil, "%v", err)
+		}
+		return
+	}
+
+	var (
+		dir string
+		err error
+	)
+	if *machine {
+		if !isElevated() {
+			fatal(nil, "-machine changes the service settings: run this as administrator")
+		}
+		if dir, err = machineConfigDir(); err == nil {
+			err = prepareMachineDir(dir)
+		}
+	} else {
+		dir, err = configDir()
+	}
+	if err != nil {
+		fatal(nil, "config dir: %v", err)
+	}
+	var out io.Writer = os.Stdout
+	if *background {
+		out = io.Discard
+		if *logPath == "" {
+			*logPath = filepath.Join(dir, "mydesk.log")
+		}
+	}
+	var logW io.Writer = out
+	if *logPath != "" {
+		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			fatal(nil, "open log: %v", err)
+		}
+		defer f.Close()
+		logW = io.MultiWriter(out, f)
+	}
+	logger := log.New(logW, "", log.LstdFlags)
+
+	cfg, err := loadConfig(dir)
+	if err != nil {
+		fatal(logger, "%v", err)
+	}
+
+	switch {
+	case *password != "":
+		mustSetPassword(logger, cfg, *password)
+		fmt.Fprintln(out, "Password updated.")
+		return
+	case *setPassword:
+		fmt.Print("New access password (min 10 chars, visible while typing): ")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		mustSetPassword(logger, cfg, strings.TrimSpace(line))
+		fmt.Println("Password updated.")
+		return
+	}
+
+	// persistent settings given on the command line
+	if *serverURL != "" || *serverKey != "" || *devName != "" {
+		if *serverURL != "" {
+			if _, err := wsBase(*serverURL); err != nil {
+				fatal(logger, "-server: %v", err)
+			}
+			cfg.ServerURL = strings.TrimRight(*serverURL, "/")
+		}
+		if *serverKey != "" {
+			cfg.ServerKey = *serverKey
+		}
+		if *devName != "" {
+			cfg.DeviceName = cleanName(*devName)
+		}
+		if err := cfg.save(); err != nil {
+			fatal(logger, "save config: %v", err)
+		}
+	}
+	if *machine {
+		if *serverURL == "" && *serverKey == "" && *devName == "" {
+			fatal(nil, "-machine needs a setting: -password, -set-password, -server, -server-key or -name")
+		}
+		fmt.Fprintln(out, "Service settings saved; the service applies them within a few seconds.")
+		return
+	}
+
+	// The installed service already hosts this PC (same identity): show its
+	// control window instead of starting a second host.
+	if serviceRunning() {
+		if *background {
+			logger.Printf("the MyDesk service is running; not starting a user-mode host")
+			return
+		}
+		fmt.Fprintln(out, "The MyDesk service is running on this PC; opening its control window.")
+		fmt.Fprintln(out, "(To run MyDesk in user mode instead, uninstall the service: mydesk.exe -service uninstall)")
+		if err := openServiceUI(); err != nil {
+			fatal(nil, "%v", err)
+		}
+		return
+	}
+
+	// device identity: the server binds our ID to this key
+	var ident *identity
+	if len(cfg.IdentityKey) > 0 {
+		if ident, err = identityFromPKCS8(cfg.IdentityKey); err != nil {
+			fatal(logger, "identity key: %v", err)
+		}
+	} else {
+		if ident, err = newIdentity(); err != nil {
+			fatal(logger, "identity: %v", err)
+		}
+		if cfg.IdentityKey, err = ident.pkcs8(); err != nil {
+			fatal(logger, "identity: %v", err)
+		}
+		if err := cfg.save(); err != nil {
+			fatal(logger, "save config: %v", err)
+		}
+	}
+
+	generated := ""
+	if !cfg.hasPassword() && cfg.ServerURL == "" && cfg.NoP2P && *lanMode {
+		if *background {
+			fatal(logger, "no password set. Run once:  mydesk.exe -set-password")
+		}
+		generated = randomPassword(12)
+		mustSetPassword(logger, cfg, generated)
+	}
+
+	setDPIAware()
+	if *awake {
+		keepAwake()
+	}
+	auth := newAuthManager(cfg)
+	srv := newServer(auth, options{viewOnly: *viewOnly, noFiles: *noFiles, secureCk: *useTLS}, logger)
+	srv.ident = ident
+	srv.p2pID = deriveID(ident.spki)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	go auth.watchConfig(ctx)
+
+	srv.rv = newRendezvous(srv)
+	go srv.rv.run(ctx)
+	if !cfg.NoP2P {
+		srv.p2p = newP2PService(srv, srv.p2pID)
+		go srv.p2p.run(ctx)
+	}
+
+	if ui, err := startLocalUI(srv); err != nil {
+		logger.Printf("control window: %v", err)
+	} else {
+		srv.ui = ui
+		fmt.Fprintf(out, "  Control window: %s\n", ui.url()) // console only, never the log file
+		if !*noUI && !*background {
+			if err := ui.open(); err != nil {
+				logger.Printf("control window: %v", err)
+			}
+		}
+	}
+
+	printNetBanner(out, cfg, ident)
+	if !*lanMode {
+		fmt.Fprintln(out, "  LAN web app disabled (-lan=false). Press Ctrl+C to stop.")
+		<-ctx.Done()
+		return
+	}
+
+	ln, err := net.Listen("tcp", net.JoinHostPort(*bind, strconv.Itoa(*port)))
+	if err != nil {
+		fatal(logger, "listen on port %d: %v (is MyDesk already running?)", *port, err)
+	}
+	httpSrv := &http.Server{
+		Handler:           srv.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          log.New(io.Discard, "", 0), // silence TLS handshake noise
+	}
+	scheme := "http"
+	if *useTLS {
+		cert, err := loadOrCreateCert(dir)
+		if err != nil {
+			fatal(logger, "tls: %v", err)
+		}
+		httpSrv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		scheme = "https"
+	}
+
+	srv.lanURLs = printBanner(out, scheme, *bind, *port, generated, *viewOnly)
+	if *tunnel {
+		local := fmt.Sprintf("%s://127.0.0.1:%d", scheme, *port)
+		err := startTunnel(ctx, local, *useTLS, logger.Printf, func(u string) {
+			fmt.Fprintf(out, "\n  Internet URL (Cloudflare tunnel): %s\n", u)
+			printQR(out, u)
+			logger.Printf("tunnel ready: %s", u)
+		})
+		if err != nil {
+			logger.Printf("tunnel: %v", err)
+		} else {
+			fmt.Fprintln(out, "  Starting Cloudflare tunnel...")
+		}
+	}
+
+	go func() {
+		<-ctx.Done()
+		shCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shCtx)
+	}()
+	logger.Printf("MyDesk %s LAN app on %s://%s", version, scheme, ln.Addr())
+	if *useTLS {
+		err = httpSrv.ServeTLS(ln, "", "")
+	} else {
+		err = httpSrv.Serve(ln)
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fatal(logger, "server: %v", err)
+	}
+}
+
+// printNetBanner shows the ID-based (internet) access details.
+func printNetBanner(w io.Writer, cfg *Config, ident *identity) {
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "  ==============================================")
+	fmt.Fprintf(w, "   MyDesk %s\n", version)
+	fmt.Fprintln(w, "  ==============================================")
+	if cfg.NoP2P {
+		fmt.Fprintln(w, "  Serverless P2P mode is off (no_p2p in config).")
+	} else {
+		fmt.Fprintf(w, "  Your ID:     %s   (direct P2P, no server needed)\n", formatID(deriveID(ident.spki)))
+	}
+	if cfg.ServerURL != "" {
+		id := "(registering...)"
+		if cfg.DeviceID != "" {
+			id = formatID(cfg.DeviceID)
+		}
+		fmt.Fprintf(w, "  Server ID:   %s   via %s\n", id, cfg.ServerURL)
+	}
+	fmt.Fprintf(w, "  Fingerprint: %s\n", fingerprint(ident.spki))
+}
+
+func mustSetPassword(logger *log.Logger, cfg *Config, pw string) {
+	if err := cfg.setPassword(pw); err != nil {
+		fatal(logger, "%v", err)
+	}
+	if err := cfg.save(); err != nil {
+		fatal(logger, "save config: %v", err)
+	}
+}
+
+func printBanner(w io.Writer, scheme, bind string, port int, generated string, viewOnly bool) []string {
+	var urls []string
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "  ==============================================")
+	fmt.Fprintf(w, "   MyDesk %s - remote access to this PC\n", version)
+	fmt.Fprintln(w, "  ==============================================")
+	if generated != "" {
+		fmt.Fprintf(w, "\n  First run: your access password is   %s\n", generated)
+		fmt.Fprintln(w, "  (change it any time:  mydesk.exe -set-password)")
+	}
+	if viewOnly {
+		fmt.Fprintln(w, "\n  VIEW-ONLY mode: remote input is ignored.")
+	}
+	best := ""
+	if bind == "0.0.0.0" || bind == "" || bind == "::" {
+		fmt.Fprintln(w, "\n  Open on your phone:")
+		primary := primaryIP()
+		lanBest, tsBest := "", ""
+		for _, a := range localAddrs() {
+			u := fmt.Sprintf("%s://%s:%d", scheme, a.IP, port)
+			label := "LAN (other adapter)"
+			switch {
+			case a.Tailscale:
+				label = "Tailscale (works anywhere)"
+				tsBest = u
+			case a.IP == primary:
+				label = "LAN / home Wi-Fi"
+				lanBest = u
+			case lanBest == "" && primary == "":
+				label = "LAN"
+				lanBest = u
+			}
+			fmt.Fprintf(w, "    %-28s %s\n", label, u)
+		}
+		best = lanBest
+		if tsBest != "" {
+			best = tsBest
+		}
+	} else {
+		best = fmt.Sprintf("%s://%s:%d", scheme, bind, port)
+		urls = append(urls, best)
+		fmt.Fprintf(w, "\n  Listening on %s\n", best)
+	}
+	if best != "" {
+		fmt.Fprintln(w)
+		printQR(w, best)
+	}
+	fmt.Fprintln(w, "  Press Ctrl+C to stop.")
+	fmt.Fprintln(w)
+	return urls
+}
+
+func fatal(logger *log.Logger, format string, args ...any) {
+	if logger != nil {
+		logger.Printf("FATAL: "+format, args...)
+	} else {
+		fmt.Fprintf(os.Stderr, "FATAL: "+format+"\n", args...)
+	}
+	os.Exit(1)
+}

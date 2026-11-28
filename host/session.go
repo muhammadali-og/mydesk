@@ -1,0 +1,692 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"math"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+const (
+	maxInFlight    = 2
+	ackTimeout     = 3 * time.Second
+	secureCheckGap = time.Second
+	deskCheckGap   = 200 * time.Millisecond
+)
+
+type streamSettings struct {
+	Monitor int
+	Quality int
+	FPS     int
+	Scale   float64
+}
+
+// perms is what the remote side may do. Enforced here, on the host.
+type perms struct {
+	Input     bool `json:"input"`
+	Clipboard bool `json:"clipboard"`
+	Files     bool `json:"files"`
+}
+
+var (
+	fullPerms = perms{Input: true, Clipboard: true, Files: true}
+	viewPerms = perms{}
+)
+
+type clientMsg struct {
+	T       string          `json:"t"`
+	X       float64         `json:"x"`
+	Y       float64         `json:"y"`
+	B       int             `json:"b"`
+	N       int             `json:"n"`
+	Dx      float64         `json:"dx"`
+	Dy      float64         `json:"dy"`
+	S       string          `json:"s"`
+	K       json.RawMessage `json:"k"`
+	I       int             `json:"i"`
+	Seq     uint32          `json:"seq"`
+	Quality *int            `json:"quality"`
+	FPS     *int            `json:"fps"`
+	Scale   *float64        `json:"scale"`
+	Text    string          `json:"text"`
+	A       string          `json:"a"`
+	// file transfer
+	Rid  uint32 `json:"rid"`
+	Path string `json:"path"`
+	Dir  string `json:"dir"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+}
+
+// ---------- transports ----------
+
+// transport carries session messages: the v1 LAN WebSocket (JSON as text,
+// frames as binary) or the end-to-end encrypted MDP relay channel.
+type transport interface {
+	Recv(ctx context.Context) (inner byte, data []byte, err error)
+	SendJSON(ctx context.Context, v any) error
+	SendFrame(ctx context.Context, frame []byte) error
+	SendChunk(ctx context.Context, rid uint32, data []byte) error
+	Close()
+}
+
+type wsTransport struct{ ws *websocket.Conn }
+
+func (t wsTransport) Recv(ctx context.Context) (byte, []byte, error) {
+	for {
+		typ, data, err := t.ws.Read(ctx)
+		if err != nil {
+			return 0, nil, err
+		}
+		if typ == websocket.MessageText {
+			return innerJSON, data, nil
+		}
+	}
+}
+
+func (t wsTransport) SendJSON(ctx context.Context, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return t.ws.Write(ctx, websocket.MessageText, b)
+}
+
+func (t wsTransport) SendFrame(ctx context.Context, f []byte) error {
+	return t.ws.Write(ctx, websocket.MessageBinary, f)
+}
+
+func (t wsTransport) SendChunk(context.Context, uint32, []byte) error {
+	return errors.New("file chunks are not supported on the LAN transport")
+}
+
+func (t wsTransport) Close() { t.ws.CloseNow() }
+
+type mdpTransport struct {
+	ch *secureChannel
+}
+
+func (t mdpTransport) Recv(ctx context.Context) (byte, []byte, error) { return t.ch.Recv(ctx) }
+func (t mdpTransport) SendJSON(ctx context.Context, v any) error      { return t.ch.SendJSON(ctx, v) }
+func (t mdpTransport) SendFrame(ctx context.Context, f []byte) error {
+	return t.ch.Send(ctx, innerFrame, f)
+}
+func (t mdpTransport) SendChunk(ctx context.Context, rid uint32, data []byte) error {
+	b := make([]byte, 4+len(data))
+	b[0], b[1], b[2], b[3] = byte(rid), byte(rid>>8), byte(rid>>16), byte(rid>>24)
+	copy(b[4:], data)
+	return t.ch.Send(ctx, innerChunk, b)
+}
+func (t mdpTransport) Close() { t.ch.pipe.Close() }
+
+// ---------- session ----------
+
+type sessionInfo struct {
+	Name  string
+	IP    string
+	Relay bool
+	Perm  perms
+}
+
+type session struct {
+	srv   *server
+	tr    transport
+	sid   string
+	info  sessionInfo
+	since time.Time
+	ctx   context.Context
+	stop  context.CancelFunc
+
+	mu       sync.Mutex
+	settings streamSettings
+	mon      Monitor // monitor currently streamed (used for input mapping)
+	perm     perms
+
+	inFlight atomic.Int32
+	ackCh    chan struct{}
+	reconfig chan struct{}
+	forceKey atomic.Bool
+
+	fs       fsState
+	fsMu     sync.Mutex
+	fsw      fsWorker // service mode: impersonates the signed-in user
+	fsClosed bool     // closeFS ran: no file operation may run any more
+}
+
+var errFSClosed = errors.New("session is closing")
+
+// fsDo runs a file operation. In service mode the helper is SYSTEM, so file
+// operations run on a thread impersonating the signed-in user: remote file
+// access never gets more rights than that user has.
+func (ss *session) fsDo(fn func()) error {
+	if ss.srv.userFS == nil {
+		fn()
+		return nil
+	}
+	ss.fsMu.Lock()
+	if ss.fsClosed {
+		ss.fsMu.Unlock()
+		return errFSClosed
+	}
+	if ss.fsw == nil {
+		w, err := ss.srv.userFS()
+		if err != nil {
+			ss.fsMu.Unlock()
+			return err
+		}
+		ss.fsw = w
+	}
+	w := ss.fsw
+	ss.fsMu.Unlock()
+	w.do(fn)
+	return nil
+}
+
+// fsExisting runs fn on the worker if there is one. Without a worker nothing
+// was created on disk: in user mode fn runs directly (it has nothing to
+// touch); in service mode it is dropped, because running file code without
+// impersonation would run it as SYSTEM.
+func (ss *session) fsExisting(fn func()) {
+	ss.fsMu.Lock()
+	w := ss.fsw
+	ss.fsMu.Unlock()
+	if w != nil {
+		w.do(fn)
+	} else if ss.srv.userFS == nil {
+		fn()
+	}
+}
+
+// closeFS stops transfers, deletes partial uploads and ends the worker. The
+// worker stays set until cleanup has run, and fsClosed keeps a racing
+// readLoop from starting a new one.
+func (ss *session) closeFS() {
+	ss.fsMu.Lock()
+	ss.fsClosed = true
+	w := ss.fsw
+	ss.fsMu.Unlock()
+	if w == nil {
+		if ss.srv.userFS == nil {
+			ss.fs.cleanup()
+		}
+		return
+	}
+	w.do(ss.fs.cleanup)
+	w.stop() // do() after stop() is a no-op, so late messages are dropped
+}
+
+func newSID() string {
+	b := make([]byte, 9)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// runSession streams the screen and handles input until ctx ends or the
+// transport fails. It registers the session for the local control window.
+func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ss := &session{
+		srv: s, tr: tr, sid: newSID(), info: info, since: time.Now(), ctx: ctx, stop: cancel,
+		settings: streamSettings{Quality: 60, FPS: 15, Scale: 1},
+		perm:     info.Perm,
+		ackCh:    make(chan struct{}, 1),
+		reconfig: make(chan struct{}, 1),
+	}
+	s.addSession(ss)
+	defer s.removeSession(ss)
+	defer ss.closeFS()
+	s.logf("session start: %s (%s) perm=%+v", info.Name, info.IP, info.Perm)
+	defer s.logf("session end: %s (%s)", info.Name, info.IP)
+	go ss.readLoop()
+	ss.captureLoop()
+}
+
+func (ss *session) sendJSON(v any) {
+	wctx, cancel := context.WithTimeout(ss.ctx, 10*time.Second)
+	defer cancel()
+	if err := ss.tr.SendJSON(wctx, v); err != nil {
+		ss.stop()
+	}
+}
+
+func (ss *session) currentMon() Monitor {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	return ss.mon
+}
+
+func (ss *session) permissions() perms {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	p := ss.perm
+	if ss.srv.opts.viewOnly {
+		p.Input = false
+	}
+	if ss.srv.opts.noFiles {
+		p.Files = false
+	}
+	return p
+}
+
+// covers reports whether p grants nothing beyond a.
+func (a perms) covers(p perms) bool {
+	return (a.Input || !p.Input) && (a.Clipboard || !p.Clipboard) && (a.Files || !p.Files)
+}
+
+// setPerm is called from the local control window. With onlyReduce it
+// refuses (false) to grant anything not granted already.
+func (ss *session) setPerm(p perms, onlyReduce bool) bool {
+	ss.mu.Lock()
+	if onlyReduce && !ss.perm.covers(p) {
+		ss.mu.Unlock()
+		return false
+	}
+	ss.perm = p
+	ss.mu.Unlock()
+	if !p.Files {
+		ss.fsExisting(ss.fs.cleanup) // stop running downloads, delete partial uploads
+	}
+	ss.sendJSON(map[string]any{"t": "perm", "perm": ss.permissions()})
+	return true
+}
+
+// toScreen maps normalized (0..1) coordinates on the current monitor to
+// absolute virtual-desktop pixels.
+func toScreen(m Monitor, x, y float64) (int, int) {
+	x, y = clampF(x, 0, 1), clampF(y, 0, 1)
+	return m.X + int(math.Round(x*float64(m.W-1))), m.Y + int(math.Round(y*float64(m.H-1)))
+}
+
+func (ss *session) readLoop() {
+	defer ss.stop()
+	for ss.ctx.Err() == nil { // stop on bye/disconnect even if messages are queued
+		inner, data, err := ss.tr.Recv(ss.ctx)
+		if err != nil || ss.ctx.Err() != nil {
+			return
+		}
+		switch inner {
+		case innerJSON:
+			var m clientMsg
+			if json.Unmarshal(data, &m) == nil {
+				ss.handle(&m)
+			}
+		case innerChunk:
+			ss.fsExisting(func() { ss.handleUploadChunk(data) })
+		}
+	}
+}
+
+var inputMsgs = map[string]bool{
+	"mm": true, "md": true, "mu": true, "click": true, "wh": true, "text": true,
+	"key": true, "kd": true, "ku": true, "combo": true, "action": true,
+}
+
+func (ss *session) handle(m *clientMsg) {
+	switch m.T {
+	case "ack":
+		if ss.inFlight.Add(-1) < 0 {
+			ss.inFlight.Store(0)
+		}
+		select {
+		case ss.ackCh <- struct{}{}:
+		default:
+		}
+		return
+	case "mon", "cfg":
+		ss.mu.Lock()
+		if m.T == "mon" {
+			ss.settings.Monitor = m.I
+		} else {
+			if m.Quality != nil {
+				ss.settings.Quality = clampInt(*m.Quality, 10, 95)
+			}
+			if m.FPS != nil {
+				ss.settings.FPS = clampInt(*m.FPS, 1, 30)
+			}
+			if m.Scale != nil {
+				ss.settings.Scale = clampF(*m.Scale, 0.25, 1)
+			}
+		}
+		ss.mu.Unlock()
+		select {
+		case ss.reconfig <- struct{}{}:
+		default:
+		}
+		return
+	case "refresh":
+		ss.forceKey.Store(true)
+		return
+	case "bye":
+		ss.stop()
+		return
+	case "chat":
+		text := []rune(m.Text)
+		if len(text) > 0 {
+			if len(text) > 4000 {
+				text = text[:4000]
+			}
+			ss.srv.chat.add(ss.sid, ss.info.Name, "remote", string(text))
+		}
+		return
+	}
+
+	p := ss.permissions()
+	switch {
+	case inputMsgs[m.T]:
+		if p.Input {
+			ss.handleInput(m)
+		}
+	case m.T == "clipget" || m.T == "clipset":
+		if !p.Clipboard {
+			ss.sendJSON(map[string]string{"t": "error", "msg": "clipboard access is not permitted"})
+			return
+		}
+		ss.handleClipboard(m)
+	case len(m.T) > 3 && m.T[:3] == "fs_":
+		if !p.Files {
+			ss.sendJSON(map[string]any{"t": "fs_err", "rid": m.Rid, "error": "file access is not permitted"})
+			return
+		}
+		if err := ss.fsDo(func() { ss.handleFS(m) }); err != nil {
+			ss.sendJSON(map[string]any{"t": "fs_err", "rid": m.Rid, "error": "file access is unavailable: " + err.Error()})
+		}
+	}
+}
+
+func (ss *session) handleClipboard(m *clientMsg) {
+	if m.T == "clipget" {
+		text, err := getClipboardText()
+		if err != nil {
+			ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
+			return
+		}
+		ss.sendJSON(map[string]string{"t": "clip", "text": text})
+		return
+	}
+	if err := setClipboardText(m.Text); err != nil {
+		ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
+	}
+}
+
+func (ss *session) handleInput(m *clientMsg) {
+	if m.T == "action" && m.A == "cad" {
+		ss.ctrlAltDel()
+		return
+	}
+	if m.T == "combo" {
+		var ks []string
+		if json.Unmarshal(m.K, &ks) == nil && isCtrlAltDel(ks) {
+			ss.ctrlAltDel()
+			return
+		}
+	}
+	// In service mode injection must happen on a thread attached to the
+	// current input desktop (sign-in screen, UAC prompt ...).
+	onInputDesktop(func() { ss.injectInput(m) })
+}
+
+// isCtrlAltDel reports the Ctrl+Alt+Del combination, which SendInput cannot
+// produce (Windows only accepts it as a secure attention sequence).
+func isCtrlAltDel(keys []string) bool {
+	if len(keys) != 3 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, k := range keys {
+		seen[strings.ToLower(k)] = true
+	}
+	return seen["control"] && seen["alt"] && seen["delete"]
+}
+
+func (ss *session) ctrlAltDel() {
+	if ss.srv.sas == nil {
+		ss.sendJSON(map[string]string{"t": "error",
+			"msg": "Ctrl+Alt+Del needs MyDesk installed as a service on this PC (mydesk.exe -service install)"})
+		return
+	}
+	if err := ss.srv.sas(); err != nil {
+		ss.sendJSON(map[string]string{"t": "error", "msg": "Ctrl+Alt+Del failed: " + err.Error()})
+	}
+}
+
+func (ss *session) injectInput(m *clientMsg) {
+	switch m.T {
+	case "mm":
+		mouseMoveTo(toScreen(ss.currentMon(), m.X, m.Y))
+	case "md", "mu":
+		mouseButton(m.B, m.T == "md")
+	case "click":
+		mouseMoveTo(toScreen(ss.currentMon(), m.X, m.Y))
+		mouseClick(m.B, m.N)
+	case "wh":
+		mouseScroll(int(m.Dx), int(m.Dy))
+	case "text":
+		if len(m.S) <= 64<<10 {
+			typeText(m.S)
+		}
+	case "key", "kd", "ku":
+		var k string
+		if json.Unmarshal(m.K, &k) != nil || k == "" {
+			return
+		}
+		if m.T == "key" {
+			pressKey(k)
+		} else if kc, ok := resolveKey(k); ok {
+			keyEvent(kc, m.T == "kd")
+		}
+	case "combo":
+		var ks []string
+		if json.Unmarshal(m.K, &ks) == nil && len(ks) > 0 && len(ks) <= 6 {
+			keyCombo(ks)
+		}
+	case "action":
+		switch m.A {
+		case "lock":
+			lockWorkstation()
+		case "taskmgr":
+			keyCombo([]string{"Control", "Shift", "Escape"})
+		case "desktop":
+			keyCombo([]string{"Meta", "d"})
+		}
+	}
+}
+
+// waitForSlot blocks until fewer than maxInFlight frames are unacknowledged.
+// A lost ack must not stall the stream forever, so it gives up after a while.
+func (ss *session) waitForSlot() bool {
+	deadline := time.NewTimer(ackTimeout)
+	defer deadline.Stop()
+	for ss.inFlight.Load() >= maxInFlight {
+		select {
+		case <-ss.ctx.Done():
+			return false
+		case <-ss.ackCh:
+		case <-deadline.C:
+			ss.inFlight.Store(0)
+			ss.forceKey.Store(true)
+			return true
+		}
+	}
+	return true
+}
+
+func (ss *session) captureLoop() {
+	var (
+		capt     *capturer
+		enc      *encoder
+		seq      uint32
+		secure   bool
+		lastSec  time.Time
+		failures int
+	)
+	// Service mode: capture from whichever desktop has the input. The thread
+	// stays locked so the desktop it is attached to stays with this loop.
+	var desk *deskFollower
+	if followInputDesktop {
+		runtime.LockOSThread()
+		desk = newDeskFollower()
+		desk.sync()
+		defer func() {
+			if desk.release() {
+				runtime.UnlockOSThread()
+			} // else: the goroutine ends locked and Go discards the thread
+		}()
+	}
+	defer func() {
+		if capt != nil {
+			capt.close()
+		}
+	}()
+
+	// setup (re)creates the capturer. The viewer is told (hello) when asked
+	// to or when the picture geometry changed.
+	setup := func(announce bool) error {
+		prevW, prevH := -1, -1
+		if capt != nil {
+			prevW, prevH = capt.outW, capt.outH
+			capt.close()
+			capt = nil
+		}
+		mons := listMonitors()
+		if len(mons) == 0 {
+			return errors.New("no monitors found")
+		}
+		ss.mu.Lock()
+		if ss.settings.Monitor < 0 || ss.settings.Monitor >= len(mons) {
+			ss.settings.Monitor = 0
+		}
+		st := ss.settings
+		mon := mons[st.Monitor]
+		ss.mon = mon
+		ss.mu.Unlock()
+
+		c, err := newCapturer(mon, st.Scale)
+		if err != nil {
+			return err
+		}
+		capt = c
+		if !announce && enc != nil && c.outW == prevW && c.outH == prevH {
+			return nil // same picture size: keep the encoder, a key frame follows
+		}
+		enc = newEncoder(c.outW, c.outH)
+		p := ss.permissions()
+		ss.sendJSON(map[string]any{
+			"t": "hello", "host": ss.srv.deviceName(), "monitors": mons, "monitor": st.Monitor,
+			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
+			"viewOnly": !p.Input, "perm": p,
+		})
+		return nil
+	}
+
+	if err := setup(true); err != nil {
+		ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
+		return
+	}
+	for ss.ctx.Err() == nil {
+		select {
+		case <-ss.reconfig:
+			if err := setup(true); err != nil {
+				ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
+				return
+			}
+		default:
+		}
+		ss.mu.Lock()
+		st := ss.settings
+		ss.mu.Unlock()
+		frameGap := time.Second / time.Duration(st.FPS)
+		start := time.Now()
+
+		if desk != nil {
+			// follow the input desktop (Default <-> Winlogon) instead of pausing
+			if start.Sub(lastSec) >= deskCheckGap {
+				lastSec = start
+				if name, changed := desk.sync(); changed {
+					ss.srv.logf("input desktop is now %q", name)
+					ss.forceKey.Store(true)
+					if err := setup(false); err != nil {
+						ss.srv.logf("capture on %q: %v", name, err)
+					}
+				}
+			}
+		} else if start.Sub(lastSec) >= secureCheckGap {
+			lastSec = start
+			now := secureDesktopActive()
+			if now != secure {
+				secure = now
+				msg := ""
+				if secure {
+					msg = "Secure desktop (UAC / lock screen) is active - screen unavailable"
+				}
+				ss.sendJSON(map[string]string{"t": "status", "msg": msg})
+				ss.forceKey.Store(true)
+			}
+		}
+		if secure {
+			sleepCtx(ss.ctx, 300*time.Millisecond)
+			continue
+		}
+		if !ss.waitForSlot() {
+			return
+		}
+
+		if capt == nil { // a previous re-setup failed; keep retrying
+			if setup(true) != nil {
+				sleepCtx(ss.ctx, time.Second)
+				continue
+			}
+		}
+		pix, err := capt.grab()
+		if err != nil {
+			failures++
+			if failures%10 == 1 {
+				ss.srv.logf("capture: %v", err)
+			}
+			sleepCtx(ss.ctx, 300*time.Millisecond)
+			if failures%5 == 0 { // display mode may have changed
+				_ = setup(true)
+			}
+			continue
+		}
+		failures = 0
+		rects, key := enc.diff(pix, ss.forceKey.Swap(false))
+		if len(rects) > 0 {
+			jpegs, err := encodeRects(pix, enc.w, rects, st.Quality)
+			if err != nil {
+				ss.srv.logf("encode: %v", err)
+				continue
+			}
+			seq++
+			frame := packFrame(seq, key, enc.w, enc.h, rects, jpegs)
+			ss.inFlight.Add(1)
+			wctx, cancel := context.WithTimeout(ss.ctx, 15*time.Second)
+			err = ss.tr.SendFrame(wctx, frame)
+			cancel()
+			if err != nil {
+				return
+			}
+		}
+		if d := frameGap - time.Since(start); d > 0 {
+			sleepCtx(ss.ctx, d)
+		}
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}

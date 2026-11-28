@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyDesk</title>
+<link rel="stylesheet" href="ui.css">
+</head>
+<body>
+<div id="share-banner" class="share-banner" role="status" hidden></div>
+<div id="expired" class="expired" role="alert" hidden>Session expired &mdash; reopen MyDesk from the tray/console</div>
+
+<main id="main">
+  <header class="card hero">
+    <div class="hero-top">
+      <svg class="logo" viewBox="0 0 512 512" width="36" height="36" aria-hidden="true">
+        <rect width="512" height="512" rx="112" fill="#0e1116"/>
+        <rect x="88" y="120" width="336" height="222" rx="24" fill="#1b2330" stroke="#4c8dff" stroke-width="20"/>
+        <rect x="116" y="148" width="280" height="166" rx="8" fill="#4c8dff" opacity=".22"/>
+        <path d="M256 342v44M184 394h144" stroke="#4c8dff" stroke-width="20" stroke-linecap="round"/>
+        <path d="M232 190l62 40-28 6 16 32-14 7-16-32-20 20z" fill="#fff"/>
+      </svg>
+      <h1>This desk</h1>
+      <span id="status-pill" class="pill warn" role="status" aria-live="polite">Connecting&hellip;</span>
+    </div>
+    <div class="idrow">
+      <div id="dev-id" class="dev-id" aria-label="Device ID">&mdash;</div>
+      <button id="copy-id" class="btn small" type="button" aria-label="Copy device ID">Copy</button>
+    </div>
+    <div class="meta"><span class="muted">Name</span> <span id="dev-name">&mdash;</span></div>
+    <div class="meta"><span class="muted">Fingerprint</span> <code id="fingerprint">&mdash;</code></div>
+    <div class="hint">Others can verify this fingerprint to be sure they reached the right PC.</div>
+    <div id="server-err" class="err" hidden></div>
+  </header>
+
+  <section class="card" aria-labelledby="h-remote">
+    <h2 id="h-remote">Remote desk</h2>
+    <form id="open-form" class="inline" autocomplete="off">
+      <input id="remote-id" type="text" inputmode="numeric" placeholder="Remote device ID" aria-label="Remote device ID" maxlength="16">
+      <button class="btn primary" type="submit">Connect</button>
+    </form>
+  </section>
+
+  <section class="card" aria-labelledby="h-sessions">
+    <h2 id="h-sessions">Active sessions</h2>
+    <div id="sessions" class="list"></div>
+    <div id="no-sessions" class="empty">No one is connected.</div>
+  </section>
+
+  <section class="card" aria-labelledby="h-chat">
+    <h2 id="h-chat">Chat <span id="chat-unread" class="badge" hidden>0</span></h2>
+    <div id="chat-log" class="chat-log" role="log" aria-live="polite"></div>
+    <form id="chat-form" class="inline" autocomplete="off">
+      <select id="chat-sid" aria-label="Send to session"></select>
+      <input id="chat-text" type="text" placeholder="Type a message" aria-label="Message" maxlength="2000">
+      <button class="btn primary" type="submit">Send</button>
+    </form>
+  </section>
+
+  <section class="card" aria-labelledby="h-sec">
+    <h2 id="h-sec">Security settings</h2>
+    <form id="pw-form" class="stack" autocomplete="off">
+      <label>Unattended-access password <span id="pw-state" class="muted"></span>
+        <input id="pw1" type="password" minlength="10" autocomplete="new-password" placeholder="New password (min 10 characters)">
+      </label>
+      <input id="pw2" type="password" minlength="8" autocomplete="new-password" placeholder="Repeat password" aria-label="Repeat password">
+      <button class="btn" type="submit">Set password</button>
+    </form>
+    <hr>
+    <form id="set-form" class="stack" autocomplete="off">
+      <label class="check"><input id="interactive" type="checkbox"> Allow interactive requests (someone at this PC accepts)</label>
+      <label>Device name <input id="set-name" type="text" maxlength="64"></label>
+      <label>Server URL <input id="set-url" type="text" placeholder="https://..." spellcheck="false"></label>
+      <label>Server key <input id="set-key" type="password" autocomplete="off" spellcheck="false"></label>
+      <button class="btn" type="submit">Save settings</button>
+    </form>
+  </section>
+
+  <section id="lan" class="card" hidden aria-labelledby="h-lan">
+    <h2 id="h-lan">Local network</h2>
+    <ul id="lan-urls" class="urls"></ul>
+  </section>
+
+  <footer class="foot muted">MyDesk <span id="version">&mdash;</span></footer>
+</main>
+
+<div id="modal" class="modal" hidden>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="req-title" aria-describedby="req-desc">
+    <h2 id="req-title">Incoming connection request</h2>
+    <div id="req-count" class="muted" hidden></div>
+    <p id="req-desc" class="req-desc"><strong id="req-name"></strong><br><span id="req-ip" class="muted"></span></p>
+    <div class="countdown"><div id="req-bar"></div></div>
+    <div id="req-time" class="muted"></div>
+    <div class="btns">
+      <button id="req-accept" class="btn primary big" type="button">Accept (full control)</button>
+      <button id="req-view" class="btn big" type="button">View only</button>
+      <button id="req-reject" class="btn danger big" type="button">Reject</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" class="toasts" aria-live="assertive"></div>
+<script src="ui.js"></script>
+</body>
+</html>

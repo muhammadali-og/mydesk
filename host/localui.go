@@ -1,0 +1,474 @@
+package main
+
+// Local control window (like AnyDesk's main window): served on loopback only,
+// protected by a random token and a Host-header check (DNS rebinding).
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+//go:embed ui
+var uiFS embed.FS
+
+// The full web client (copied from ../clientweb by scripts/build.ps1), so
+// this PC can connect to other devices with no website at all.
+//
+//go:embed all:webapp
+var webappFS embed.FS
+
+const appCSP = "default-src 'self'; connect-src 'self' wss: ws:; img-src 'self' blob: data:; media-src 'self' blob:; " +
+	"style-src 'self' 'unsafe-inline'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+
+type localUI struct {
+	srv      *server
+	ln       net.Listener
+	addr     string // 127.0.0.1:port
+	token    string
+	lastPoll atomic.Int64 // unix nanos of the last /state poll
+	lastOpen atomic.Int64
+
+	// service mode: start programs as the signed-in user and keep the
+	// browser profile in that user's folder. nil = this process / configDir.
+	launch     func(name string, args ...string) error
+	profileDir func() (string, error)
+}
+
+func (u *localUI) start(name string, args ...string) error {
+	if u.launch != nil {
+		return u.launch(name, args...)
+	}
+	return exec.Command(name, args...).Start()
+}
+
+// localUIPort is fixed so the built-in web app keeps the same origin, and
+// with it its address book and pinned device keys, across restarts.
+const localUIPort = "47823"
+
+func startLocalUI(s *server) (*localUI, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:"+localUIPort)
+	if err != nil { // taken (second instance?): fall back to a random port
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+	}
+	if err != nil {
+		return nil, err
+	}
+	b := make([]byte, 24)
+	rand.Read(b)
+	u := &localUI{srv: s, ln: ln, addr: ln.Addr().String(), token: hex.EncodeToString(b)}
+	hs := &http.Server{Handler: u.routes(), ReadHeaderTimeout: 10 * time.Second}
+	go hs.Serve(ln)
+	return u, nil
+}
+
+func (u *localUI) url() string { return "http://" + u.addr + "/ui/?t=" + u.token }
+
+func (u *localUI) routes() http.Handler {
+	mux := http.NewServeMux()
+	sub, _ := fs.Sub(uiFS, "ui")
+	mux.Handle("GET /ui/", http.StripPrefix("/ui/", http.FileServerFS(sub)))
+	appSub, _ := fs.Sub(webappFS, "webapp")
+	appFiles := http.StripPrefix("/app/", http.FileServerFS(appSub))
+	mux.Handle("GET /app/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", appCSP)
+		w.Header().Set("Cache-Control", "no-cache")
+		appFiles.ServeHTTP(w, r)
+	}))
+	mux.HandleFunc("GET /ui/api/state", u.api(u.handleState))
+	mux.HandleFunc("GET /ui/api/chat", u.api(u.handleChatGet))
+	mux.HandleFunc("POST /ui/api/chat", u.api(u.handleChatPost))
+	mux.HandleFunc("POST /ui/api/password", u.api(u.handlePassword))
+	mux.HandleFunc("POST /ui/api/settings", u.api(u.handleSettings))
+	mux.HandleFunc("POST /ui/api/open", u.api(u.handleOpen))
+	mux.HandleFunc("POST /ui/api/pending/{rid}", u.api(u.handlePending))
+	mux.HandleFunc("POST /ui/api/sessions/{sid}/perm", u.api(u.handleSessionPerm))
+	mux.HandleFunc("POST /ui/api/sessions/{sid}/disconnect", u.api(u.handleSessionDisconnect))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != u.addr { // blocks DNS-rebinding attacks from web pages
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (u *localUI) api(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tok := r.Header.Get("X-MyDesk-UI")
+		if subtle.ConstantTimeCompare([]byte(tok), []byte(u.token)) != 1 {
+			writeErr(w, http.StatusUnauthorized, "bad token")
+			return
+		}
+		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		}
+		h(w, r)
+	}
+}
+
+func decodeBody(r *http.Request, v any) error { return json.NewDecoder(r.Body).Decode(v) }
+
+// ---------- window handling ----------
+
+func findEdge() string {
+	for _, base := range []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles"), os.Getenv("LocalAppData")} {
+		if base == "" {
+			continue
+		}
+		p := filepath.Join(base, "Microsoft", "Edge", "Application", "msedge.exe")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// open shows the control window (Edge app window, or the default browser).
+func (u *localUI) open() error {
+	u.lastOpen.Store(time.Now().UnixNano())
+	var profile string
+	if u.profileDir != nil {
+		p, err := u.profileDir()
+		if err != nil {
+			return err
+		}
+		profile = p
+	} else {
+		dir, _ := configDir()
+		profile = filepath.Join(dir, "uiprofile")
+	}
+	return openAppWindow(u.url(), profile, u.start)
+}
+
+// openAppWindow shows url in an Edge app window (or the default browser).
+func openAppWindow(target, profile string, start func(name string, args ...string) error) error {
+	if edge := findEdge(); edge != "" {
+		return start(edge, "--app="+target, "--window-size=500,780",
+			"--user-data-dir="+profile, "--no-first-run", "--no-default-browser-check")
+	}
+	if err := checkWebURL(target); err != nil {
+		return err
+	}
+	return start("rundll32", "url.dll,FileProtocolHandler", target)
+}
+
+// visible reports whether the window polled recently.
+func (u *localUI) visible() bool {
+	return time.Since(time.Unix(0, u.lastPoll.Load())) < 3*time.Second
+}
+
+// ensureVisible opens the window if needed and waits for it to poll.
+func (u *localUI) ensureVisible(wait time.Duration) bool {
+	if u.visible() {
+		return true
+	}
+	if time.Since(time.Unix(0, u.lastOpen.Load())) > 10*time.Second {
+		if err := u.open(); err != nil {
+			return false
+		}
+	}
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		if u.visible() {
+			return true
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return false
+}
+
+func checkWebURL(target string) error {
+	pu, err := url.Parse(target)
+	if err != nil || (pu.Scheme != "http" && pu.Scheme != "https") {
+		return errors.New("refusing to open non-web URL")
+	}
+	return nil
+}
+
+// openBrowser opens a web page in the default browser (as the PC user).
+func (u *localUI) openBrowser(target string) error {
+	if err := checkWebURL(target); err != nil {
+		return err
+	}
+	return u.start("rundll32", "url.dll,FileProtocolHandler", target)
+}
+
+// errManaged rejects setting changes in service mode: the settings are
+// machine-wide (ProgramData) and only administrators may change them.
+const errManaged = "MyDesk runs as a Windows service on this PC. An administrator changes this setting with  mydesk.exe -machine ...  (see README)"
+
+// ---------- API ----------
+
+type uiPending struct {
+	Rid       string `json:"rid"`
+	Name      string `json:"name"`
+	IP        string `json:"ip"`
+	ExpiresIn int    `json:"expires_in"`
+}
+
+type uiSession struct {
+	Sid   string `json:"sid"`
+	Name  string `json:"name"`
+	IP    string `json:"ip"`
+	Since int64  `json:"since"`
+	Relay bool   `json:"relay"`
+	Perm  perms  `json:"perm"`
+}
+
+func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
+	u.lastPoll.Store(time.Now().UnixNano())
+	s := u.srv
+	cfg := s.auth.config()
+	connected, serr := false, ""
+	if s.rv != nil {
+		connected, serr = s.rv.status()
+	}
+	p2pOn, p2pTotal := 0, 0
+	if s.p2p != nil {
+		var perr string
+		p2pOn, p2pTotal, perr = s.p2p.status()
+		if p2pOn > 0 { // reachable by ID with no server at all
+			connected, serr = true, ""
+		} else if serr == "" {
+			serr = perr
+		}
+	}
+	pending := []uiPending{}
+	for _, p := range s.asks.list() {
+		pending = append(pending, uiPending{Rid: p.rid, Name: p.name, IP: p.ip, ExpiresIn: int(time.Until(p.expires).Seconds())})
+	}
+	sessions := []uiSession{}
+	for _, ss := range s.listSessions() {
+		sessions = append(sessions, uiSession{Sid: ss.sid, Name: ss.info.Name, IP: ss.info.IP,
+			Since: ss.since.Unix(), Relay: ss.info.Relay, Perm: ss.permissions()})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version": version, "id": s.p2pID, "server_id": cfg.DeviceID, "name": s.deviceName(), "fingerprint": fingerprint(s.ident.spki),
+		"server":       map[string]any{"url": cfg.ServerURL, "connected": connected, "error": serr, "key_set": cfg.ServerKey != ""},
+		"password_set": cfg.hasPassword(), "interactive": !cfg.NoInteractive, "managed": s.managed,
+		"lan":     map[string]any{"enabled": len(s.lanURLs) > 0, "urls": s.lanURLs},
+		"pending": pending, "sessions": sessions, "chat_seq": s.chat.last(),
+		"p2p": map[string]int{"brokers": p2pOn, "total": p2pTotal},
+	})
+}
+
+func (u *localUI) handleChatGet(w http.ResponseWriter, r *http.Request) {
+	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	writeJSON(w, http.StatusOK, map[string]any{"messages": u.srv.chat.since(since)})
+}
+
+func (u *localUI) handleChatPost(w http.ResponseWriter, r *http.Request) {
+	var body struct{ Sid, Text string }
+	if decodeBody(r, &body) != nil || strings.TrimSpace(body.Text) == "" {
+		writeErr(w, http.StatusBadRequest, "empty message")
+		return
+	}
+	ss := u.srv.findSession(body.Sid)
+	if ss == nil {
+		writeErr(w, http.StatusNotFound, "session not found")
+		return
+	}
+	text := body.Text
+	if rs := []rune(text); len(rs) > 4000 {
+		text = string(rs[:4000])
+	}
+	ss.sendJSON(map[string]string{"t": "chat", "text": text})
+	u.srv.chat.add(ss.sid, ss.info.Name, "local", text)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (u *localUI) handlePassword(w http.ResponseWriter, r *http.Request) {
+	if u.srv.managed {
+		writeErr(w, http.StatusForbidden, errManaged)
+		return
+	}
+	var body struct{ Password string }
+	if decodeBody(r, &body) != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := u.srv.auth.update(func(c *Config) error { return c.setPassword(body.Password) }); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	u.srv.logf("unattended password changed from the control window")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
+	if u.srv.managed {
+		writeErr(w, http.StatusForbidden, errManaged)
+		return
+	}
+	var body struct {
+		Name        *string `json:"name"`
+		Interactive *bool   `json:"interactive"`
+		ServerURL   *string `json:"server_url"`
+		ServerKey   *string `json:"server_key"`
+	}
+	if decodeBody(r, &body) != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	reconnect := false
+	err := u.srv.auth.update(func(c *Config) error {
+		if body.Name != nil {
+			c.DeviceName = cleanName(*body.Name)
+		}
+		if body.Interactive != nil {
+			c.NoInteractive = !*body.Interactive
+		}
+		if body.ServerURL != nil {
+			v := strings.TrimSpace(*body.ServerURL)
+			if v != "" {
+				if _, err := wsBase(v); err != nil {
+					return err
+				}
+			}
+			reconnect = reconnect || v != c.ServerURL
+			c.ServerURL = v
+		}
+		if body.ServerKey != nil {
+			reconnect = reconnect || *body.ServerKey != c.ServerKey
+			c.ServerKey = *body.ServerKey
+		}
+		return nil
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if reconnect && u.srv.rv != nil {
+		u.srv.rv.reconnect()
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+var idRe = regexp.MustCompile(`^[1-9][0-9]{8,9}$`) // 10 digits P2P, 9 digits server mode
+
+func (u *localUI) handleOpen(w http.ResponseWriter, r *http.Request) {
+	var body struct{ ID string }
+	if decodeBody(r, &body) != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	id := strings.ReplaceAll(body.ID, " ", "")
+	if !idRe.MatchString(id) {
+		writeErr(w, http.StatusBadRequest, "an ID has 10 digits")
+		return
+	}
+	if len(id) == 10 { // serverless: open the built-in web client
+		if err := u.openApp(id); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	cfg := u.srv.auth.config()
+	if cfg.ServerURL == "" {
+		writeErr(w, http.StatusBadRequest, "set the server URL first")
+		return
+	}
+	if err := u.openBrowser(strings.TrimRight(cfg.ServerURL, "/") + "/#connect=" + id); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (u *localUI) handlePending(w http.ResponseWriter, r *http.Request) {
+	var body struct{ Action string }
+	if decodeBody(r, &body) != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	switch body.Action {
+	case "accept", "view", "reject":
+	default:
+		writeErr(w, http.StatusBadRequest, "unknown action")
+		return
+	}
+	if u.srv.managed && body.Action != "reject" {
+		writeErr(w, http.StatusForbidden, "Allow access in the MyDesk prompt window on this PC (this window can only reject).")
+		return
+	}
+	if !u.srv.asks.resolve(r.PathValue("rid"), body.Action) {
+		writeErr(w, http.StatusNotFound, "request expired")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (u *localUI) handleSessionPerm(w http.ResponseWriter, r *http.Request) {
+	var p perms
+	if decodeBody(r, &p) != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	ss := u.srv.findSession(r.PathValue("sid"))
+	if ss == nil {
+		writeErr(w, http.StatusNotFound, "session not found")
+		return
+	}
+	// service mode: the user's own programs can reach this window, so it
+	// may only take permissions away (see askUser)
+	if !ss.setPerm(p, u.srv.managed) {
+		writeErr(w, http.StatusForbidden, "In service mode permissions can only be reduced here.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (u *localUI) handleSessionDisconnect(w http.ResponseWriter, r *http.Request) {
+	ss := u.srv.findSession(r.PathValue("sid"))
+	if ss == nil {
+		writeErr(w, http.StatusNotFound, "session not found")
+		return
+	}
+	ss.sendJSON(map[string]string{"t": "bye", "reason": "disconnected by the PC user"})
+	ss.stop()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// openApp opens the built-in web client in its own app window (as the PC
+// user, also in service mode).
+func (u *localUI) openApp(id string) error {
+	target := "http://" + u.addr + "/app/#connect=" + id
+	var profile string
+	if u.profileDir != nil {
+		p, err := u.profileDir()
+		if err != nil {
+			return err
+		}
+		profile = p
+	} else {
+		dir, _ := configDir()
+		profile = filepath.Join(dir, "uiprofile")
+	}
+	if edge := findEdge(); edge != "" {
+		return u.start(edge, "--app="+target, "--window-size=1280,800",
+			"--user-data-dir="+profile, "--no-first-run", "--no-default-browser-check")
+	}
+	return u.openBrowser(target)
+}
