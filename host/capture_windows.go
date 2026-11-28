@@ -1,0 +1,175 @@
+//go:build windows
+
+package main
+
+import (
+	"errors"
+	"sync"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	monMu       sync.Mutex
+	monScratch  []Monitor
+	monCallback = syscall.NewCallback(func(hMon, hdc, lprc, data uintptr) uintptr {
+		var mi monitorInfo
+		mi.Size = uint32(unsafe.Sizeof(mi))
+		if r, _, _ := pGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); r != 0 {
+			monScratch = append(monScratch, Monitor{
+				X:       int(mi.Monitor.Left),
+				Y:       int(mi.Monitor.Top),
+				W:       int(mi.Monitor.Right - mi.Monitor.Left),
+				H:       int(mi.Monitor.Bottom - mi.Monitor.Top),
+				Primary: mi.Flags&monitorPrimary != 0,
+			})
+		}
+		return 1
+	})
+)
+
+// listMonitors returns all monitors, primary first.
+func listMonitors() []Monitor {
+	monMu.Lock()
+	defer monMu.Unlock()
+	monScratch = monScratch[:0]
+	pEnumDisplayMonitors.Call(0, 0, monCallback, 0)
+	out := make([]Monitor, 0, len(monScratch))
+	for _, m := range monScratch {
+		if m.Primary {
+			out = append([]Monitor{m}, out...)
+		} else {
+			out = append(out, m)
+		}
+	}
+	for i := range out {
+		out[i].I = i
+	}
+	return out
+}
+
+// secureDesktopActive reports whether the input desktop is not the normal
+// user desktop (UAC prompt, lock screen, Ctrl+Alt+Del screen). A user-level
+// process cannot capture or control that desktop.
+func secureDesktopActive() bool {
+	h, _, _ := pOpenInputDesktop.Call(0, 0, desktopReadObjects)
+	if h == 0 {
+		return true
+	}
+	defer pCloseDesktop.Call(h)
+	var buf [64]uint16
+	var needed uint32
+	r, _, _ := pGetUserObjectInformationW.Call(h, uoiName, uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)*2), uintptr(unsafe.Pointer(&needed)))
+	if r == 0 {
+		return false
+	}
+	return syscall.UTF16ToString(buf[:]) != "Default"
+}
+
+// capturer grabs one monitor into a top-down 32bpp BGRA DIB, optionally
+// scaled, with the mouse cursor composited in.
+type capturer struct {
+	mon        Monitor
+	outW, outH int
+	memDC      uintptr
+	bmp        uintptr
+	oldObj     uintptr
+	pix        []byte
+}
+
+func newCapturer(mon Monitor, scale float64) (*capturer, error) {
+	w, h := scaledSize(mon.W, mon.H, scale)
+	screen, _, _ := pGetDC.Call(0)
+	if screen == 0 {
+		return nil, errors.New("GetDC failed")
+	}
+	defer pReleaseDC.Call(0, screen)
+
+	memDC, _, _ := pCreateCompatibleDC.Call(screen)
+	if memDC == 0 {
+		return nil, errors.New("CreateCompatibleDC failed")
+	}
+	bi := bitmapInfoHeader{
+		Width: int32(w), Height: -int32(h), // negative = top-down rows
+		Planes: 1, BitCount: 32, Compression: biRGB,
+	}
+	bi.Size = uint32(unsafe.Sizeof(bi))
+	var bits uintptr
+	bmp, _, _ := pCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bi)), dibRGBColors,
+		uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bmp == 0 || bits == 0 {
+		pDeleteDC.Call(memDC)
+		return nil, errors.New("CreateDIBSection failed")
+	}
+	old, _, _ := pSelectObject.Call(memDC, bmp)
+	if w != mon.W || h != mon.H {
+		pSetStretchBltMode.Call(memDC, halftone)
+		pSetBrushOrgEx.Call(memDC, 0, 0, 0)
+	}
+	return &capturer{
+		mon: mon, outW: w, outH: h, memDC: memDC, bmp: bmp, oldObj: old,
+		pix: unsafe.Slice((*byte)(unsafe.Pointer(bits)), w*h*4),
+	}, nil
+}
+
+// grab captures the screen. The returned slice is owned by the capturer and
+// is overwritten by the next grab.
+func (c *capturer) grab() ([]byte, error) {
+	screen, _, _ := pGetDC.Call(0)
+	if screen == 0 {
+		return nil, errors.New("GetDC failed")
+	}
+	var ok uintptr
+	if c.outW == c.mon.W && c.outH == c.mon.H {
+		ok, _, _ = pBitBlt.Call(c.memDC, 0, 0, uintptr(c.outW), uintptr(c.outH),
+			screen, uintptr(c.mon.X), uintptr(c.mon.Y), srcCopy)
+	} else {
+		ok, _, _ = pStretchBlt.Call(c.memDC, 0, 0, uintptr(c.outW), uintptr(c.outH),
+			screen, uintptr(c.mon.X), uintptr(c.mon.Y), uintptr(c.mon.W), uintptr(c.mon.H), srcCopy)
+	}
+	pReleaseDC.Call(0, screen)
+	if ok == 0 {
+		return nil, errors.New("screen copy failed (secure desktop or display change)")
+	}
+	c.drawCursor()
+	pGdiFlush.Call()
+	return c.pix, nil
+}
+
+func (c *capturer) drawCursor() {
+	var ci cursorInfo
+	ci.Size = uint32(unsafe.Sizeof(ci))
+	if r, _, _ := pGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 || ci.Flags&cursorShowing == 0 {
+		return
+	}
+	var ii iconInfo
+	hx, hy := int32(0), int32(0)
+	if r, _, _ := pGetIconInfo.Call(ci.Cursor, uintptr(unsafe.Pointer(&ii))); r != 0 {
+		hx, hy = int32(ii.HotspotX), int32(ii.HotspotY)
+		if ii.Mask != 0 {
+			pDeleteObject.Call(ii.Mask)
+		}
+		if ii.Color != 0 {
+			pDeleteObject.Call(ii.Color)
+		}
+	}
+	sx := float64(c.outW) / float64(c.mon.W)
+	sy := float64(c.outH) / float64(c.mon.H)
+	x := int32(float64(ci.ScreenP.X-int32(c.mon.X))*sx) - hx
+	y := int32(float64(ci.ScreenP.Y-int32(c.mon.Y))*sy) - hy
+	if x < -64 || y < -64 || int(x) > c.outW || int(y) > c.outH {
+		return // cursor is on another monitor
+	}
+	pDrawIconEx.Call(c.memDC, uintptr(x), uintptr(y), ci.Cursor, 0, 0, 0, 0, diNormal)
+}
+
+func (c *capturer) close() {
+	if c.memDC != 0 {
+		pSelectObject.Call(c.memDC, c.oldObj)
+		pDeleteObject.Call(c.bmp)
+		pDeleteDC.Call(c.memDC)
+		c.memDC = 0
+		c.pix = nil
+	}
+}

@@ -1,0 +1,105 @@
+// Address book (localStorage) and network settings (brokers, STUN, TURN). Pins are per device ID.
+import { LS } from './util.js';
+import { DEFAULT_BROKERS, DEFAULT_STUN } from './p2p.js';
+
+const KEY = 'book';
+const ID_RE = /^[1-9]\d{9}$/;
+
+function load() {
+  try {
+    const a = JSON.parse(LS.get(KEY, '[]'));
+    if (!Array.isArray(a)) return [];
+    return a.filter((e) => e && ID_RE.test(String(e.id))).map((e) => ({
+      id: String(e.id),
+      alias: typeof e.alias === 'string' ? e.alias : '',
+      pub: typeof e.pub === 'string' ? e.pub : '',
+      fp: typeof e.fp === 'string' ? e.fp : '',
+      lastConnected: Number(e.lastConnected) || 0,
+    }));
+  } catch { return []; }
+}
+function save(list) { LS.set(KEY, JSON.stringify(list)); }
+
+export function getBook() { return load(); }
+export function findEntry(id) { return load().find((e) => e.id === id) || null; }
+
+export function upsert(id, patch) {
+  const list = load();
+  let e = list.find((x) => x.id === id);
+  if (!e) { e = { id, alias: '', pub: '', fp: '', lastConnected: 0 }; list.push(e); }
+  Object.assign(e, patch);
+  save(list);
+  return e;
+}
+export function removeEntry(id) { save(load().filter((e) => e.id !== id)); }
+export function clearPin(id) {
+  const list = load();
+  const e = list.find((x) => x.id === id);
+  if (e) { e.pub = ''; e.fp = ''; save(list); }
+}
+export function recent(n = 5) {
+  return load().filter((e) => e.lastConnected > 0).sort((a, b) => b.lastConnected - a.lastConnected).slice(0, n);
+}
+
+// ---------------------------------------------------------------- network settings
+const lines = (text) => String(text || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+
+function validBroker(u) {
+  try { const x = new URL(u); return (x.protocol === 'wss:' || x.protocol === 'ws:') && !!x.hostname; } catch { return false; }
+}
+function validStun(u) { return /^stuns?:[^\s/?#]+(:\d{1,5})?$/i.test(u); }
+
+export function getBrokers() {
+  const raw = LS.get('brokers', '');
+  const l = lines(raw).filter(validBroker);
+  return l.length ? l.slice(0, 8) : DEFAULT_BROKERS.slice();
+}
+export function getStun() {
+  const raw = LS.get('stun', null);
+  if (raw === null) return DEFAULT_STUN.slice();
+  return lines(raw).filter(validStun).slice(0, 8);
+}
+export function getTurnText() { return LS.get('turn', ''); }
+
+/** Returns validated TURN entries or throws Error with a user-facing message. */
+export function parseTurn(text) {
+  const t = String(text || '').trim();
+  if (!t) return [];
+  let a;
+  try { a = JSON.parse(t); } catch { throw new Error('TURN servers: invalid JSON.'); }
+  if (!Array.isArray(a) || a.length > 8) throw new Error('TURN servers: expected a JSON array (max 8 entries).');
+  return a.map((s) => {
+    if (!s || typeof s !== 'object') throw new Error('TURN servers: each entry must be an object.');
+    const urls = (Array.isArray(s.urls) ? s.urls : [s.urls]);
+    if (!urls.length || !urls.every((u) => typeof u === 'string' && /^turns?:[^\s/?#]+(:\d{1,5})?(\?transport=(udp|tcp))?$/i.test(u))) {
+      throw new Error('TURN servers: "urls" must be turn: or turns: addresses.');
+    }
+    if (typeof s.username !== 'string' || typeof s.credential !== 'string') throw new Error('TURN servers: "username" and "credential" are required strings.');
+    return { urls, username: s.username, credential: s.credential };
+  });
+}
+
+export function getIceServers() {
+  const out = [];
+  const stun = getStun();
+  if (stun.length) out.push({ urls: stun });
+  try { out.push(...parseTurn(getTurnText())); } catch { /* ignore broken saved value */ }
+  return out;
+}
+
+/** Save settings from the dialog. Returns '' on success or an error message. */
+export function saveNetwork({ brokersText, stunText, turnText }) {
+  const b = lines(brokersText);
+  if (b.length > 8) return 'At most 8 brokers.';
+  if (!b.every(validBroker)) return 'Brokers must be wss:// URLs, one per line.';
+  const s = lines(stunText);
+  if (s.length > 8 || !s.every(validStun)) return 'STUN servers must look like stun:host:port, one per line.';
+  try { parseTurn(turnText); } catch (e) { return e.message; }
+  if (b.length) LS.set('brokers', b.join('\n')); else LS.del('brokers');
+  LS.set('stun', s.length ? s.join('\n') : 'none');   // 'none' = user disabled STUN
+  if (String(turnText || '').trim()) LS.set('turn', String(turnText).trim()); else LS.del('turn');
+  return '';
+}
+export function resetNetwork() { LS.del('brokers'); LS.del('stun'); LS.del('turn'); }
+export function getBrokersText() { return getBrokers().join('\n'); }
+export function getStunText() { return getStun().join('\n'); }

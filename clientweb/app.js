@@ -1,0 +1,677 @@
+// MyDesk web client (serverless P2P): home screen, connect flow, auth, session orchestration, chat, recording.
+// Security: remote/broker-provided strings are only ever written with textContent (see util.el).
+import {
+  mdpPasswordProof, mdpDecodeJSON, mdpFingerprint,
+  KeyChangedError, INNER_JSON, INNER_FRAME, INNER_CHUNK,
+} from './mdp.js';
+import { connectP2P } from './p2p.js';
+import { createPresence } from './presence.js';
+import { $, el, LS, clamp, toast, fmtId, timeAgo, saveBlob } from './util.js';
+import * as book from './book.js';
+import * as viewer from './viewer.js';
+import * as files from './files.js';
+
+const hasCrypto = !!(globalThis.crypto && globalThis.crypto.subtle);
+const SCREENS = ['home', 'connecting', 'auth', 'keywarn', 'app'];
+let currentScreen = '';
+function show(name) {
+  currentScreen = name;
+  for (const s of SCREENS) $(s).hidden = s !== name;
+  if (name === 'home') { renderHome(); startPresence(); } else presence.stop();
+  if (name === 'app') viewer.layout();
+}
+
+// ---------------------------------------------------------------- connection state
+/** @type {null | {id:string, abort:AbortController|null, channel:any, hello:any, th:Uint8Array, fp:string,
+ *   phase:string, perm:{input:boolean,clipboard:boolean,files:boolean}, host:string, ending:boolean}} */
+let conn = null;
+let attempt = 0;               // bumped to invalidate in-flight connect attempts
+let lastId = '';
+
+function clientName() {
+  const n = LS.get('name', '').trim();
+  return (n || 'MyDesk web client').slice(0, 64);
+}
+
+function dropConnection() {
+  const c = conn;
+  conn = null;
+  if (!c) return;
+  c.ending = true;
+  if (c.channel) { c.channel.onclose = () => {}; c.channel.onmessage = () => {}; c.channel.close(); }
+  if (c.abort) { try { c.abort.abort(); } catch { /* ignore */ } }
+}
+
+function goHome(msg, reconnectId) {
+  stopRecording();
+  dropConnection();
+  viewer.reset();
+  files.reset();
+  closeSheet();
+  setBanner('');
+  show('home');
+  setHomeMsg(msg || '', reconnectId || '');
+}
+
+function setHomeMsg(msg, reconnectId) {
+  $('homeMsg').hidden = !msg;
+  $('homeMsgTxt').textContent = msg || '';
+  const b = $('homeReconnect');
+  b.hidden = !reconnectId;
+  b.dataset.id = reconnectId || '';
+}
+
+function showConnecting(text) {
+  $('connectingTxt').textContent = text;
+  if (currentScreen !== 'connecting') show('connecting');
+}
+
+async function connectTo(id) {
+  if (!hasCrypto) { setHomeMsg('MyDesk needs HTTPS (or localhost).', ''); return; }
+  dropConnection();
+  const my = ++attempt;
+  lastId = id;
+  setHomeMsg('', '');
+  showConnecting('Finding device…');
+
+  const abort = new AbortController();
+  const c = { id, abort, channel: null, hello: null, th: null, fp: '', phase: 'connecting', perm: { input: false, clipboard: false, files: false }, host: 'the remote device', ending: false };
+  conn = c;
+  const entry = book.findEntry(id);
+  try {
+    const hs = await connectP2P(id, {
+      name: clientName(),
+      pinnedPub: entry && entry.pub ? entry.pub : null,
+      brokers: book.getBrokers(),
+      iceServers: book.getIceServers(),
+      signal: abort.signal,
+      onStatus: (t) => { if (my === attempt) showConnecting(t); },
+    });
+    if (my !== attempt) { hs.close(); return; }
+    c.abort = null;
+    c.channel = hs.channel;
+    c.hello = hs.hello;
+    c.th = hs.th;
+    c.fp = hs.fingerprint;
+    c.host = (hs.hello && typeof hs.hello.name === 'string' && hs.hello.name) || c.host;
+    c.phase = 'auth';
+    hs.channel.onmessage = onInner;
+    hs.channel.onclose = onChannelClose;
+  } catch (e) {
+    if (my !== attempt) return;
+    dropConnection();
+    if (e instanceof KeyChangedError) { showKeyWarning(id, e.fingerprint); return; }
+    goHome(e && e.message ? e.message : 'Connection failed.');
+    return;
+  }
+  showAuth();
+}
+
+$('connectingCancel').addEventListener('click', () => { attempt++; goHome(''); });
+
+// ---------------------------------------------------------------- key changed warning
+function showKeyWarning(id, newFp) {
+  const entry = book.findEntry(id);
+  $('kwNew').textContent = newFp;
+  $('kwOld').textContent = '…';
+  $('kwOldRow').hidden = !(entry && entry.pub);
+  if (entry && entry.pub) mdpFingerprint(entry.pub).then((f) => { $('kwOld').textContent = f; }).catch(() => { $('kwOld').textContent = entry.fp || '?'; });
+  $('kwTrust').dataset.id = id;
+  show('keywarn');
+}
+$('kwBack').addEventListener('click', () => goHome(''));
+$('kwTrust').addEventListener('click', () => {
+  const id = $('kwTrust').dataset.id;
+  const ok = confirm(
+    'Only trust the new key if you KNOW the device was reinstalled or reset.\n\n' +
+    'If you are not sure, someone on the network could be pretending to be this device and could see everything on your screen and everything you type.\n\n' +
+    'Compare the new fingerprint with the one shown on the PC. Trust the new key?');
+  if (!ok) return;
+  book.clearPin(id);
+  connectTo(id);
+});
+
+// ---------------------------------------------------------------- authentication
+const AUTH_FAIL = {
+  wrong_password: 'Wrong password.',
+  rejected: 'The person at the PC declined the request.',
+  unavailable: 'The remote device cannot accept connections right now.',
+};
+
+function authView(state, text) {
+  const form = state === 'form';
+  const au = conn && conn.hello && conn.hello.auth || {};
+  $('authForm').hidden = !form;
+  $('pwBox').hidden = !(form && au.password);
+  $('authReq').hidden = !(form && au.interactive);
+  $('orSep').hidden = !(form && au.password && au.interactive);
+  $('authWait').hidden = state !== 'wait';
+  $('authRetry').hidden = state !== 'fail';
+  $('authErr').textContent = state === 'fail' || (form && text) ? text : '';
+  if (state === 'wait') $('authWaitTxt').textContent = text;
+}
+
+function showAuth() {
+  const c = conn;
+  $('authHost').textContent = c.hello.name || c.host || 'Remote device';
+  $('authId').textContent = 'ID ' + fmtId(c.id);
+  $('authFp').textContent = c.fp;
+  $('authPw').value = '';
+  const au = c.hello.auth || {};
+  if (!au.password && !au.interactive) authView('fail', 'This device does not accept any sign-in method.');
+  else authView('form', '');
+  show('auth');
+  if (au.password) setTimeout(() => { try { $('authPw').focus(); } catch { /* ignore */ } }, 50);
+}
+
+$('authForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const c = conn;
+  if (!c || c.phase !== 'auth' || $('pwBox').hidden) return;
+  const pw = $('authPw').value;
+  if (!pw) { authView('form', 'Enter the password.'); return; }
+  const au = c.hello.auth;
+  const iter = Number(au.iter);
+  // A low iteration count would let an impostor crack the proof offline.
+  if (!(iter >= 100000 && iter <= 2000000)) { authView('fail', 'The device sent unsafe password settings. Not sending your password.'); return; }
+  if (!confirmFirstContact(c)) return;
+  c.phase = 'authwait';
+  c.authMode = 'password';
+  authView('wait', 'Verifying…');
+  try {
+    const proof = await mdpPasswordProof(pw, au.salt, iter, c.th);
+    if (conn !== c) return;
+    c.channel.sendJSON({ t: 'auth', mode: 'password', proof });
+  } catch {
+    if (conn === c) { c.phase = 'auth'; authView('form', 'Could not verify the password.'); }
+  }
+  $('authPw').value = '';        // never kept
+});
+
+// On the first connection to a device nothing proves the key is genuine yet
+// (it came from the network), so the user must compare the fingerprint.
+function confirmFirstContact(c) {
+  const entry = book.findEntry(c.id);
+  if (entry && entry.pub) return true;
+  return confirm('First connection to this device.\n\nCheck that the MyDesk window on the PC shows this fingerprint:\n\n    ' +
+    c.fp + '\n\nContinue only if it matches.');
+}
+
+$('authReq').addEventListener('click', () => {
+  const c = conn;
+  if (!c || c.phase !== 'auth') return;
+  if (!confirmFirstContact(c)) return;
+  c.phase = 'authwait';
+  c.authMode = 'interactive';
+  authView('wait', 'Waiting for someone at ' + (c.hello.name || 'the PC') + ' to accept…');
+  c.channel.sendJSON({ t: 'auth', mode: 'interactive' });
+});
+$('authCancel').addEventListener('click', () => { attempt++; disconnect(''); });
+$('authRetry').addEventListener('click', () => { if (lastId) connectTo(lastId); });
+
+function onAuthMessage(m) {
+  const c = conn;
+  if (m.t === 'auth_ok') {
+    const p = m.perm && typeof m.perm === 'object' ? m.perm : {};
+    c.perm = { input: !!p.input, clipboard: !!p.clipboard, files: !!p.files };
+    if (typeof m.host === 'string' && m.host) c.host = m.host; else c.host = c.hello.name || c.host;
+    const old = book.findEntry(c.id);
+    book.upsert(c.id, {
+      alias: old && old.alias ? old.alias : c.host,
+      pub: c.hello.pub, fp: c.fp, lastConnected: Date.now(),
+    });
+    startSession();
+    const granted = ['input', 'clipboard', 'files'].filter((k) => c.perm[k]).map((k) => ({ input: 'control', clipboard: 'clipboard', files: 'files' }[k]));
+    toast(c.perm.input ? 'Connected. Allowed: ' + granted.join(', ') : 'Connected in view-only mode', true);
+  } else if (m.t === 'auth_fail') {
+    c.phase = 'authfail';
+    const r = m.reason;
+    let msg = AUTH_FAIL[r] || 'Authentication failed.';
+    if (r === 'locked') {
+      const s = Number(m.retry_after) || 0;
+      msg = 'Too many failed attempts. Try again' + (s > 0 ? ' in ' + (s >= 120 ? Math.ceil(s / 60) + ' min' : Math.ceil(s) + ' s') : ' later') + '.';
+    }
+    authView('fail', msg);
+    if (currentScreen !== 'auth') show('auth');
+  }
+}
+
+// ---------------------------------------------------------------- channel dispatch
+function onInner(inner, p) {
+  const c = conn;
+  if (!c) return;
+  if (inner === INNER_JSON) {
+    let m;
+    try { m = mdpDecodeJSON(p); } catch { return; }
+    if (!m || typeof m !== 'object') return;
+    if (c.phase === 'session') onSessionMessage(m);
+    else if (c.phase === 'authwait' || c.phase === 'auth') onAuthMessage(m);
+  } else if (c.phase !== 'session') {
+    return;
+  } else if (inner === INNER_FRAME) viewer.handleFrame(p);
+  else if (inner === INNER_CHUNK) files.onChunk(p);
+}
+
+function onChannelClose(err) {
+  const c = conn;
+  if (!c || c.ending) return;
+  if (c.phase === 'authfail') { c.channel = null; return; }   // keep the failure message on screen
+  if (c.phase === 'session') {
+    const msg = 'Connection to ' + (c.host || 'the remote device') + ' was lost' + (err && err.message && err.message !== 'Channel closed' ? ' (' + err.message + ')' : '') + '.';
+    goHome(msg, c.id);
+  } else if (c.phase === 'authwait') {
+    // the host closes right after auth_fail; the close can win the race against the sealed auth_fail record
+    c.phase = 'authfail';
+    c.channel = null;
+    authView('fail', c.authMode === 'interactive' ? 'The request was declined or timed out.' : 'Wrong password, or the device closed the connection.');
+    if (currentScreen !== 'auth') show('auth');
+  } else if (currentScreen === 'auth' || currentScreen === 'connecting') {
+    goHome('The remote device closed the connection.', c.id);
+  }
+}
+
+function sendJSON(o) {
+  const c = conn;
+  if (!c || !c.channel || c.channel.closed) return false;
+  c.channel.sendJSON(o).catch(() => { /* channel failure reported by onclose */ });
+  return true;
+}
+
+async function disconnect(msg) {
+  const c = conn;
+  if (c && c.phase === 'session' && c.channel && !c.channel.closed) {
+    c.ending = true;
+    try { await Promise.race([c.channel.sendJSON({ t: 'bye', reason: 'user' }), new Promise((r) => setTimeout(r, 600))]); } catch { /* ignore */ }
+  }
+  goHome(msg);
+}
+
+// ---------------------------------------------------------------- session
+const stageSheet = $('sheet'), fab = $('fab'), statusEl = $('status');
+let openPanel = '';
+const panelIds = ['quality', 'monitor', 'keys', 'clip', 'chat', 'files'];
+let unread = 0;
+
+function startSession() {
+  const c = conn;
+  c.phase = 'session';
+  viewer.reset();
+  files.reset();
+  files.bind({
+    sendJSON: (o) => sendJSON(o),
+    sendChunk: (payload) => { if (c.channel && !c.channel.closed) c.channel.send(INNER_CHUNK, payload).catch(() => {}); },
+    buffered: () => (c.channel ? c.channel.bufferedAmount : 0),
+  });
+  $('chatLog').textContent = '';
+  unread = 0;
+  openPanel = '';
+  for (const p of panelIds) $('p-' + p).hidden = true;
+  $('clipOut').value = ''; $('clipIn').value = '';
+  setBanner('');
+  show('app');
+  closeSheet();
+  applyPerm(c.perm, true);
+  renderStatus();
+  viewer.focusStage();
+}
+
+function applyPerm(perm, initial) {
+  const c = conn;
+  const prev = c.perm;
+  c.perm = { input: !!perm.input, clipboard: !!perm.clipboard, files: !!perm.files };
+  viewer.setPermInput(c.perm.input);
+  $('viewBadge').hidden = c.perm.input;
+  if (!c.perm.clipboard && openPanel === 'clip') togglePanel('clip');
+  if (!c.perm.files && openPanel === 'files') togglePanel('files');
+  if (!initial && (prev.input !== c.perm.input || prev.clipboard !== c.perm.clipboard || prev.files !== c.perm.files)) {
+    toast('Permissions changed by the PC', true);
+  }
+  renderTools();
+}
+
+function onSessionMessage(m) {
+  switch (m.t) {
+    case 'hello': viewer.handleHello(m); if (typeof m.host === 'string' && m.host) { conn.host = m.host; renderStatus(); } break;
+    case 'clip': $('clipOut').value = typeof m.text === 'string' ? m.text : ''; toast('PC clipboard received', true); break;
+    case 'status': setBanner(typeof m.msg === 'string' ? m.msg : ''); break;
+    case 'error': toast(typeof m.msg === 'string' ? m.msg : 'Error'); break;
+    case 'chat': if (typeof m.text === 'string') addChat(m.text.slice(0, 4000), false); break;
+    case 'perm': if (m.perm && typeof m.perm === 'object') applyPerm(m.perm, false); break;
+    case 'bye': {
+      const why = typeof m.reason === 'string' && m.reason ? ' (' + m.reason.slice(0, 100) + ')' : '';
+      const id = conn.id, host = conn.host;
+      conn.ending = true;
+      goHome((host || 'The remote device') + ' ended the session' + why + '.', id);
+      break;
+    }
+    default: files.onJSON(m); break;
+  }
+}
+
+function setBanner(msg) {
+  const b = $('banner');
+  if (msg) { b.textContent = msg; b.hidden = false; } else { b.hidden = true; b.textContent = ''; }
+}
+
+// ---------------------------------------------------------------- status line
+function renderStatus() {
+  if (!conn || conn.phase !== 'session') return;
+  const s = viewer.getStats();
+  statusEl.textContent = [conn.host, fmtId(conn.id), s.fps + ' fps', s.kbs + ' kB/s', s.w + '×' + s.h, '\u{1F512} End-to-end encrypted · direct (P2P)'].join(' · ');
+  statusEl.className = 'status ok';
+}
+viewer.setHooks({ renderTools: () => { if (conn && conn.phase === 'session') renderTools(); }, onStatus: () => { if (!stageSheet.hidden) renderStatus(); } });
+viewer.setSender((o) => sendJSON(o));
+
+// ---------------------------------------------------------------- toolbar / sheet
+function openSheet() { stageSheet.hidden = false; fab.hidden = true; renderStatus(); renderTools(); }
+function closeSheet() { stageSheet.hidden = true; fab.hidden = false; }
+$('sheetClose').addEventListener('click', closeSheet);
+stageSheet.addEventListener('mousedown', (e) => {
+  const t = e.target;
+  if (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.tagName === 'SELECT') return;
+  e.preventDefault();               // keep focus (and the soft keyboard) where it is
+});
+
+function togglePanel(name) {
+  openPanel = openPanel === name ? '' : name;
+  for (const p of panelIds) $('p-' + p).hidden = p !== openPanel;
+  if (openPanel === 'files' && !files.isLoaded()) files.load('');
+  if (openPanel === 'chat') { unread = 0; updateUnread(); scrollChat(); }
+  renderTools();
+}
+
+function fullscreenSupported() {
+  const d = document.documentElement;
+  return !!(d.requestFullscreen || d.webkitRequestFullscreen);
+}
+function toggleFullscreen() {
+  const d = document.documentElement;
+  const isFs = document.fullscreenElement || document.webkitFullscreenElement;
+  try {
+    if (isFs) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    else (d.requestFullscreen || d.webkitRequestFullscreen).call(d);
+  } catch { toast('Fullscreen not available'); }
+}
+
+function renderTools() {
+  if (!conn || conn.phase !== 'session') return;
+  const toolsEl = $('tools');
+  toolsEl.textContent = '';
+  const perm = conn.perm;
+  const add = (label, on, fn, cls, sub, badge) => {
+    const b = el('button', { type: 'button', class: 'btn' + (on ? ' on' : '') + (cls ? ' ' + cls : '') });
+    b.appendChild(document.createTextNode(label));
+    if (sub) b.appendChild(el('small', { text: sub }));
+    if (badge) b.appendChild(el('span', { class: 'bdg', text: String(badge) }));
+    b.addEventListener('click', fn);
+    toolsEl.appendChild(b);
+  };
+  if (perm.input) {
+    add('Keyboard', viewer.kbdFocused(), () => { if (viewer.toggleKeyboard()) closeSheet(); else renderTools(); });
+    add('Keys', openPanel === 'keys', () => togglePanel('keys'));
+    add(viewer.getMode() === 'touch' ? 'Touch' : 'Trackpad', false, () => {
+      const m = viewer.toggleMode();
+      toast('Mode: ' + (m === 'touch' ? 'Touch' : 'Trackpad'), true);
+      renderTools();
+    }, '', 'mode');
+  }
+  if (viewer.getMonitors().list.length > 1) add('Monitor', openPanel === 'monitor', () => togglePanel('monitor'), '', String(viewer.getMonitors().cur + 1));
+  add('Quality', openPanel === 'quality', () => togglePanel('quality'));
+  add('Refresh', false, () => { viewer.requestRefresh(); toast('Refreshing', true); });
+  if (perm.input) add('View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, 'warn');
+  if (perm.clipboard) add('Clipboard', openPanel === 'clip', () => togglePanel('clip'));
+  if (perm.files) add('Files', openPanel === 'files', () => togglePanel('files'));
+  add('Chat', openPanel === 'chat', () => togglePanel('chat'), '', '', unread);
+  if (recSupported()) add(recorder ? 'Stop rec' : 'Record', !!recorder, toggleRecording, 'warn');
+  add('Reset zoom', false, () => viewer.resetView());
+  if (fullscreenSupported()) add('Fullscreen', false, toggleFullscreen);
+  add('Disconnect', false, () => { if (confirm('Disconnect from ' + conn.host + '?')) disconnect(''); });
+}
+
+// ---------------------------------------------------------------- clipboard panel
+async function copyToDevice(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* fall through */ }
+  const ta = $('clipOut');
+  try { ta.focus(); ta.select(); ta.setSelectionRange(0, text.length); return document.execCommand('copy'); } catch { return false; }
+}
+$('clipGet').addEventListener('click', () => { if (!conn || !conn.perm.clipboard || !sendJSON({ t: 'clipget' })) toast('Not connected'); });
+$('clipCopy').addEventListener('click', async () => {
+  const ok = await copyToDevice($('clipOut').value);
+  toast(ok ? 'Copied' : 'Copy failed - select the text manually', ok);
+});
+$('clipSend').addEventListener('click', () => {
+  if (!conn || !conn.perm.clipboard) { toast('Clipboard is not permitted'); return; }
+  if (sendJSON({ t: 'clipset', text: $('clipIn').value })) toast('Sent to PC clipboard', true); else toast('Not connected');
+});
+$('clipPaste').addEventListener('click', async () => {
+  try { $('clipIn').value = await navigator.clipboard.readText(); } catch { toast('Paste blocked - long-press the box to paste'); }
+});
+
+// ---------------------------------------------------------------- chat
+function addChat(text, mine) {
+  const log = $('chatLog');
+  log.appendChild(el('div', { class: 'msg' + (mine ? ' me' : ''), text }));
+  while (log.children.length > 200) log.firstChild.remove();
+  scrollChat();
+  if (!mine && (openPanel !== 'chat' || stageSheet.hidden)) {
+    unread++;
+    updateUnread();
+    toast((conn ? conn.host : 'PC') + ': ' + (text.length > 120 ? text.slice(0, 120) + '…' : text), true);
+  }
+}
+function scrollChat() { const l = $('chatLog'); l.scrollTop = l.scrollHeight; }
+function updateUnread() { $('fabDot').hidden = unread === 0; renderTools(); }
+$('chatForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const inp = $('chatIn');
+  const text = inp.value.trim().slice(0, 4000);
+  if (!text) return;
+  if (sendJSON({ t: 'chat', text })) { addChat(text, true); inp.value = ''; } else toast('Not connected');
+});
+
+// ---------------------------------------------------------------- recording
+let recorder = null, recChunks = [], recMime = '';
+function recSupported() { return typeof MediaRecorder !== 'undefined' && typeof viewer.canvas.captureStream === 'function'; }
+function pickMime() {
+  for (const m of ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4']) {
+    try { if (MediaRecorder.isTypeSupported(m)) return m; } catch { /* ignore */ }
+  }
+  return '';
+}
+function toggleRecording() { if (recorder) { stopRecording(); toast('Recording saved', true); } else startRecording(); }
+function startRecording() {
+  if (!conn) return;
+  try {
+    const stream = viewer.canvas.captureStream(15);
+    recMime = pickMime();
+    const rec = new MediaRecorder(stream, recMime ? { mimeType: recMime, videoBitsPerSecond: 4000000 } : { videoBitsPerSecond: 4000000 });
+    const id = conn.id;
+    const chunks = [];
+    rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+    rec.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      if (!chunks.length) return;
+      const type = rec.mimeType || recMime || 'video/webm';
+      const ext = type.startsWith('video/mp4') ? 'mp4' : 'webm';
+      const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+      const ts = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
+      saveBlob(new Blob(chunks, { type }), 'MyDesk-' + id + '-' + ts + '.' + ext);
+    };
+    rec.start(1000);
+    recorder = rec;
+    $('recBadge').hidden = false;
+    toast('Recording started', true);
+  } catch {
+    recorder = null;
+    toast('Recording is not supported in this browser');
+  }
+  renderTools();
+}
+function stopRecording() {
+  const r = recorder;
+  recorder = null;
+  $('recBadge').hidden = true;
+  if (r && r.state !== 'inactive') { try { r.stop(); } catch { /* ignore */ } }
+  if (conn && conn.phase === 'session') renderTools();
+}
+
+// ---------------------------------------------------------------- draggable floating button
+let fabPos = null;
+function loadFabPos() {
+  try { const p = JSON.parse(LS.get('fab', 'null')); if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) return p; } catch { /* ignore */ }
+  return null;
+}
+function placeFab() {
+  const w = window.innerWidth, h = window.innerHeight, s = 48, m = 8;
+  if (!fabPos) fabPos = { x: w - s - 12, y: Math.round(h * 0.45) };
+  fabPos.x = clamp(fabPos.x, m, Math.max(m, w - s - m));
+  fabPos.y = clamp(fabPos.y, m, Math.max(m, h - s - m));
+  fab.style.left = fabPos.x + 'px';
+  fab.style.top = fabPos.y + 'px';
+}
+window.addEventListener('resize', placeFab);
+fabPos = loadFabPos();
+placeFab();
+(() => {
+  let sx = 0, sy = 0, ox = 0, oy = 0, dragging = false, pid = -1;
+  fab.addEventListener('pointerdown', (e) => {
+    pid = e.pointerId; dragging = false;
+    sx = e.clientX; sy = e.clientY; ox = fabPos.x; oy = fabPos.y;
+    try { fab.setPointerCapture(pid); } catch { /* ignore */ }
+    e.preventDefault();
+  });
+  fab.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== pid) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (!dragging && Math.hypot(dx, dy) > 6) dragging = true;
+    if (dragging) { fabPos.x = ox + dx; fabPos.y = oy + dy; placeFab(); }
+  });
+  const up = (e) => {
+    if (e.pointerId !== pid) return;
+    pid = -1;
+    if (dragging) LS.set('fab', JSON.stringify(fabPos));
+    else if (e.type === 'pointerup') openSheet();
+    dragging = false;
+  };
+  fab.addEventListener('pointerup', up);
+  fab.addEventListener('pointercancel', up);
+})();
+
+// ---------------------------------------------------------------- home screen
+const idInput = $('remoteId');
+let online = {};
+
+function parseId(v) { return String(v).replace(/\D/g, '').slice(0, 10); }
+idInput.addEventListener('input', () => { idInput.value = fmtId(parseId(idInput.value)); $('homeErr').textContent = ''; });
+
+$('connectForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const id = parseId(idInput.value);
+  if (!/^[1-9]\d{9}$/.test(id)) { $('homeErr').textContent = 'Enter the 10-digit device ID.'; return; }
+  connectTo(id);
+});
+$('homeReconnect').addEventListener('click', () => { const id = $('homeReconnect').dataset.id; if (id) connectTo(id); });
+
+function renderHome() {
+  const entries = book.getBook().sort((a, b) => (a.alias || a.id).localeCompare(b.alias || b.id));
+  const list = $('bookList');
+  list.textContent = '';
+  $('bookEmpty').hidden = entries.length > 0;
+  for (const e of entries) {
+    const dot = el('span', { class: 'dot' + (online[e.id] ? ' on' : ''), title: online[e.id] ? 'Online' : 'Offline' });
+    dot.dataset.id = e.id;
+    const meta = el('span', { class: 'bmeta' }, [
+      el('span', { class: 'bname', text: e.alias || fmtId(e.id) }),
+      el('span', { class: 'bsub', text: fmtId(e.id) + ' · ' + (e.lastConnected ? timeAgo(e.lastConnected) : 'never connected') }),
+    ]);
+    const main = el('button', { type: 'button', class: 'bmain' }, [dot, meta]);
+    main.addEventListener('click', () => connectTo(e.id));
+    const ren = el('button', { type: 'button', class: 'bact', text: 'Rename' });
+    ren.addEventListener('click', () => {
+      const v = prompt('Name for this device', e.alias || '');
+      if (v !== null) { book.upsert(e.id, { alias: v.trim().slice(0, 64) }); renderHome(); }
+    });
+    const del = el('button', { type: 'button', class: 'bact del', text: 'Remove' });
+    del.addEventListener('click', () => {
+      if (confirm('Remove ' + (e.alias || fmtId(e.id)) + ' from the address book? Its saved key is forgotten too.')) { book.removeEntry(e.id); renderHome(); }
+    });
+    list.appendChild(el('div', { class: 'brow' }, [main, ren, del]));
+  }
+  const rec = book.recent(5);
+  $('recentSec').hidden = rec.length === 0;
+  const row = $('recentRow');
+  row.textContent = '';
+  for (const e of rec) {
+    const chip = el('button', { type: 'button', class: 'chip' }, [
+      el('span', { class: 'dot' + (online[e.id] ? ' on' : '') }),
+      el('span', { class: 't', text: e.alias || fmtId(e.id) }),
+    ]);
+    chip.addEventListener('click', () => connectTo(e.id));
+    row.appendChild(chip);
+  }
+}
+
+const presence = createPresence({
+  getBrokers: () => book.getBrokers(),
+  onUpdate: (o) => { online = o; if (currentScreen === 'home') renderHome(); },
+});
+function startPresence() { presence.start(book.getBook().map((e) => e.id)); }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) presence.stop();
+  else if (currentScreen === 'home') startPresence();
+});
+
+// ---------------------------------------------------------------- settings
+$('settingsBtn').addEventListener('click', () => {
+  $('setName').value = LS.get('name', '');
+  $('setBrokers').value = book.getBrokersText();
+  $('setStun').value = book.getStunText();
+  $('setTurn').value = book.getTurnText();
+  $('setErr').textContent = '';
+  $('settings').hidden = false;
+});
+$('setCancel').addEventListener('click', () => { $('settings').hidden = true; });
+$('setReset').addEventListener('click', () => {
+  book.resetNetwork();
+  $('setBrokers').value = book.getBrokersText();
+  $('setStun').value = book.getStunText();
+  $('setTurn').value = '';
+  $('setErr').textContent = '';
+});
+$('setSave').addEventListener('click', () => {
+  const err = book.saveNetwork({ brokersText: $('setBrokers').value, stunText: $('setStun').value, turnText: $('setTurn').value });
+  if (err) { $('setErr').textContent = err; return; }
+  const n = $('setName').value.trim().slice(0, 64);
+  if (n) LS.set('name', n); else LS.del('name');
+  $('settings').hidden = true;
+  online = {};
+  presence.stop();
+  if (currentScreen === 'home') startPresence();
+  toast('Settings saved', true);
+});
+
+// ---------------------------------------------------------------- deep link + init
+function handleHash() {
+  const m = /(?:^#|&)connect=([1-9]\d{9})(?:&|$)/.exec(location.hash);
+  if (!m) return;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ }
+  idInput.value = fmtId(m[1]);
+  if (currentScreen === 'home') connectTo(m[1]);
+}
+
+files.initUI();
+viewer.buildKeys();
+if (!hasCrypto) {
+  $('cryptoWarn').hidden = false;
+  $('connectBtn').disabled = true;
+}
+show('home');
+handleHash();
+window.addEventListener('hashchange', handleHash);
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => { /* ignore */ }); });
+}

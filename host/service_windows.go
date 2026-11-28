@@ -1,0 +1,722 @@
+//go:build windows
+
+package main
+
+// Windows service mode (like an installed AnyDesk: a SYSTEM "--local-service"
+// plus a per-session process).
+//
+//	mydesk.exe -service install    copy to Program Files, register, start
+//	mydesk.exe -service uninstall  stop and remove (settings are kept)
+//	mydesk.exe -service run        what the service control manager starts
+//
+// The service (LocalSystem, session 0) owns the device identity, the server
+// registration and the end-to-end MDP crypto. It starts a desktop helper
+// (`-service-helper`) in the active console session with a copy of its own
+// SYSTEM token. The helper attaches to the input desktop, so remote users
+// can see and control the sign-in screen, the lock screen and UAC prompts.
+// Authenticated sessions reach the helper over a SYSTEM-only named pipe as
+// plain session messages (svcpipe.go); the helper is restarted whenever the
+// console session changes (log off, user switch).
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
+)
+
+const (
+	svcName        = "MyDesk"
+	svcDisplayName = "MyDesk remote access"
+	svcDescription = "Lets authorized MyDesk users see and control this PC, including the sign-in screen and UAC prompts."
+
+	// Ctrl+Alt+Del from a service needs this policy (1 = services may call SendSAS).
+	sasPolicyKey   = `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
+	sasPolicyValue = "SoftwareSASGeneration"
+	svcParamsKey   = `SYSTEM\CurrentControlSet\Services\` + svcName + `\Parameters`
+	prevSASValue   = "PrevSoftwareSASGeneration" // 0xFFFFFFFF = value did not exist
+
+	// owner Administrators; SYSTEM and Administrators only, not inherited
+	machineDirSDDL = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+
+	noConsoleSession = 0xFFFFFFFF
+	maxLogBytes      = 10 << 20
+)
+
+var errSessionChanged = errors.New("console session changed")
+
+// serviceCommand handles `-service install|uninstall|run`.
+func serviceCommand(cmd string) error {
+	switch cmd {
+	case "install":
+		return installService()
+	case "uninstall":
+		return uninstallService()
+	case "run":
+		isSvc, err := svc.IsWindowsService()
+		if err != nil {
+			return err
+		}
+		if !isSvc {
+			return errors.New("-service run is started by Windows; use  mydesk.exe -service install")
+		}
+		return svc.Run(svcName, &svcHandler{})
+	}
+	return fmt.Errorf("unknown -service command %q (use install, uninstall or run)", cmd)
+}
+
+// ---------- machine-wide settings ----------
+
+// machineConfigDir is %ProgramData%\MyDesk (or MYDESK_CONFIG_DIR).
+func machineConfigDir() (string, error) {
+	if d := os.Getenv("MYDESK_CONFIG_DIR"); d != "" {
+		return d, os.MkdirAll(d, 0o700)
+	}
+	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "MyDesk"), nil
+}
+
+// prepareMachineDir creates the settings folder readable only by SYSTEM and
+// Administrators (it holds the device key and the password hash). Any user
+// may create folders in ProgramData, so an existing folder is used only if
+// it is a real directory owned by SYSTEM or Administrators.
+func prepareMachineDir(dir string) error {
+	if os.Getenv("MYDESK_CONFIG_DIR") != "" {
+		return nil // portable / test override: the caller chose the folder
+	}
+	sd, err := windows.SecurityDescriptorFromString(machineDirSDDL)
+	if err != nil {
+		return err
+	}
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	err = windows.CreateDirectory(p, sa) // atomic: no window with a weaker ACL
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	attr := fi.Sys().(*syscall.Win32FileAttributeData).FileAttributes
+	if !fi.IsDir() || attr&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("%s is not a plain folder; delete it and try again", dir)
+	}
+	cur, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	owner, _, err := cur.Owner()
+	if err != nil {
+		return err
+	}
+	if !owner.IsWellKnown(windows.WinLocalSystemSid) && !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+		return fmt.Errorf("%s was created by another user (%s); delete it and try again", dir, owner.String())
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+}
+
+func isElevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
+
+// openLogFile appends to path, starting over when it grows too large.
+func openLogFile(path string) (*log.Logger, io.Closer, error) {
+	if st, err := os.Stat(path); err == nil && st.Size() > maxLogBytes {
+		os.Remove(path + ".old")
+		os.Rename(path, path+".old")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	return log.New(f, "", log.LstdFlags), f, nil
+}
+
+// ensureIdentity loads the device key or creates and saves a new one.
+func ensureIdentity(cfg *Config) (*identity, error) {
+	if len(cfg.IdentityKey) > 0 {
+		return identityFromPKCS8(cfg.IdentityKey)
+	}
+	ident, err := newIdentity()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.IdentityKey, err = ident.pkcs8(); err != nil {
+		return nil, err
+	}
+	return ident, cfg.save()
+}
+
+// ---------- service control manager ----------
+
+type svcHandler struct{}
+
+func (svcHandler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
+	status <- svc.Status{State: svc.StartPending}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- runServiceHost(ctx) }()
+	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	for {
+		select {
+		case c := <-req:
+			switch c.Cmd {
+			case svc.Interrogate:
+				status <- c.CurrentStatus
+			case svc.Stop, svc.Shutdown:
+				status <- svc.Status{State: svc.StopPending}
+				cancel()
+				select {
+				case <-done:
+				case <-time.After(10 * time.Second):
+				}
+				return false, 0
+			}
+		case err := <-done:
+			if err != nil { // non-zero exit: the recovery actions restart us
+				return true, 1
+			}
+			return false, 0
+		}
+	}
+}
+
+// runServiceHost is the body of the service until ctx ends.
+func runServiceHost(ctx context.Context) error {
+	dir, err := machineConfigDir()
+	if err != nil {
+		return err
+	}
+	if err := prepareMachineDir(dir); err != nil {
+		return err
+	}
+	logger, lf, err := openLogFile(filepath.Join(dir, "service.log"))
+	if err != nil {
+		return err
+	}
+	defer lf.Close()
+	if err := hostService(ctx, dir, logger); err != nil {
+		logger.Printf("FATAL: %v", err)
+		return err
+	}
+	logger.Printf("service stopped")
+	return nil
+}
+
+func hostService(ctx context.Context, dir string, logger *log.Logger) error {
+	cfg, err := loadConfig(dir)
+	if err != nil {
+		return err
+	}
+	ident, err := ensureIdentity(cfg)
+	if err != nil {
+		return fmt.Errorf("identity: %w", err)
+	}
+	if err := enablePrivileges("SeTcbPrivilege", "SeAssignPrimaryTokenPrivilege", "SeIncreaseQuotaPrivilege"); err != nil {
+		logger.Printf("privileges: %v", err)
+	}
+	keepAwake() // stay reachable at the sign-in screen
+
+	auth := newAuthManager(cfg)
+	srv := newServer(auth, options{}, logger)
+	srv.ident = ident
+	srv.p2pID = deriveID(ident.spki)
+	srv.managed = true
+	link := newSvcLink(srv, sendSAS)
+	srv.forwardSession = link.forward
+	srv.askHook = link.ask
+
+	go auth.watchConfig(ctx)
+	rv := newRendezvous(srv)
+	srv.rv = rv
+	go rv.run(ctx)
+	if !cfg.NoP2P { // serverless mode works at the sign-in screen too
+		srv.p2p = newP2PService(srv, srv.p2pID)
+		go srv.p2p.run(ctx)
+	}
+	go reconnectOnChange(ctx, auth, rv)
+	go link.statusLoop(ctx, rv)
+
+	logger.Printf("MyDesk %s service started (settings in %s)", version, dir)
+	if cfg.ServerURL == "" {
+		logger.Printf("no server set: run  mydesk.exe -machine -server https://your-server  as administrator")
+	}
+	superviseHelper(ctx, link, logger)
+	return nil
+}
+
+// reconnectOnChange re-registers when `mydesk -machine -server/-name/...`
+// changed the settings file.
+func reconnectOnChange(ctx context.Context, auth *authManager, rv *rendezvous) {
+	key := func(c Config) string { return c.ServerURL + "\x00" + c.ServerKey + "\x00" + c.DeviceName }
+	last := key(auth.config())
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if k := key(auth.config()); k != last {
+				last = k
+				rv.reconnect()
+			}
+		}
+	}
+}
+
+// ---------- desktop helper supervision ----------
+
+func superviseHelper(ctx context.Context, link *svcLink, logger *log.Logger) {
+	backoff := time.Second
+	for ctx.Err() == nil {
+		sid := windows.WTSGetActiveConsoleSessionId()
+		if sid == noConsoleSession {
+			sleepCtx(ctx, time.Second)
+			continue
+		}
+		start := time.Now()
+		err := runHelperOnce(ctx, link, sid, logger)
+		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, errSessionChanged) {
+			logger.Printf("console session changed; restarting the desktop helper")
+			backoff = time.Second
+			continue
+		}
+		logger.Printf("desktop helper: %v", err)
+		if time.Since(start) > time.Minute {
+			backoff = time.Second
+		}
+		sleepCtx(ctx, backoff)
+		backoff = min(backoff*2, 30*time.Second)
+	}
+}
+
+// runHelperOnce starts a helper in console session sid and serves it until
+// it exits, the session changes or ctx ends.
+func runHelperOnce(ctx context.Context, link *svcLink, sid uint32, logger *log.Logger) error {
+	name := randomPipeName()
+	h, err := createPipe(name, helperPipeSDDL)
+	if err != nil {
+		return fmt.Errorf("create pipe: %w", err)
+	}
+	proc, pid, err := spawnHelper(sid, name)
+	if err != nil {
+		windows.CloseHandle(h)
+		return fmt.Errorf("start helper in session %d: %w", sid, err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		windows.WaitForSingleObject(proc, windows.INFINITE)
+		close(exited)
+	}()
+	defer func() {
+		select { // the helper exits by itself when the pipe closes
+		case <-exited:
+		case <-time.After(3 * time.Second):
+			windows.TerminateProcess(proc, 1)
+			<-exited
+		}
+		windows.CloseHandle(proc)
+	}()
+
+	f, err := acceptPipe(h, name, pid, proc, 30*time.Second)
+	if err != nil {
+		windows.TerminateProcess(proc, 1)
+		return err
+	}
+	pc := newPipeConn(f, true)
+	link.attach(pc)
+	defer link.detach(pc)
+	defer pc.Close()
+	runErr := make(chan error, 1)
+	go func() { runErr <- pc.run() }()
+	logger.Printf("desktop helper running in session %d (pid %d)", sid, pid)
+
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-exited:
+			return errors.New("helper exited")
+		case err := <-runErr:
+			return fmt.Errorf("helper connection: %w", err)
+		case <-t.C:
+			if cur := windows.WTSGetActiveConsoleSessionId(); cur != sid && cur != noConsoleSession {
+				return errSessionChanged
+			}
+		}
+	}
+}
+
+// spawnHelper starts `mydesk.exe -service-helper` as SYSTEM in the given
+// session on winsta0\default (the interactive window station).
+func spawnHelper(session uint32, pipeName string) (windows.Handle, uint32, error) {
+	var self windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY, &self); err != nil {
+		return 0, 0, err
+	}
+	defer self.Close()
+	var tok windows.Token
+	if err := windows.DuplicateTokenEx(self, windows.MAXIMUM_ALLOWED, nil, windows.SecurityIdentification, windows.TokenPrimary, &tok); err != nil {
+		return 0, 0, err
+	}
+	defer tok.Close()
+	sid := session
+	if err := windows.SetTokenInformation(tok, windows.TokenSessionId, (*byte)(unsafe.Pointer(&sid)), uint32(unsafe.Sizeof(sid))); err != nil {
+		return 0, 0, fmt.Errorf("set session: %w", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return 0, 0, err
+	}
+	cmdLine := windows.ComposeCommandLine([]string{exe, "-service-helper", "-pipe", pipeName, "-svcpid", strconv.Itoa(os.Getpid())})
+	exeP, _ := windows.UTF16PtrFromString(exe)
+	cmdP, _ := windows.UTF16PtrFromString(cmdLine)
+	dirP, _ := windows.UTF16PtrFromString(filepath.Dir(exe))
+	deskP, _ := windows.UTF16PtrFromString(`winsta0\default`)
+	si := windows.StartupInfo{Desktop: deskP}
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	if err := windows.CreateProcessAsUser(tok, exeP, cmdP, nil, nil, false, windows.CREATE_NO_WINDOW, nil, dirP, &si, &pi); err != nil {
+		return 0, 0, err
+	}
+	windows.CloseHandle(pi.Thread)
+	return pi.Process, pi.ProcessId, nil
+}
+
+// ---------- Ctrl+Alt+Del ----------
+
+var pSendSAS = windows.NewLazySystemDLL("sas.dll").NewProc("SendSAS")
+
+// sendSAS asks Winlogon for the secure attention sequence. Called by the
+// service itself (session 0), which the SoftwareSASGeneration policy allows.
+func sendSAS() error {
+	if err := pSendSAS.Find(); err != nil {
+		return err
+	}
+	pSendSAS.Call(0) // AsUser = FALSE; returns nothing
+	return nil
+}
+
+// enableSoftwareSAS lets services generate Ctrl+Alt+Del and remembers the
+// original value so uninstall can put it back.
+func enableSoftwareSAS() error {
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, sasPolicyKey, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	old, _, err := k.GetIntegerValue(sasPolicyValue)
+	missing := errors.Is(err, registry.ErrNotExist)
+	if err != nil && !missing {
+		return err
+	}
+	if !missing && old&1 != 0 {
+		return nil // services are already allowed
+	}
+	pk, _, err := registry.CreateKey(registry.LOCAL_MACHINE, svcParamsKey, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer pk.Close()
+	if _, _, err := pk.GetIntegerValue(prevSASValue); errors.Is(err, registry.ErrNotExist) {
+		prev := uint32(noConsoleSession)
+		if !missing {
+			prev = uint32(old)
+		}
+		if err := pk.SetDWordValue(prevSASValue, prev); err != nil {
+			return err
+		}
+	}
+	return k.SetDWordValue(sasPolicyValue, uint32(old|1))
+}
+
+func restoreSoftwareSAS() error {
+	pk, err := registry.OpenKey(registry.LOCAL_MACHINE, svcParamsKey, registry.QUERY_VALUE)
+	if err != nil {
+		return nil // nothing recorded
+	}
+	prev, _, err := pk.GetIntegerValue(prevSASValue)
+	pk.Close()
+	if err != nil {
+		return nil
+	}
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, sasPolicyKey, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if prev == noConsoleSession {
+		return k.DeleteValue(sasPolicyValue)
+	}
+	return k.SetDWordValue(sasPolicyValue, uint32(prev))
+}
+
+// ---------- install / uninstall ----------
+
+func installDir() (string, error) {
+	pf, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(pf, "MyDesk"), nil
+}
+
+func installService() error {
+	if !isElevated() {
+		return errors.New("run this from an elevated (Run as administrator) prompt")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	idir, err := installDir()
+	if err != nil {
+		return err
+	}
+	target := filepath.Join(idir, "mydesk.exe")
+
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	existing, err := m.OpenService(svcName)
+	if err == nil {
+		fmt.Println("Updating the existing MyDesk service...")
+		stopService(existing)
+	}
+
+	// The service runs as SYSTEM, so its program must live where only
+	// administrators can write (never in Downloads or the build folder).
+	if err := os.MkdirAll(idir, 0o755); err != nil {
+		return err
+	}
+	if !strings.EqualFold(filepath.Clean(self), filepath.Clean(target)) {
+		if err := copyExe(self, target); err != nil {
+			return fmt.Errorf("copy program: %w", err)
+		}
+	}
+
+	dir, err := machineConfigDir()
+	if err != nil {
+		return err
+	}
+	if err := prepareMachineDir(dir); err != nil {
+		return err
+	}
+	imported, err := importUserConfig(dir)
+	if err != nil {
+		return err
+	}
+
+	var s *mgr.Service
+	if existing != nil {
+		s = existing
+		c, err := s.Config()
+		if err != nil {
+			return err
+		}
+		c.BinaryPathName = windows.ComposeCommandLine([]string{target, "-service", "run"})
+		c.StartType, c.DisplayName, c.Description = mgr.StartAutomatic, svcDisplayName, svcDescription
+		if err := s.UpdateConfig(c); err != nil {
+			return err
+		}
+	} else {
+		s, err = m.CreateService(svcName, target, mgr.Config{
+			StartType: mgr.StartAutomatic, DisplayName: svcDisplayName, Description: svcDescription,
+		}, "-service", "run")
+		if err != nil {
+			return err
+		}
+	}
+	defer s.Close()
+	if err := s.SetRecoveryActions([]mgr.RecoveryAction{
+		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 10 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
+	}, 24*60*60); err != nil {
+		fmt.Println("  warning: recovery actions:", err)
+	}
+	_ = s.SetRecoveryActionsOnNonCrashFailures(true)
+	if err := enableSoftwareSAS(); err != nil {
+		fmt.Println("  warning: could not allow Ctrl+Alt+Del for services:", err)
+	}
+	if err := s.Start(); err != nil {
+		return fmt.Errorf("start service: %w", err)
+	}
+
+	cfg, _ := loadConfig(dir)
+	fmt.Println("MyDesk service installed and started.")
+	fmt.Println("  Program:  ", target)
+	fmt.Println("  Settings: ", dir, "(SYSTEM and Administrators only)")
+	if imported != "" {
+		fmt.Println("  Imported your ID, name and server (not the password) from", imported)
+	}
+	if cfg != nil && cfg.ServerURL == "" {
+		fmt.Println("  No server set yet:   mydesk.exe -machine -server https://your-server")
+	}
+	if cfg != nil && !cfg.hasPassword() {
+		fmt.Println("  No password set (only 'request access' works):   mydesk.exe -machine -set-password")
+	}
+	fmt.Println("  Control window:      mydesk.exe -ui")
+	fmt.Println("  If you set up the user-mode autostart before, remove it:  scripts\\uninstall-autostart.ps1")
+	return nil
+}
+
+// copyExe installs src as dst. A running old copy is renamed out of the way
+// (Windows allows renaming a running program, not overwriting it).
+func copyExe(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	tmp := dst + ".new"
+	if err := os.WriteFile(tmp, data, 0o755); err != nil {
+		return err
+	}
+	if _, err := os.Stat(dst); err == nil {
+		os.Remove(dst + ".old")
+		if err := os.Rename(dst, dst+".old"); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+	}
+	return os.Rename(tmp, dst)
+}
+
+// importUserConfig copies the current user's settings (identity, password,
+// server) into the machine settings, once, so the PC keeps its ID.
+func importUserConfig(dir string) (string, error) {
+	dst := filepath.Join(dir, "config.json")
+	if _, err := os.Stat(dst); err == nil {
+		return "", nil
+	}
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", nil
+	}
+	src := filepath.Join(base, "MyDesk", "config.json")
+	if _, err := os.Stat(src); err != nil {
+		return "", nil
+	}
+	c, err := loadConfig(filepath.Dir(src))
+	if err != nil {
+		return "", err
+	}
+	// The user's folder is writable by any program the user runs, so the
+	// password must not travel from there into the SYSTEM service: it is set
+	// again with an elevated `mydesk -machine -set-password`.
+	c.PassHash, c.Salt, c.Iter = nil, nil, 0
+	c.path = dst
+	if err := c.save(); err != nil {
+		return "", err
+	}
+	return src, nil
+}
+
+func stopService(s *mgr.Service) {
+	st, err := s.Query()
+	if err != nil || st.State == svc.Stopped {
+		return
+	}
+	s.Control(svc.Stop)
+	for i := 0; i < 60; i++ {
+		if st, err := s.Query(); err != nil || st.State == svc.Stopped {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func uninstallService() error {
+	if !isElevated() {
+		return errors.New("run this from an elevated (Run as administrator) prompt")
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(svcName)
+	if err != nil {
+		return errors.New("the MyDesk service is not installed")
+	}
+	stopService(s)
+	if err := restoreSoftwareSAS(); err != nil {
+		fmt.Println("  warning: could not restore the Ctrl+Alt+Del policy:", err)
+	}
+	err = s.Delete()
+	s.Close()
+	if err != nil {
+		return err
+	}
+	fmt.Println("MyDesk service removed.")
+	if idir, err := installDir(); err == nil {
+		exe := filepath.Join(idir, "mydesk.exe")
+		os.Remove(exe + ".old")
+		if self, _ := os.Executable(); strings.EqualFold(filepath.Clean(self), filepath.Clean(exe)) {
+			fmt.Println("  Delete", idir, "after this program exits.")
+		} else if err := os.Remove(exe); err == nil {
+			os.Remove(idir)
+		}
+	}
+	if dir, err := machineConfigDir(); err == nil {
+		fmt.Println("  Settings (ID, password) were kept in", dir, "- delete that folder to remove them.")
+	}
+	return nil
+}
+
+// serviceRunning reports whether the MyDesk service is running (any user may
+// ask).
+func serviceRunning() bool {
+	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseServiceHandle(m)
+	n, _ := windows.UTF16PtrFromString(svcName)
+	s, err := windows.OpenService(m, n, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseServiceHandle(s)
+	var st windows.SERVICE_STATUS
+	if err := windows.QueryServiceStatus(s, &st); err != nil {
+		return false
+	}
+	return st.CurrentState == windows.SERVICE_RUNNING || st.CurrentState == windows.SERVICE_START_PENDING
+}

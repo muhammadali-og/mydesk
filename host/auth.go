@@ -1,0 +1,329 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	sessionCookie = "mydesk_session"
+	sessionIdle   = 12 * time.Hour
+	maxFails      = 5
+	failWindow    = 15 * time.Minute
+	baseLockout   = 5 * time.Minute
+	maxLockout    = time.Hour
+	maxFailIPs    = 10000
+	failPenalty   = time.Second // after a wrong password, while holding loginMu
+)
+
+type failRecord struct {
+	count       int
+	first       time.Time
+	lockedUntil time.Time
+	lockouts    int
+}
+
+// authManager owns the password check, sessions and brute-force limits.
+//
+// Logins are serialized (loginMu) and every failure costs failPenalty, so
+// the whole server checks at most ~1 wrong password per second no matter how
+// many IPs or parallel requests an attacker uses. On top of that each IP
+// is locked out after maxFails failures. There's deliberately no global
+// lockout, since that would let an attacker lock the owner out.
+type authManager struct {
+	loginMu   sync.Mutex
+	mu        sync.Mutex
+	cfg       *Config
+	cfgPath   string // immutable copy of cfg.path
+	cfgMTime  time.Time
+	sessions  map[string]time.Time // token -> expiry
+	fails     map[string]*failRecord
+	now       func() time.Time
+	failDelay time.Duration
+}
+
+func newAuthManager(cfg *Config) *authManager {
+	a := &authManager{
+		cfg:       cfg,
+		cfgPath:   cfg.path,
+		sessions:  map[string]time.Time{},
+		fails:     map[string]*failRecord{},
+		now:       time.Now,
+		failDelay: failPenalty,
+	}
+	a.cfgMTime = a.configMTime()
+	return a
+}
+
+func (a *authManager) configMTime() time.Time {
+	if a.cfgPath == "" {
+		return time.Time{}
+	}
+	st, err := os.Stat(a.cfgPath)
+	if err != nil {
+		return time.Time{}
+	}
+	return st.ModTime()
+}
+
+// reloadIfChanged picks up a password changed by `mydesk -set-password`
+// while the server is running, and ends all existing sessions if it did.
+func (a *authManager) reloadIfChanged() {
+	mt := a.configMTime()
+	if mt.IsZero() || mt.Equal(a.cfgMTime) {
+		return
+	}
+	a.cfgMTime = mt
+	c, err := loadConfig(filepath.Dir(a.cfgPath))
+	if err != nil {
+		return
+	}
+	cur := a.config()
+	if !c.hasPassword() { // a file without a password never removes the current one
+		c.PassHash, c.Salt, c.Iter = cur.PassHash, cur.Salt, cur.Iter
+	}
+	// Other settings (server, name, ID) are picked up too: in service mode
+	// they are changed by `mydesk -machine ...` or by the other process.
+	a.mu.Lock()
+	a.cfg = c
+	a.mu.Unlock()
+	if !bytes.Equal(c.PassHash, cur.PassHash) || !bytes.Equal(c.Salt, cur.Salt) {
+		a.revokeAll()
+	}
+}
+
+// config returns a snapshot of the current configuration. Slices inside are
+// never mutated in place, so a shallow copy is safe.
+func (a *authManager) config() Config {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return *a.cfg
+}
+
+// update applies fn to a copy of the config, saves it and makes it current.
+// Changing the password ends all LAN browser sessions.
+func (a *authManager) update(fn func(c *Config) error) error {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+	c := a.config()
+	if err := fn(&c); err != nil {
+		return err
+	}
+	if c.path != "" {
+		if err := c.save(); err != nil {
+			return err
+		}
+	}
+	old := a.config()
+	a.mu.Lock()
+	a.cfg = &c
+	a.mu.Unlock()
+	a.cfgMTime = a.configMTime()
+	if !bytes.Equal(old.PassHash, c.PassHash) {
+		a.revokeAll()
+	}
+	return nil
+}
+
+// watchConfig applies password changes made while the server runs
+// (`mydesk -set-password` in another window) within a few seconds.
+func (a *authManager) watchConfig(ctx context.Context) {
+	t := time.NewTicker(3 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			a.loginMu.Lock()
+			a.reloadIfChanged()
+			a.loginMu.Unlock()
+		}
+	}
+}
+
+// ipKey groups IPv6 clients by /64 so rotating addresses can't dodge limits.
+func ipKey(ip string) string {
+	p := net.ParseIP(ip)
+	if p == nil || p.To4() != nil {
+		return ip
+	}
+	return p.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
+// attempt runs one password check under the brute-force limits shared by
+// LAN logins and relay password proofs. check sees the current config.
+func (a *authManager) attempt(ip string, check func(c *Config) bool) (retryAfter time.Duration, ok bool) {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+	key := ipKey(ip)
+	now := a.now()
+
+	a.mu.Lock()
+	wait := a.lockedFor(key, now)
+	a.mu.Unlock()
+	if wait > 0 {
+		return wait, false
+	}
+
+	a.reloadIfChanged()
+	cfg := a.config()
+	if !check(&cfg) {
+		a.mu.Lock()
+		a.recordFail(key, now)
+		wait = a.lockedFor(key, now)
+		a.mu.Unlock()
+		time.Sleep(a.failDelay)
+		return wait, false
+	}
+	a.mu.Lock()
+	delete(a.fails, key)
+	a.mu.Unlock()
+	return 0, true
+}
+
+// login checks the LAN password and creates a browser session.
+func (a *authManager) login(ip, password string) (token string, retryAfter time.Duration, ok bool) {
+	wait, ok := a.attempt(ip, func(c *Config) bool { return c.checkPassword(password) })
+	if !ok {
+		return "", wait, false
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", 0, false
+	}
+	token = hex.EncodeToString(b)
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sessions[token] = now.Add(sessionIdle)
+	a.gc(now)
+	return token, 0, true
+}
+
+func (a *authManager) lockedFor(key string, now time.Time) time.Duration {
+	if r := a.fails[key]; r != nil && now.Before(r.lockedUntil) {
+		return r.lockedUntil.Sub(now)
+	}
+	return 0
+}
+
+func (a *authManager) recordFail(key string, now time.Time) {
+	if len(a.fails) >= maxFailIPs {
+		a.gc(now)
+	}
+	r := a.fails[key]
+	if r == nil || now.Sub(r.first) > failWindow {
+		lockouts := 0
+		if r != nil {
+			lockouts = r.lockouts
+		}
+		r = &failRecord{first: now, lockouts: lockouts}
+		a.fails[key] = r
+	}
+	r.count++
+	if r.count >= maxFails {
+		r.lockouts++
+		d := baseLockout << (r.lockouts - 1)
+		if d > maxLockout || d <= 0 {
+			d = maxLockout
+		}
+		r.lockedUntil = now.Add(d)
+		r.count = 0
+		r.first = now
+	}
+}
+
+// valid reports whether token is a live session and slides its expiry.
+func (a *authManager) valid(token string) bool {
+	if token == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	exp, ok := a.sessions[token]
+	if !ok || now.After(exp) {
+		delete(a.sessions, token)
+		return false
+	}
+	a.sessions[token] = now.Add(sessionIdle)
+	return true
+}
+
+func (a *authManager) logout(token string) {
+	a.mu.Lock()
+	delete(a.sessions, token)
+	a.mu.Unlock()
+}
+
+// revokeAll ends every session (used when the password changes).
+func (a *authManager) revokeAll() {
+	a.mu.Lock()
+	a.sessions = map[string]time.Time{}
+	a.mu.Unlock()
+}
+
+func (a *authManager) gc(now time.Time) {
+	for t, exp := range a.sessions {
+		if now.After(exp) {
+			delete(a.sessions, t)
+		}
+	}
+	for k, r := range a.fails {
+		if now.After(r.lockedUntil) && now.Sub(r.first) > failWindow &&
+			(r.lockouts == 0 || now.Sub(r.lockedUntil) > 24*time.Hour) {
+			delete(a.fails, k)
+		}
+	}
+}
+
+// sessionToken returns the request's session token if it is valid.
+func (a *authManager) sessionToken(r *http.Request) (string, bool) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || !a.valid(c.Value) {
+		return "", false
+	}
+	return c.Value, true
+}
+
+func (a *authManager) requestAuthed(r *http.Request) bool {
+	_, ok := a.sessionToken(r)
+	return ok
+}
+
+// clientIP returns the caller's IP. Forwarding headers are trusted only when
+// the TCP peer is loopback (i.e. a local tunnel such as cloudflared).
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if v := r.Header.Get("Cf-Connecting-Ip"); v != "" {
+			return strings.TrimSpace(v)
+		}
+		if v := r.Header.Get("X-Forwarded-For"); v != "" {
+			return strings.TrimSpace(strings.Split(v, ",")[0])
+		}
+	}
+	return host
+}
+
+func isHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback() && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}

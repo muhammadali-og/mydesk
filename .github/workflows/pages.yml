@@ -1,0 +1,38 @@
+# Publishes the MyDesk web app (clientweb/) to GitHub Pages so phones can open
+# it over HTTPS: https://<owner>.github.io/<repo>/  (static files only, no server)
+name: Publish web app
+
+on:
+  push:
+    branches: [main]
+    paths: ['clientweb/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare site
+        run: |
+          mkdir site
+          find clientweb -maxdepth 1 -type f ! -name '*.test.mjs' -exec cp {} site/ \;
+          touch site/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

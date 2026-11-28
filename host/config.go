@@ -1,0 +1,134 @@
+package main
+
+import (
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+const pbkdf2Iterations = 210_000
+
+// Config is persisted to %AppData%\MyDesk\config.json.
+type Config struct {
+	PassHash []byte `json:"pass_hash"`
+	Salt     []byte `json:"salt"`
+	Iter     int    `json:"iter"`
+
+	// v2: network identity and rendezvous server
+	IdentityKey   []byte `json:"identity_key,omitempty"` // PKCS#8 ECDSA P-256
+	DeviceID      string `json:"device_id,omitempty"`    // assigned by the server
+	DeviceName    string `json:"device_name,omitempty"`
+	ServerURL     string `json:"server_url,omitempty"`
+	ServerKey     string `json:"server_key,omitempty"`
+	NoInteractive bool   `json:"no_interactive,omitempty"` // refuse "request access"
+
+	// serverless P2P mode (docs/PROTOCOL_P2P.md); empty lists = defaults
+	NoP2P       bool         `json:"no_p2p,omitempty"`
+	Brokers     []string     `json:"brokers,omitempty"`
+	STUNServers []string     `json:"stun_servers,omitempty"`
+	TURNServers []turnServer `json:"turn_servers,omitempty"`
+
+	path string
+}
+
+func configDir() (string, error) {
+	if d := os.Getenv("MYDESK_CONFIG_DIR"); d != "" { // portable / testing
+		return d, os.MkdirAll(d, 0o700)
+	}
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(base, "MyDesk")
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+func loadConfig(dir string) (*Config, error) {
+	c := &Config{path: filepath.Join(dir, "config.json")}
+	data, err := os.ReadFile(c.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, c); err != nil {
+		return nil, errors.New("config.json is corrupt: " + err.Error())
+	}
+	return c, nil
+}
+
+func (c *Config) save() error {
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := c.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	// On Windows the rename fails while another process (the service helper,
+	// an antivirus scan) has config.json open for reading; that is brief.
+	for i := 0; ; i++ {
+		err = os.Rename(tmp, c.path)
+		if err == nil || i >= 20 || !errors.Is(err, os.ErrPermission) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (c *Config) hasPassword() bool { return len(c.PassHash) > 0 && len(c.Salt) > 0 }
+
+func (c *Config) setPassword(pw string) error {
+	if len(pw) < 10 {
+		return errors.New("password must be at least 10 characters")
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	h, err := pbkdf2.Key(sha256.New, pw, salt, pbkdf2Iterations, 32)
+	if err != nil {
+		return err
+	}
+	c.PassHash, c.Salt, c.Iter = h, salt, pbkdf2Iterations
+	return nil
+}
+
+func (c *Config) checkPassword(pw string) bool {
+	if !c.hasPassword() || c.Iter < 1 {
+		return false
+	}
+	h, err := pbkdf2.Key(sha256.New, pw, c.Salt, c.Iter, len(c.PassHash))
+	return err == nil && subtle.ConstantTimeCompare(h, c.PassHash) == 1
+}
+
+// randomPassword returns a readable random password (no 0/O/1/l/I).
+func randomPassword(n int) string {
+	const alphabet = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = alphabet[randIntn(len(alphabet))]
+	}
+	return string(b)
+}
+
+func randIntn(n int) int {
+	var b [1]byte
+	limit := 256 - 256%n // rejection sampling avoids modulo bias
+	for {
+		if _, err := rand.Read(b[:]); err != nil {
+			panic(err)
+		}
+		if int(b[0]) < limit {
+			return int(b[0]) % n
+		}
+	}
+}

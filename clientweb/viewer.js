@@ -1,0 +1,670 @@
+// Remote screen viewer: frame decode queue + ack, zoom/pan, touch gestures, desktop mouse/keyboard,
+// soft keyboard, special keys, quality presets, monitor picker. Adapted from the v1 web client; the
+// transport is abstracted behind setSender() (JSON goes over the MDP channel).
+import { $, el, LS, clamp } from './util.js';
+
+const clamp01 = (v) => clamp(v, 0, 1);
+const now = () => performance.now();
+
+const stage = $('stage'), wrap = $('wrap'), canvas = $('screen'), kbd = $('kbd');
+const ctx = canvas.getContext('2d', { alpha: false });
+export { canvas };
+
+let sender = () => false;
+const hooks = { renderTools() {}, onStatus() {} };
+export function setSender(fn) { sender = fn; }
+export function setHooks(h) { Object.assign(hooks, h); }
+
+// ---------------------------------------------------------------- state
+let gen = 0;                       // bumped on reset: stale async work is dropped
+const frameQ = [];
+let pumping = false;
+let streamW = 16, streamH = 9;
+let monitors = [], curMonitor = 0;
+let cfgState = { quality: 0, fps: 0, scale: 0 };
+let appliedPreset = false;
+let permInput = true, userViewOnly = false;
+let inputMode = LS.get('mode', 'touch') === 'trackpad' ? 'trackpad' : 'touch';
+let qualityName = LS.get('quality', '');
+const cursor = { x: 0.5, y: 0.5 };
+const view = { z: 1, ox: 0, oy: 0 };
+let base = { w: 0, h: 0, sw: 0, sh: 0 };
+const stats = { frames: 0, bytes: 0, fps: 0, kbs: 0 };
+
+export const QUALITY = {
+  saver: { label: 'Data saver', quality: 35, fps: 8, scale: 0.5 },
+  balanced: { label: 'Balanced', quality: 55, fps: 15, scale: 0.75 },
+  high: { label: 'High', quality: 80, fps: 24, scale: 1.0 },
+};
+
+export const getStats = () => ({ fps: stats.fps, kbs: stats.kbs, w: streamW, h: streamH });
+export const getMonitors = () => ({ list: monitors, cur: curMonitor });
+export const getMode = () => inputMode;
+export const isViewOnly = () => userViewOnly || !permInput;
+export const isUserViewOnly = () => userViewOnly;
+export const kbdFocused = () => document.activeElement === kbd;
+
+const send = (o) => sender(o);
+const sendInput = (o) => (isViewOnly() ? false : sender(o));
+
+export function setPermInput(b) {
+  permInput = !!b;
+  if (!permInput) { releaseHeld(); clearMods(); }
+}
+export function setUserViewOnly(b) {
+  userViewOnly = !!b;
+  if (userViewOnly) { releaseHeld(); clearMods(); }
+}
+export function toggleMode() {
+  inputMode = inputMode === 'touch' ? 'trackpad' : 'touch';
+  LS.set('mode', inputMode);
+  return inputMode;
+}
+
+/** Start of a new session (or after it ended). */
+export function reset() {
+  gen++;
+  frameQ.length = 0;
+  releaseAll();
+  monitors = []; curMonitor = 0;
+  cfgState = { quality: 0, fps: 0, scale: 0 };
+  appliedPreset = false;
+  userViewOnly = false; permInput = true;
+  view.z = 1;
+  stats.frames = 0; stats.bytes = 0; stats.fps = 0; stats.kbs = 0;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (document.activeElement === kbd) kbd.blur();
+  clearMods();
+  layout();
+}
+
+// ---------------------------------------------------------------- session messages
+export function handleHello(m) {
+  monitors = Array.isArray(m.monitors) ? m.monitors : [];
+  curMonitor = Number.isFinite(m.monitor) ? m.monitor : 0;
+  cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
+  if (m.w > 0 && m.h > 0) resizeCanvas(m.w, m.h);
+  renderMonitors();
+  renderQuality();
+  hooks.renderTools();
+  if (!appliedPreset) {
+    appliedPreset = true;
+    const p = QUALITY[qualityName];
+    if (p && (p.quality !== m.quality || p.fps !== m.fps || p.scale !== m.scale)) {
+      send({ t: 'cfg', quality: p.quality, fps: p.fps, scale: p.scale });
+    }
+  }
+}
+
+// ---------------------------------------------------------------- frames
+// Frame (all little endian): u8 type=1, u8 flags, u32 seq, u16 w, u16 h, u16 count (12 bytes),
+// then count * { u16 x, u16 y, u16 w, u16 h, u32 len, len bytes JPEG } (12-byte rect header).
+// `p` is a Uint8Array view whose byteOffset is NOT 0 (the inner type byte was stripped), so the
+// DataView must be created with p.byteOffset explicitly.
+function parseFrame(p) {
+  if (p.byteLength < 12) return null;
+  const dv = new DataView(p.buffer, p.byteOffset, p.byteLength);
+  if (dv.getUint8(0) !== 1) return null;
+  const f = {
+    flags: dv.getUint8(1),
+    seq: dv.getUint32(2, true),
+    w: dv.getUint16(6, true),
+    h: dv.getUint16(8, true),
+    rects: [],
+  };
+  const count = dv.getUint16(10, true);
+  let off = 12;
+  for (let i = 0; i < count; i++) {
+    if (off + 12 > p.byteLength) break;
+    const x = dv.getUint16(off, true), y = dv.getUint16(off + 2, true);
+    const w = dv.getUint16(off + 4, true), h = dv.getUint16(off + 6, true);
+    const len = dv.getUint32(off + 8, true);
+    off += 12;
+    if (off + len > p.byteLength) break;
+    f.rects.push({ x, y, w, h, bytes: p.subarray(off, off + len) });
+    off += len;
+  }
+  return f;
+}
+
+async function drawFrame(p, g) {
+  const f = parseFrame(p);
+  if (!f) return;
+  if (f.w > 0 && f.h > 0 && (f.w !== canvas.width || f.h !== canvas.height)) resizeCanvas(f.w, f.h);
+  const decoded = await Promise.all(f.rects.map((r) =>
+    createImageBitmap(new Blob([r.bytes], { type: 'image/jpeg' })).catch(() => null)));
+  if (g !== gen) { for (const b of decoded) if (b) b.close(); return; }
+  for (let i = 0; i < decoded.length; i++) {
+    const bmp = decoded[i];
+    if (!bmp) continue;
+    ctx.drawImage(bmp, f.rects[i].x, f.rects[i].y);
+    bmp.close();
+  }
+  stats.frames++;
+  send({ t: 'ack', seq: f.seq });   // the host keeps at most 2 unacked frames in flight
+}
+
+async function pump() {
+  if (pumping) return;
+  pumping = true;
+  try {
+    while (frameQ.length) {
+      const item = frameQ.shift();
+      if (item.gen !== gen) continue;
+      try { await drawFrame(item.p, item.gen); } catch { /* keep going */ }
+    }
+  } finally { pumping = false; }
+}
+
+export function handleFrame(p) {
+  stats.bytes += p.byteLength;
+  frameQ.push({ p, gen });
+  pump();
+}
+
+function resizeCanvas(w, h) {
+  streamW = w; streamH = h;
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  layout();
+  hooks.onStatus();
+}
+
+// ---------------------------------------------------------------- view (zoom / pan)
+export function layout() {
+  const sw = stage.clientWidth, sh = stage.clientHeight;
+  if (!sw || !sh) return;
+  const ar = streamW / streamH;
+  let bw = sw, bh = sw / ar;
+  if (bh > sh) { bh = sh; bw = sh * ar; }
+  base = { w: bw, h: bh, sw, sh };
+  wrap.style.width = bw + 'px';
+  wrap.style.height = bh + 'px';
+  clampView();
+  applyView();
+}
+function clampView() {
+  view.z = clamp(view.z, 1, 8);
+  const dw = base.w * view.z, dh = base.h * view.z;
+  view.ox = dw <= base.sw ? (base.sw - dw) / 2 : clamp(view.ox, base.sw - dw, 0);
+  view.oy = dh <= base.sh ? (base.sh - dh) / 2 : clamp(view.oy, base.sh - dh, 0);
+}
+function applyView() { wrap.style.transform = 'translate(' + view.ox + 'px,' + view.oy + 'px) scale(' + view.z + ')'; }
+function zoomAt(cx, cy, factor) {
+  const r = stage.getBoundingClientRect();
+  const fx = cx - r.left, fy = cy - r.top;
+  const nz = clamp(view.z * factor, 1, 8);
+  const k = nz / view.z;
+  view.ox = fx - (fx - view.ox) * k;
+  view.oy = fy - (fy - view.oy) * k;
+  view.z = nz;
+  clampView();
+  applyView();
+}
+function panBy(dx, dy) { view.ox += dx; view.oy += dy; clampView(); applyView(); }
+export function resetView() { view.z = 1; clampView(); applyView(); }
+
+function toNorm(cx, cy) {
+  const r = canvas.getBoundingClientRect();
+  if (!r.width || !r.height) return { x: 0.5, y: 0.5 };
+  return { x: clamp01((cx - r.left) / r.width), y: clamp01((cy - r.top) / r.height) };
+}
+
+window.addEventListener('resize', layout);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', layout);
+document.addEventListener('fullscreenchange', () => setTimeout(layout, 50));
+document.addEventListener('webkitfullscreenchange', () => setTimeout(layout, 50));
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+document.addEventListener('gesturechange', (e) => e.preventDefault());
+
+// ---------------------------------------------------------------- input primitives
+let rafId = 0, pendingMove = null;
+const wheelAcc = { dx: 0, dy: 0 };
+const heldButtons = new Set();
+const heldKeys = new Set();
+
+function scheduleFlush() { if (!rafId) rafId = requestAnimationFrame(flush); }
+function flush() {
+  rafId = 0;
+  if (pendingMove) { sendInput({ t: 'mm', x: pendingMove.x, y: pendingMove.y }); pendingMove = null; }
+  if (Math.abs(wheelAcc.dx) >= 1 || Math.abs(wheelAcc.dy) >= 1) {
+    const dx = Math.trunc(wheelAcc.dx), dy = Math.trunc(wheelAcc.dy);
+    wheelAcc.dx -= dx; wheelAcc.dy -= dy;
+    sendInput({ t: 'wh', dy, dx });
+  }
+}
+function moveTo(x, y) { cursor.x = x; cursor.y = y; pendingMove = { x, y }; scheduleFlush(); }
+function moveNow(x, y) { cursor.x = x; cursor.y = y; pendingMove = null; sendInput({ t: 'mm', x, y }); }
+function wheel(dx, dy) { wheelAcc.dx += dx; wheelAcc.dy += dy; scheduleFlush(); }
+function buttonDown(b) { heldButtons.add(b); sendInput({ t: 'md', b }); }
+function buttonUp(b) { heldButtons.delete(b); sendInput({ t: 'mu', b }); }
+
+function releaseAll() {
+  heldButtons.clear(); heldKeys.clear();
+  pendingMove = null; wheelAcc.dx = 0; wheelAcc.dy = 0;
+}
+export function releaseHeld() {
+  for (const b of Array.from(heldButtons)) { heldButtons.delete(b); sender({ t: 'mu', b }); }
+  for (const k of Array.from(heldKeys)) { heldKeys.delete(k); sender({ t: 'ku', k }); }
+}
+window.addEventListener('blur', releaseHeld);
+
+// sticky modifiers
+const MOD_ORDER = ['Control', 'Alt', 'Shift', 'Meta'];
+const mods = new Set();
+const modButtons = {};
+const activeMods = () => MOD_ORDER.filter((m) => mods.has(m));
+function clearMods() {
+  mods.clear();
+  for (const k of Object.keys(modButtons)) modButtons[k].classList.remove('on');
+}
+function pressKey(k) {
+  if (isViewOnly()) return;
+  if (mods.size) { sendInput({ t: 'combo', k: activeMods().concat([k]) }); clearMods(); }
+  else sendInput({ t: 'key', k });
+}
+function typeText(s) {
+  if (!s || isViewOnly()) return;
+  if (mods.size && s.length === 1) {
+    sendInput({ t: 'combo', k: activeMods().concat([/[A-Za-z]/.test(s) ? s.toLowerCase() : s]) });
+    clearMods();
+  } else sendInput({ t: 'text', s });
+}
+function withMods(fn) {
+  if (!mods.size) { fn(); return; }
+  const list = activeMods();
+  for (const m of list) sendInput({ t: 'kd', k: m });
+  fn();
+  for (const m of list.slice().reverse()) sendInput({ t: 'ku', k: m });
+  clearMods();
+}
+function clickAt(b, x, y) {
+  cursor.x = x; cursor.y = y; pendingMove = null;
+  withMods(() => sendInput({ t: 'click', b, x, y, n: 1 }));
+}
+function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch { /* ignore */ } }
+
+// ---------------------------------------------------------------- touch gestures
+const SLOP = 10;
+const HOLD_MS = 250, LONG_MS = 500, TAP_MAX_MS = 500, DBL_MS = 320;
+let g = null;
+let lastTap = { t: 0, x: 0, y: 0 };
+let lastTouchAt = 0;
+
+function clearGestureTimers() { if (g) { clearTimeout(g.hold); clearTimeout(g.lp); } }
+function endDrag() { if (g && g.dragging) { g.dragging = false; flush(); buttonUp(0); } }
+
+function startOne(t) {
+  const tm = now();
+  g = {
+    kind: 'one', id: t.identifier, sx: t.clientX, sy: t.clientY, lx: t.clientX, ly: t.clientY,
+    lt: tm, t0: tm, moved: false, holdReady: false, dragging: false, pan: false, fired: false,
+    second: tm - lastTap.t < DBL_MS && Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y) < 40,
+    hold: 0, lp: 0,
+  };
+  if (inputMode === 'touch') {
+    g.hold = setTimeout(() => { if (g && g.kind === 'one' && !g.moved) g.holdReady = true; }, HOLD_MS);
+    g.lp = setTimeout(() => {
+      if (g && g.kind === 'one' && !g.moved && !g.dragging) {
+        g.fired = true;
+        const p = toNorm(g.sx, g.sy);
+        clickAt(2, p.x, p.y);
+        buzz(15);
+      }
+    }, LONG_MS);
+  }
+}
+function startTwo(a, b) {
+  const mx = (a.clientX + b.clientX) / 2, my = (a.clientY + b.clientY) / 2;
+  const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  g = { kind: 'two', ids: [a.identifier, b.identifier], t0: now(), d0: d, ld: d, mx0: mx, my0: my, lmx: mx, lmy: my, moved: false, mode: null };
+}
+function findTouch(list, id) {
+  for (let i = 0; i < list.length; i++) if (list[i].identifier === id) return list[i];
+  return null;
+}
+
+stage.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  lastTouchAt = now();
+  const n = e.touches.length;
+  if (n === 1) {
+    if (g) { clearGestureTimers(); endDrag(); }
+    startOne(e.touches[0]);
+  } else if (n === 2) {
+    if (g && g.kind === 'one') { clearGestureTimers(); endDrag(); startTwo(e.touches[0], e.touches[1]); }
+    else if (g && g.kind === 'two') g = { kind: 'ignore' };
+    else if (!g) startTwo(e.touches[0], e.touches[1]);
+  } else {
+    if (g) { clearGestureTimers(); endDrag(); }
+    g = { kind: 'ignore' };
+  }
+}, { passive: false });
+
+stage.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  lastTouchAt = now();
+  if (!g) return;
+  if (g.kind === 'one') moveOne(e);
+  else if (g.kind === 'two') moveTwo(e);
+}, { passive: false });
+
+function moveOne(e) {
+  const t = findTouch(e.touches, g.id);
+  if (!t) return;
+  const tm = now();
+  const dx = t.clientX - g.lx, dy = t.clientY - g.ly;
+  const dt = Math.max(1, tm - g.lt);
+  g.lx = t.clientX; g.ly = t.clientY; g.lt = tm;
+
+  if (!g.moved && Math.hypot(t.clientX - g.sx, t.clientY - g.sy) > SLOP) {
+    g.moved = true;
+    clearTimeout(g.lp);
+    clearTimeout(g.hold);
+    if (inputMode === 'touch') {
+      if (g.holdReady) {
+        const p = toNorm(g.sx, g.sy);
+        moveNow(p.x, p.y);
+        buttonDown(0);
+        g.dragging = true;
+        buzz(10);
+      } else if (view.z > 1.02) g.pan = true;
+    } else if (g.second) {
+      buttonDown(0);
+      g.dragging = true;
+    }
+  }
+  if (!g.moved) return;
+
+  if (inputMode === 'touch') {
+    if (g.dragging) { const p = toNorm(t.clientX, t.clientY); moveTo(p.x, p.y); }
+    else if (g.pan) panBy(dx, dy);
+  } else {
+    const r = canvas.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const speed = Math.hypot(dx, dy) / dt;
+    const gain = 1.5 + Math.min(speed * 1.2, 3);
+    moveTo(clamp01(cursor.x + (dx / r.width) * gain), clamp01(cursor.y + (dy / r.height) * gain));
+  }
+}
+
+function moveTwo(e) {
+  const a = findTouch(e.touches, g.ids[0]), b = findTouch(e.touches, g.ids[1]);
+  if (!a || !b) return;
+  const mx = (a.clientX + b.clientX) / 2, my = (a.clientY + b.clientY) / 2;
+  const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  if (!g.mode) {
+    const tm = Math.hypot(mx - g.mx0, my - g.my0), dd = Math.abs(d - g.d0);
+    if (tm > SLOP || dd > SLOP) {
+      g.moved = true;
+      g.mode = dd >= tm ? 'pinch' : 'scroll';
+      if (g.mode === 'scroll' && view.z <= 1.02 && inputMode === 'touch') {
+        const p = toNorm(mx, my); moveNow(p.x, p.y);
+      }
+    }
+    g.lmx = mx; g.lmy = my; g.ld = d;
+    return;
+  }
+  const dmx = mx - g.lmx, dmy = my - g.lmy;
+  if (g.mode === 'pinch') {
+    view.ox += dmx; view.oy += dmy;
+    if (g.ld > 0 && d > 0) zoomAt(mx, my, d / g.ld); else { clampView(); applyView(); }
+  } else if (view.z > 1.02) panBy(dmx, dmy);
+  else wheel(-dmx * 2, -dmy * 2);
+  g.lmx = mx; g.lmy = my; g.ld = d;
+}
+
+function onTouchEnd(e) {
+  e.preventDefault();
+  lastTouchAt = now();
+  if (!g) return;
+  const remaining = e.touches.length;
+  if (g.kind === 'one') {
+    clearGestureTimers();
+    const cur = g;
+    if (cur.dragging) endDrag();
+    else if (e.type === 'touchend' && !cur.moved && !cur.fired && now() - cur.t0 < TAP_MAX_MS) {
+      const p = inputMode === 'touch' ? toNorm(cur.sx, cur.sy) : { x: cursor.x, y: cursor.y };
+      clickAt(0, p.x, p.y);
+      lastTap = cur.second ? { t: 0, x: 0, y: 0 } : { t: now(), x: cur.sx, y: cur.sy };
+    }
+    g = remaining ? { kind: 'ignore' } : null;
+  } else if (g.kind === 'two') {
+    if (e.type === 'touchend' && !g.moved && now() - g.t0 < 300) {
+      const p = inputMode === 'trackpad' ? { x: cursor.x, y: cursor.y } : toNorm(g.lmx, g.lmy);
+      clickAt(2, p.x, p.y);
+    }
+    g = remaining ? { kind: 'ignore' } : null;
+  } else if (!remaining) g = null;
+}
+stage.addEventListener('touchend', onTouchEnd, { passive: false });
+stage.addEventListener('touchcancel', onTouchEnd, { passive: false });
+
+// ---------------------------------------------------------------- mouse + keyboard (desktop)
+const recentTouch = () => now() - lastTouchAt < 800;
+const inCanvas = (e) => {
+  const r = canvas.getBoundingClientRect();
+  return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+};
+
+stage.addEventListener('mousemove', (e) => {
+  if (recentTouch() || !inCanvas(e)) return;
+  const p = toNorm(e.clientX, e.clientY);
+  moveTo(p.x, p.y);
+});
+stage.addEventListener('mousedown', (e) => {
+  if (recentTouch()) return;
+  stage.focus({ preventScroll: true });
+  if (!inCanvas(e)) return;
+  e.preventDefault();
+  const p = toNorm(e.clientX, e.clientY);
+  moveNow(p.x, p.y);
+  buttonDown(e.button === 1 ? 1 : e.button === 2 ? 2 : 0);
+});
+window.addEventListener('mouseup', (e) => {
+  if (recentTouch()) return;
+  const b = e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
+  if (heldButtons.has(b)) { flush(); buttonUp(b); }
+});
+stage.addEventListener('contextmenu', (e) => e.preventDefault());
+stage.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (e.ctrlKey) { zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.01)); return; }
+  if (!inCanvas(e)) return;
+  const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+  const p = toNorm(e.clientX, e.clientY);
+  if (Math.abs(p.x - cursor.x) > 1e-4 || Math.abs(p.y - cursor.y) > 1e-4) moveNow(p.x, p.y);
+  wheel(e.deltaX * unit * 1.2, e.deltaY * unit * 1.2);
+}, { passive: false });
+
+const norm = (k) => (k.length === 1 && /[A-Z]/.test(k) ? k.toLowerCase() : k);
+stage.addEventListener('keydown', (e) => {
+  if (e.key === 'Unidentified' || e.key === 'Dead' || e.key === 'Process') return;
+  e.preventDefault();
+  if (isViewOnly()) return;
+  const k = norm(e.key);
+  heldKeys.add(k);
+  sendInput({ t: 'kd', k });
+});
+stage.addEventListener('keyup', (e) => {
+  if (e.key === 'Unidentified' || e.key === 'Dead' || e.key === 'Process') return;
+  e.preventDefault();
+  const k = norm(e.key);
+  if (isViewOnly() && !heldKeys.has(k)) return;
+  heldKeys.delete(k);
+  sender({ t: 'ku', k });
+});
+
+// ---------------------------------------------------------------- soft keyboard
+let composing = false;
+export function toggleKeyboard() {
+  if (document.activeElement === kbd) { kbd.blur(); return false; }
+  kbd.value = '';
+  kbd.focus({ preventScroll: true });
+  return true;
+}
+kbd.addEventListener('compositionstart', () => { composing = true; });
+kbd.addEventListener('compositionend', (e) => {
+  composing = false;
+  const s = e.data || kbd.value;
+  kbd.value = '';
+  if (s) typeText(s);
+});
+kbd.addEventListener('beforeinput', (e) => {
+  if (composing || e.isComposing) return;
+  switch (e.inputType) {
+    case 'insertText': case 'insertReplacementText': if (e.data) { e.preventDefault(); typeText(e.data); } break;
+    case 'insertLineBreak': case 'insertParagraph': e.preventDefault(); pressKey('Enter'); break;
+    case 'deleteContentBackward': e.preventDefault(); pressKey('Backspace'); break;
+    case 'deleteContentForward': e.preventDefault(); pressKey('Delete'); break;
+    case 'insertFromPaste': case 'insertFromDrop': {
+      e.preventDefault();
+      const s = e.data || (e.dataTransfer && e.dataTransfer.getData('text/plain')) || '';
+      if (s) typeText(s);
+      break;
+    }
+    default: break;
+  }
+});
+kbd.addEventListener('input', (e) => {
+  if (composing || e.isComposing) return;
+  const s = kbd.value;
+  if (s) { kbd.value = ''; typeText(s); }
+});
+const KBD_KEYS = {
+  Enter: 'Enter', Backspace: 'Backspace', Tab: 'Tab', Delete: 'Delete', Escape: 'Escape',
+  ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight',
+  Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown',
+};
+kbd.addEventListener('keydown', (e) => {
+  if (composing || e.isComposing || e.keyCode === 229) return;
+  const k = KBD_KEYS[e.key];
+  if (k) { e.preventDefault(); pressKey(k); return; }
+  if ((e.ctrlKey || e.altKey || e.metaKey) && e.key.length === 1) {
+    e.preventDefault();
+    const list = [];
+    if (e.ctrlKey) list.push('Control');
+    if (e.altKey) list.push('Alt');
+    if (e.metaKey) list.push('Meta');
+    sendInput({ t: 'combo', k: list.concat([norm(e.key)]) });
+  }
+});
+kbd.addEventListener('blur', () => { composing = false; hooks.renderTools(); });
+kbd.addEventListener('focus', () => hooks.renderTools());
+
+// ---------------------------------------------------------------- quality / monitors
+export function renderQuality() {
+  const row = $('qualityRow');
+  row.textContent = '';
+  let active = qualityName;
+  if (!active) {
+    for (const k of Object.keys(QUALITY)) {
+      const p = QUALITY[k];
+      if (p.quality === cfgState.quality && p.fps === cfgState.fps && p.scale === cfgState.scale) active = k;
+    }
+  }
+  for (const k of Object.keys(QUALITY)) {
+    const p = QUALITY[k];
+    const b = el('button', { type: 'button', class: 'btn' + (active === k ? ' on' : ''), text: p.label });
+    b.addEventListener('click', () => {
+      qualityName = k;
+      LS.set('quality', k);
+      send({ t: 'cfg', quality: p.quality, fps: p.fps, scale: p.scale });
+      renderQuality();
+    });
+    row.appendChild(b);
+  }
+}
+export function renderMonitors() {
+  const row = $('monitorRow');
+  row.textContent = '';
+  for (const m of monitors) {
+    const label = 'Monitor ' + (m.i + 1) + (m.primary ? ' (primary)' : '') + ' ' + m.w + '×' + m.h;
+    const b = el('button', { type: 'button', class: 'btn' + (m.i === curMonitor ? ' on' : ''), text: label });
+    b.addEventListener('click', () => { send({ t: 'mon', i: m.i }); resetView(); });
+    row.appendChild(b);
+  }
+}
+export function requestRefresh() { send({ t: 'refresh' }); }
+
+setInterval(() => {
+  stats.fps = stats.frames;
+  stats.kbs = Math.round(stats.bytes / 1024);
+  stats.frames = 0; stats.bytes = 0;
+  hooks.onStatus();
+}, 1000);
+
+// ---------------------------------------------------------------- keys panel
+function repeatBtn(label, key) {
+  const b = el('button', { type: 'button', class: 'btn small', text: label });
+  let delay = 0, iv = 0;
+  const stop = () => { clearTimeout(delay); clearInterval(iv); delay = 0; iv = 0; };
+  b.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    stop();
+    pressKey(key);
+    delay = setTimeout(() => { iv = setInterval(() => pressKey(key), 70); }, 400);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, stop);
+  b.addEventListener('contextmenu', (e) => e.preventDefault());
+  return b;
+}
+function keyBtn(label, key) {
+  const b = el('button', { type: 'button', class: 'btn small', text: label });
+  b.addEventListener('click', () => pressKey(key));
+  return b;
+}
+function comboBtn(label, keys) {
+  const b = el('button', { type: 'button', class: 'btn small', text: label });
+  b.addEventListener('click', () => { clearMods(); sendInput({ t: 'combo', k: keys }); });
+  return b;
+}
+function actionBtn(label, a, confirmMsg) {
+  const b = el('button', { type: 'button', class: 'btn small', text: label });
+  b.addEventListener('click', () => {
+    if (isViewOnly()) return;
+    if (confirmMsg && !confirm(confirmMsg)) return;
+    sendInput({ t: 'action', a });
+  });
+  return b;
+}
+
+export function buildKeys() {
+  const modRow = $('modRow');
+  for (const [label, key] of [['Ctrl', 'Control'], ['Alt', 'Alt'], ['Shift', 'Shift'], ['Win', 'Meta']]) {
+    const b = el('button', { type: 'button', class: 'btn small', text: label });
+    b.addEventListener('click', () => {
+      if (mods.has(key)) { mods.delete(key); b.classList.remove('on'); } else { mods.add(key); b.classList.add('on'); }
+    });
+    modButtons[key] = b;
+    modRow.appendChild(b);
+  }
+  const r1 = $('keyRow1');
+  r1.appendChild(keyBtn('Esc', 'Escape'));
+  r1.appendChild(keyBtn('Tab', 'Tab'));
+  r1.appendChild(keyBtn('Win', 'Meta'));
+  r1.appendChild(keyBtn('Enter', 'Enter'));
+  r1.appendChild(repeatBtn('Bksp', 'Backspace'));
+  r1.appendChild(repeatBtn('Del', 'Delete'));
+  const r2 = $('keyRow2');
+  for (const [l, k] of [['←', 'ArrowLeft'], ['↑', 'ArrowUp'], ['↓', 'ArrowDown'], ['→', 'ArrowRight']]) r2.appendChild(repeatBtn(l, k));
+  for (const [l, k] of [['Home', 'Home'], ['End', 'End'], ['PgUp', 'PageUp'], ['PgDn', 'PageDown']]) r2.appendChild(keyBtn(l, k));
+  const fn = $('fnRow');
+  for (let i = 1; i <= 12; i++) fn.appendChild(keyBtn('F' + i, 'F' + i));
+  $('fnToggle').addEventListener('click', () => { fn.hidden = !fn.hidden; });
+  const sr = $('shortRow');
+  sr.appendChild(comboBtn('Ctrl+C', ['Control', 'c']));
+  sr.appendChild(comboBtn('Ctrl+V', ['Control', 'v']));
+  sr.appendChild(comboBtn('Ctrl+X', ['Control', 'x']));
+  sr.appendChild(comboBtn('Ctrl+Z', ['Control', 'z']));
+  sr.appendChild(comboBtn('Ctrl+A', ['Control', 'a']));
+  sr.appendChild(comboBtn('Ctrl+S', ['Control', 's']));
+  sr.appendChild(comboBtn('Alt+Tab', ['Alt', 'Tab']));
+  sr.appendChild(comboBtn('Alt+F4', ['Alt', 'F4']));
+  sr.appendChild(actionBtn('Win+D', 'desktop'));
+  sr.appendChild(actionBtn('Task Mgr', 'taskmgr'));
+  sr.appendChild(actionBtn('Ctrl+Alt+Del', 'cad'));
+  sr.appendChild(actionBtn('Lock PC', 'lock', 'Lock the PC?'));
+}
+
+export function focusStage() { try { stage.focus({ preventScroll: true }); } catch { /* ignore */ } }
