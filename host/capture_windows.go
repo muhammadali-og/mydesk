@@ -109,7 +109,7 @@ func newCapturer(mon Monitor, scale float64) (*capturer, error) {
 	}
 	return &capturer{
 		mon: mon, outW: w, outH: h, memDC: memDC, bmp: bmp, oldObj: old,
-		pix: unsafe.Slice((*byte)(unsafe.Pointer(bits)), w*h*4),
+		pix: unsafe.Slice((*byte)(uptr(bits)), w*h*4),
 	}, nil
 }
 

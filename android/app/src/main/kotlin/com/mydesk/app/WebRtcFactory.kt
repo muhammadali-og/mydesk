@@ -1,0 +1,232 @@
+package com.mydesk.app
+
+import android.content.Context
+import com.mydesk.core.DataChannelLike
+import com.mydesk.core.IceServer
+import com.mydesk.core.RtcEvents
+import com.mydesk.core.RtcFactory
+import com.mydesk.core.RtcSession
+import org.webrtc.DataChannel
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStatsReport
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import java.nio.ByteBuffer
+import java.util.LinkedList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+class WebRtcFactory(private val ctx: Context) : RtcFactory {
+    private val factory: PeerConnectionFactory by lazy {
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(ctx.applicationContext).createInitializationOptions(),
+        )
+        PeerConnectionFactory.builder().createPeerConnectionFactory()
+    }
+    private val exec = Executors.newCachedThreadPool { r -> Thread(r, "mydesk-rtc").apply { isDaemon = true } }
+
+    override fun answer(offerSdp: String, ice: List<IceServer>, events: RtcEvents): RtcSession {
+        val servers = ice.map { s ->
+            PeerConnection.IceServer.builder(s.urls).apply {
+                s.username?.let { setUsername(it) }
+                s.credential?.let { setPassword(it) }
+            }.createIceServer()
+        }
+        val cfg = PeerConnection.RTCConfiguration(servers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+        }
+        val gathered = CountDownLatch(1)
+        val closedSent = AtomicBoolean(false)
+        val holder = arrayOfNulls<DcAdapter>(1)
+        val pcRef = arrayOfNulls<PeerConnection>(1)
+
+        fun notifyClosed() {
+            if (closedSent.compareAndSet(false, true)) {
+                try { events.onClosed() } catch (_: Exception) {}
+            }
+        }
+
+        val observer = object : PeerConnection.Observer {
+            override fun onSignalingChange(s: PeerConnection.SignalingState) {}
+            override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {}
+            override fun onIceConnectionReceivingChange(b: Boolean) {}
+            override fun onIceGatheringChange(s: PeerConnection.IceGatheringState) {
+                if (s == PeerConnection.IceGatheringState.COMPLETE) gathered.countDown()
+            }
+            override fun onIceCandidate(c: IceCandidate) {}
+            override fun onIceCandidatesRemoved(c: Array<out IceCandidate>) {}
+            override fun onAddStream(s: MediaStream) {}
+            override fun onRemoveStream(s: MediaStream) {}
+            override fun onRenegotiationNeeded() {}
+            override fun onConnectionChange(s: PeerConnection.PeerConnectionState) {
+                if (s == PeerConnection.PeerConnectionState.FAILED || s == PeerConnection.PeerConnectionState.CLOSED) {
+                    holder[0]?.fireClosed()
+                    notifyClosed()
+                }
+            }
+            override fun onDataChannel(dc: DataChannel) {
+                if (dc.label() != "mydesk" || holder[0] != null) { dc.close(); return }
+                val ad = DcAdapter(dc, pcRef, exec, events)
+                holder[0] = ad
+                ad.attach()
+            }
+        }
+
+        val pc = factory.createPeerConnection(cfg, observer) ?: throw IllegalStateException("PeerConnection creation failed")
+        pcRef[0] = pc
+        try {
+            await("setRemoteDescription") { o -> pc.setRemoteDescription(o, SessionDescription(SessionDescription.Type.OFFER, offerSdp)) }
+            val ans = await("createAnswer") { o -> pc.createAnswer(o, MediaConstraints()) }
+                ?: throw IllegalStateException("no answer")
+            await("setLocalDescription") { o -> pc.setLocalDescription(o, ans) }
+            gathered.await(4, TimeUnit.SECONDS) // non-trickle: whatever was gathered by then goes into the SDP
+            val sdp = pc.localDescription?.description ?: ans.description
+            return Session(pc, holder, sdp)
+        } catch (e: Exception) {
+            try { pc.close(); pc.dispose() } catch (_: Exception) {}
+            throw e
+        }
+    }
+
+    private fun await(what: String, call: (SdpObserver) -> Unit): SessionDescription? {
+        val latch = CountDownLatch(1)
+        var result: SessionDescription? = null
+        var err: String? = null
+        call(object : SdpObserver {
+            override fun onCreateSuccess(d: SessionDescription) { result = d; latch.countDown() }
+            override fun onSetSuccess() { latch.countDown() }
+            override fun onCreateFailure(e: String?) { err = e ?: "failed"; latch.countDown() }
+            override fun onSetFailure(e: String?) { err = e ?: "failed"; latch.countDown() }
+        })
+        if (!latch.await(4, TimeUnit.SECONDS)) throw IllegalStateException("$what timed out")
+        err?.let { throw IllegalStateException("$what: $it") }
+        return result
+    }
+
+    private class Session(
+        private val pc: PeerConnection,
+        private val holder: Array<DcAdapter?>,
+        override val answerSdp: String,
+    ) : RtcSession {
+        private val closed = AtomicBoolean(false)
+        override fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            try { holder[0]?.dispose() } catch (_: Exception) {}
+            try { pc.close() } catch (_: Exception) {}
+            try { pc.dispose() } catch (_: Exception) {}
+        }
+    }
+
+    /** Wraps a WebRTC DataChannel; queues messages until core's onChannelOpen has returned. */
+    private class DcAdapter(
+        private val dc: DataChannel,
+        private val pcRef: Array<PeerConnection?>,
+        private val exec: java.util.concurrent.ExecutorService,
+        private val events: RtcEvents,
+    ) : DataChannelLike {
+        private val lock = Any()
+        private val queue = LinkedList<ByteArray>()
+        private var ready = false
+        private val opened = AtomicBoolean(false)
+        private val closedFired = AtomicBoolean(false)
+        @Volatile private var ip: String? = null
+
+        override var onMessage: ((ByteArray) -> Unit)? = null
+        override var onClose: (() -> Unit)? = null
+        override val remoteIp: String? get() = ip
+        override val bufferedAmount: Long get() = try { dc.bufferedAmount() } catch (_: Exception) { 0L }
+
+        fun attach() {
+            dc.registerObserver(object : DataChannel.Observer {
+                override fun onBufferedAmountChange(prev: Long) {}
+                override fun onStateChange() {
+                    when (dc.state()) {
+                        DataChannel.State.OPEN -> opened()
+                        DataChannel.State.CLOSING, DataChannel.State.CLOSED -> fireClosed()
+                        else -> {}
+                    }
+                }
+                override fun onMessage(buffer: DataChannel.Buffer) {
+                    val b = ByteArray(buffer.data.remaining())
+                    buffer.data.get(b)
+                    deliver(b)
+                }
+            })
+            if (dc.state() == DataChannel.State.OPEN) opened()
+        }
+
+        private fun deliver(b: ByteArray) {
+            synchronized(lock) {
+                if (!ready) { queue.add(b); return }
+            }
+            onMessage?.invoke(b)
+        }
+
+        private fun opened() {
+            if (!opened.compareAndSet(false, true)) return
+            // never block the WebRTC signaling thread: stats callbacks need it
+            exec.execute {
+                ip = selectedRemoteIp()
+                try { events.onChannelOpen(this) } catch (_: Exception) {}
+                while (true) {
+                    val m = synchronized(lock) { queue.poll() ?: run { ready = true; null } } ?: break
+                    onMessage?.invoke(m)
+                }
+            }
+        }
+
+        private fun selectedRemoteIp(): String? {
+            val pc = pcRef[0] ?: return null
+            val latch = CountDownLatch(1)
+            var found: String? = null
+            try {
+                pc.getStats { report: RTCStatsReport ->
+                    try { found = pickRemoteIp(report) } catch (_: Exception) {}
+                    latch.countDown()
+                }
+                latch.await(1500, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {}
+            return found
+        }
+
+        private fun pickRemoteIp(report: RTCStatsReport): String? {
+            val stats = report.statsMap
+            var pairId = stats.values.firstOrNull { it.type == "transport" }?.members?.get("selectedCandidatePairId") as? String
+            if (pairId == null) {
+                pairId = stats.values.firstOrNull {
+                    it.type == "candidate-pair" && it.members["state"] == "succeeded" && it.members["nominated"] == true
+                }?.id
+            }
+            val pair = stats[pairId] ?: return null
+            val remote = stats[pair.members["remoteCandidateId"] as? String] ?: return null
+            return (remote.members["address"] ?: remote.members["ip"]) as? String
+        }
+
+        override fun send(msg: ByteArray): Boolean = try {
+            dc.send(DataChannel.Buffer(ByteBuffer.wrap(msg), true))
+        } catch (_: Exception) { false }
+
+        fun fireClosed() {
+            if (closedFired.compareAndSet(false, true)) {
+                try { onClose?.invoke() } catch (_: Exception) {}
+            }
+        }
+
+        override fun close() {
+            try { dc.close() } catch (_: Exception) {}
+        }
+
+        fun dispose() {
+            try { dc.close() } catch (_: Exception) {}
+            try { dc.unregisterObserver() } catch (_: Exception) {}
+            try { dc.dispose() } catch (_: Exception) {}
+        }
+    }
+}

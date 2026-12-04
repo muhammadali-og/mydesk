@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -43,6 +44,13 @@ type localUI struct {
 	token    string
 	lastPoll atomic.Int64 // unix nanos of the last /state poll
 	lastOpen atomic.Int64
+
+	// desktop app: shows the window (and a notification) for a new request
+	onIncoming atomic.Pointer[func(name, ip string)]
+
+	svcMu      sync.Mutex
+	svcAt      time.Time
+	svcRunning bool
 
 	// service mode: start programs as the signed-in user and keep the
 	// browser profile in that user's folder. nil = this process / configDir.
@@ -95,6 +103,7 @@ func (u *localUI) routes() http.Handler {
 	mux.HandleFunc("POST /ui/api/chat", u.api(u.handleChatPost))
 	mux.HandleFunc("POST /ui/api/password", u.api(u.handlePassword))
 	mux.HandleFunc("POST /ui/api/settings", u.api(u.handleSettings))
+	mux.HandleFunc("POST /ui/api/autostart", u.api(u.handleAutostart))
 	mux.HandleFunc("POST /ui/api/open", u.api(u.handleOpen))
 	mux.HandleFunc("POST /ui/api/pending/{rid}", u.api(u.handlePending))
 	mux.HandleFunc("POST /ui/api/sessions/{sid}/perm", u.api(u.handleSessionPerm))
@@ -179,6 +188,17 @@ func (u *localUI) visible() bool {
 
 // ensureVisible opens the window if needed and waits for it to poll.
 func (u *localUI) ensureVisible(wait time.Duration) bool {
+	if f := u.onIncoming.Load(); f != nil { // desktop app: bring its window up
+		name, ip := "", ""
+		var latest time.Time
+		for _, p := range u.srv.asks.list() {
+			if p.expires.After(latest) {
+				latest, name, ip = p.expires, p.name, p.ip
+			}
+		}
+		(*f)(name, ip)
+		return true
+	}
 	if u.visible() {
 		return true
 	}
@@ -268,8 +288,37 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 		"password_set": cfg.hasPassword(), "interactive": !cfg.NoInteractive, "managed": s.managed,
 		"lan":     map[string]any{"enabled": len(s.lanURLs) > 0, "urls": s.lanURLs},
 		"pending": pending, "sessions": sessions, "chat_seq": s.chat.last(),
-		"p2p": map[string]int{"brokers": p2pOn, "total": p2pTotal},
+		"p2p":      map[string]int{"brokers": p2pOn, "total": p2pTotal},
+		"platform": map[string]bool{"autostart": autostartEnabled(), "service": u.serviceActive()},
 	})
+}
+
+// serviceActive is serviceRunning() cached for a few seconds (state is polled often).
+func (u *localUI) serviceActive() bool {
+	u.svcMu.Lock()
+	defer u.svcMu.Unlock()
+	if time.Since(u.svcAt) > 5*time.Second {
+		u.svcRunning, u.svcAt = serviceRunning(), time.Now()
+	}
+	return u.svcRunning
+}
+
+// handleAutostart turns "Start with Windows" (HKCU Run entry) on or off.
+func (u *localUI) handleAutostart(w http.ResponseWriter, r *http.Request) {
+	if u.srv.managed {
+		writeErr(w, http.StatusForbidden, "Not available in service mode: the service already starts with Windows.")
+		return
+	}
+	var body struct{ On *bool }
+	if decodeBody(r, &body) != nil || body.On == nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := setAutostart(*body.On); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "autostart": autostartEnabled()})
 }
 
 func (u *localUI) handleChatGet(w http.ResponseWriter, r *http.Request) {

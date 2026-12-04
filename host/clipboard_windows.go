@@ -47,7 +47,7 @@ func getClipboardText() (string, error) {
 	if n > maxClipboardChars {
 		n = maxClipboardChars
 	}
-	return syscall.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(p)), n)), nil
+	return syscall.UTF16ToString(unsafe.Slice((*uint16)(uptr(p)), n)), nil
 }
 
 func setClipboardText(s string) error {
@@ -71,7 +71,7 @@ func setClipboardText(s string) error {
 		pGlobalFree.Call(h)
 		return errors.New("GlobalLock failed")
 	}
-	copy(unsafe.Slice((*uint16)(unsafe.Pointer(p)), len(u)), u)
+	copy(unsafe.Slice((*uint16)(uptr(p)), len(u)), u)
 	pGlobalUnlock.Call(h)
 
 	if err := openClipboard(); err != nil {

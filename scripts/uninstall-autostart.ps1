@@ -2,5 +2,5 @@
 $ErrorActionPreference = 'SilentlyContinue'
 Stop-ScheduledTask -TaskName 'MyDesk'
 Unregister-ScheduledTask -TaskName 'MyDesk' -Confirm:$false
-Get-Process mydesk-bg | Stop-Process -Force
+Get-Process mydesk | Stop-Process -Force
 Write-Host 'MyDesk autostart removed.'

@@ -36,19 +36,41 @@ How AnyDesk was reverse-engineered: [docs/ANYDESK_RE.md](docs/ANYDESK_RE.md). Pr
 ---
 
 ## 1. Build (once)
-Needs **Go 1.24+**.
-```powershell
-cd D:\REA\mydesk
-.\scripts\build.ps1
-```
+* **Windows app + installer:** needs Go 1.24+ and Inno Setup 6.
+  ```powershell
+  .\scripts\build.ps1
+  ```
+  Produces `installer\Output\MyDesk-Setup-3.0.0.exe` and `dist\mydesk.exe`.
+* **Android app:** needs the Android SDK (`C:\Android\SDK`) and Android Studio's JDK.
+  ```powershell
+  $env:JAVA_HOME='C:\Program Files\Android\Android Studio1\jbr'; $env:JAVA_TOOL_OPTIONS='-Djdk.net.unixdomain.tmpdir=C:\Android\tmp'; android\gradlew.bat -p android :app:assembleDebug
+  ```
+  Produces `android\app\build\outputs\apk\debug\app-debug.apk`. The `JAVA_TOOL_OPTIONS` line works around a JDK pipe bug when your user folder name has a space.
 
-## 2. On each Windows PC
-```powershell
-.\dist\mydesk.exe -name "Home PC"
-```
-* The **MyDesk window** opens with your **ID** (for example `4 705 903 595`) and "Online ✓".
-* Set an **unattended password** in the window to connect when nobody is at the PC. Without one, someone at the PC must click **Accept**.
-* Start with Windows: `.\scripts\install-autostart.ps1`, or service mode for the lock and login screen.
+## 2. Install on Windows
+Run **`MyDesk-Setup-3.0.0.exe`**. Options:
+* Start with Windows (on by default).
+* Firewall rule for direct connections (on by default).
+* *Install as Windows service* (off by default): lets you see and control the lock screen and UAC prompts.
+
+The **MyDesk app** then:
+* shows your **ID** (for example `1 968 122 273`), "Online · 3/3 brokers" and your fingerprint;
+* has a box to connect to another device;
+* has tabs for **Sessions** (who is connected, permissions, disconnect, chat) and **Settings** (unattended password, device name, network).
+
+Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy my ID, Start with Windows, Quit). Incoming requests pop up with **Accept / View only / Reject**. Without the installer: `dist\mydesk.exe` (GUI) or `dist\mydesk-console.exe -headless` (console).
+
+## 2b. Install on Android (sideload, no Play Store)
+1. Copy `app-debug.apk` to the phone, or with USB debugging on run `adb install -r app-debug.apk`. Allow *Install unknown apps* for your file manager if asked.
+2. Open **MyDesk** → **Allow** notifications. The app shows the phone's own 10-digit ID.
+3. **To control other devices:** type their ID on Home → **Connect**. This is the same viewer as the web app.
+4. **To let your PC control this phone:**
+   1. Turn on **Start sharing this phone**, then tap **Start now** on Android's screen-recording prompt (one consent; sharing stays on until you stop it or reboot).
+   2. On the **Accessibility** chip tap **Enable** → *Installed apps* → **MyDesk** → On → **Allow**. Without this, the phone is view-only.
+   3. Optional: on the **Battery** chip, tap **Allow** so Android doesn't kill MyDesk in the background.
+5. Incoming requests show a notification with **Accept / View only / Reject**. Accept requires unlocking the phone. Set an unattended password in Settings to connect without anyone at the phone.
+
+Android limits: no file transfer yet, and after a reboot you must tap **Tap to resume sharing** (Android requires a new screen-capture consent). iPhones can't be controlled; Apple doesn't allow it.
 
 ## 3. Connect
 * **From another PC with MyDesk:** type the other device's ID under *Remote desk* in the MyDesk window and click **Connect**. The web app is built into `mydesk.exe`, so no website is needed.

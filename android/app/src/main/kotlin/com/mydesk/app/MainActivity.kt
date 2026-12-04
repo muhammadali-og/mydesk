@@ -1,0 +1,272 @@
+package com.mydesk.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var web: WebView
+    private var chooserCb: ValueCallback<Array<Uri>>? = null
+    private var pushPending = false
+
+    private val capture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK && r.data != null) {
+            val i = Intent(this, HostService::class.java).setAction(HostService.ACTION_PROJECTION)
+                .putExtra(HostService.EXTRA_CODE, r.resultCode).putExtra(HostService.EXTRA_DATA, r.data)
+            ContextCompat.startForegroundService(this, i)
+        }
+        AppCore.fire("changed")
+    }
+    private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val chooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val cb = chooserCb
+        chooserCb = null
+        cb?.onReceiveValue(android.webkit.WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+    }
+
+    private val listener: (String) -> Unit = { schedulePush() }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = FrameLayout(this)
+        web = WebView(this)
+        web.setBackgroundColor(0xFF0E1116.toInt())
+        root.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            v.setPadding(b.left, b.top, b.right, b.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+
+        val loader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        }
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                loader.shouldInterceptRequest(request.url) ?: run {
+                    val u = request.url
+                    // WebSocket (wss/ws) isn't routed through here; block any other http(s) fetch to a foreign origin
+                    if ((u.scheme == "https" || u.scheme == "http") && !isAssetOrigin(u)) {
+                        WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                    } else null
+                }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                // only the main frame may navigate, and only within the asset origin; everything else is blocked
+                return !(request.isForMainFrame && isAssetOrigin(request.url))
+            }
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(w: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
+                chooserCb?.onReceiveValue(null)
+                chooserCb = cb
+                return try { chooser.launch(p.createIntent()); true } catch (_: Exception) { chooserCb = null; false }
+            }
+        }
+        web.addJavascriptInterface(Bridge(), "MyDeskAndroid")
+        web.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
+            }
+        })
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun isAssetOrigin(u: Uri) = u.scheme == "https" && u.host == WebViewAssetLoader.DEFAULT_DOMAIN && u.port == -1
+
+    private fun handleIntent(i: Intent?) {
+        if (i == null) return
+        val trusted = i.getStringExtra(EXTRA_RESUME_TOKEN) == AppCore.resumeToken
+        i.removeExtra(EXTRA_RESUME_TOKEN)
+        if (trusted && i.getBooleanExtra(EXTRA_RESUME_CAPTURE, false)) {
+            i.removeExtra(EXTRA_RESUME_CAPTURE)
+            web.post { requestCapture() }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AppCore.activityResumed = true
+        AppCore.listeners.add(listener)
+        web.onResume()
+        schedulePush()
+    }
+
+    override fun onPause() {
+        AppCore.activityResumed = false
+        AppCore.listeners.remove(listener)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        AppCore.listeners.remove(listener)
+        web.removeJavascriptInterface("MyDeskAndroid")
+        (web.parent as? ViewGroup)?.removeView(web)
+        web.destroy()
+        super.onDestroy()
+    }
+
+    private fun schedulePush() {
+        if (pushPending) return
+        pushPending = true
+        web.postDelayed({
+            pushPending = false
+            val json = JSONObject().put("type", "changed").toString()
+            web.evaluateJavascript("window.__mydeskHostEvent && window.__mydeskHostEvent($json)", null)
+        }, 120)
+    }
+
+    fun requestCapture() {
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        val intent = if (Build.VERSION.SDK_INT >= 34) mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        else mpm.createScreenCaptureIntent()
+        capture.launch(intent)
+    }
+
+    private fun batteryExempt(): Boolean =
+        getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    /** JS bridge: contract defined by clientweb/hostbridge.js. Runs on a WebView binder thread. */
+    private inner class Bridge {
+        @JavascriptInterface
+        fun getState(): String = try {
+            val st = JSONObject(AppCore.host.stateJson())
+            st.put(
+                "platform",
+                JSONObject()
+                    .put("capture", AppCore.capturer.active)
+                    .put("accessibility", MyDeskAccessibilityService.instance != null)
+                    .put("hosting", AppCore.hostingEnabled && HostService.running)
+                    .put("batteryExempt", batteryExempt()),
+            )
+            st.toString()
+        } catch (e: Exception) {
+            err(e.message ?: "state unavailable")
+        }
+
+        @JavascriptInterface
+        fun getChat(since: Double): String = try {
+            AppCore.host.chatSince(since.toLong())
+        } catch (e: Exception) {
+            err(e.message ?: "chat unavailable")
+        }
+
+        @JavascriptInterface
+        fun call(method: String, jsonArgs: String): String = try {
+            val a = if (jsonArgs.isBlank()) JSONObject() else JSONObject(jsonArgs)
+            dispatch(method, a)
+        } catch (e: Exception) {
+            err(e.message ?: e.javaClass.simpleName)
+        }
+
+        private fun ok() = """{"ok":true}"""
+        private fun err(m: String) = JSONObject().put("error", m).toString()
+        private fun bool(b: Boolean, m: String) = if (b) ok() else err(m)
+
+        private fun dispatch(method: String, a: JSONObject): String {
+            val host = AppCore.host
+            return when (method) {
+                "sendChat" -> bool(host.sendChat(a.getString("sid"), a.getString("text")), "no such session")
+                "setPassword" -> { host.setPassword(a.getString("password")); ok() }
+                "saveSettings" -> {
+                    if (a.has("name")) AppCore.store.put("device_name", a.optString("name").trim().take(64).ifEmpty { null })
+                    if (a.has("interactive")) host.setInteractive(a.optBoolean("interactive", true))
+                    AppCore.fire("changed")
+                    ok()
+                }
+                "respond" -> bool(host.respond(a.getString("rid"), a.getString("action")), "request expired")
+                "setPerm" -> bool(host.setPerm(a.getString("sid"), a.getJSONObject("perm").toString()), "no such session")
+                "disconnect" -> bool(host.disconnect(a.getString("sid")), "no such session")
+                "requestCapture" -> { runOnUiThread { requestCapture() }; ok() }
+                "openAccessibilitySettings" -> {
+                    runOnUiThread { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    ok()
+                }
+                "setHosting" -> {
+                    val on = a.optBoolean("on")
+                    runOnUiThread { setHosting(on) }
+                    ok()
+                }
+                "requestBatteryExemption" -> {
+                    runOnUiThread {
+                        try {
+                            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+                        } catch (_: Exception) {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
+                    }
+                    ok()
+                }
+                else -> err("unknown method")
+            }
+        }
+    }
+
+    private fun setHosting(on: Boolean) {
+        if (on) {
+            AppCore.hostingEnabled = true
+            ContextCompat.startForegroundService(this, Intent(this, HostService::class.java).setAction(HostService.ACTION_START))
+        } else {
+            AppCore.hostingEnabled = false
+            if (HostService.running) startService(Intent(this, HostService::class.java).setAction(HostService.ACTION_STOP))
+            else AppCore.capturer.stop()
+        }
+        AppCore.fire("changed")
+    }
+
+    companion object {
+        const val EXTRA_RESUME_CAPTURE = "resume_capture"
+        const val EXTRA_RESUME_TOKEN = "resume_token"
+    }
+}

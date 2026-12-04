@@ -43,8 +43,15 @@ func main() {
 		helper      = flag.Bool("service-helper", false, "internal: desktop helper started by the service")
 		pipeName    = flag.String("pipe", "", "internal: service pipe name")
 		svcPID      = flag.Int("svcpid", 0, "internal: service process ID")
+		headless    = flag.Bool("headless", false, "console mode without the desktop window and tray (the classic behaviour)")
+		minimized   = flag.Bool("minimized", false, "desktop app: start hidden in the tray (used by Start with Windows)")
 	)
+	if len(os.Args) > 1 {
+		attachParentConsole() // the GUI exe still prints to the console it was started from
+	}
 	flag.Parse()
+	// plain `mydesk.exe` (or --minimized) is the desktop app; anything else is console mode
+	gui := guiMode(*headless, *background, *minimized, flag.NFlag(), flag.NArg())
 
 	switch {
 	case *helper:
@@ -62,6 +69,16 @@ func main() {
 			fatal(nil, "%v", err)
 		}
 		return
+	}
+
+	var showSignal func(context.Context, func())
+	if gui {
+		first, watch := acquireSingleInstance()
+		if !first {
+			return // the running instance shows its window
+		}
+		showSignal = watch
+		*lanMode = false // the desktop app serves the window and P2P only
 	}
 
 	var (
@@ -82,7 +99,7 @@ func main() {
 		fatal(nil, "config dir: %v", err)
 	}
 	var out io.Writer = os.Stdout
-	if *background {
+	if *background || gui {
 		out = io.Discard
 		if *logPath == "" {
 			*logPath = filepath.Join(dir, "mydesk.log")
@@ -146,7 +163,7 @@ func main() {
 	// The installed service already hosts this PC (same identity): show its
 	// control window instead of starting a second host.
 	if serviceRunning() {
-		if *background {
+		if *background || (gui && *minimized) {
 			logger.Printf("the MyDesk service is running; not starting a user-mode host")
 			return
 		}
@@ -210,7 +227,7 @@ func main() {
 	} else {
 		srv.ui = ui
 		fmt.Fprintf(out, "  Control window: %s\n", ui.url()) // console only, never the log file
-		if !*noUI && !*background {
+		if !*noUI && !*background && !gui {
 			if err := ui.open(); err != nil {
 				logger.Printf("control window: %v", err)
 			}
@@ -218,6 +235,18 @@ func main() {
 	}
 
 	printNetBanner(out, cfg, ident)
+	if gui {
+		if srv.ui == nil {
+			guiError("MyDesk could not start its control server (see mydesk.log).")
+			return
+		}
+		if err := runGUI(ctx, srv, srv.ui, *minimized, showSignal, logger); err != nil {
+			logger.Printf("window: %v", err)
+			guiError("MyDesk could not open its window: " + err.Error() +
+				"\n\nThe Microsoft Edge WebView2 runtime is required (https://go.microsoft.com/fwlink/p/?LinkId=2124703).")
+		}
+		return
+	}
 	if !*lanMode {
 		fmt.Fprintln(out, "  LAN web app disabled (-lan=false). Press Ctrl+C to stop.")
 		<-ctx.Done()
