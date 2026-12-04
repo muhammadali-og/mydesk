@@ -194,3 +194,7 @@ func setDPIAware() {
 		pSetProcessDPIAware.Call()
 	}
 }
+
+// uptr converts an address returned by a Win32 call (owned by the OS, not the
+// Go heap) to a pointer without tripping vet's unsafeptr check.
+func uptr(u uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&u)) }

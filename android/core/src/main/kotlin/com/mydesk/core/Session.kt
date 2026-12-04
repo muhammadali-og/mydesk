@@ -1,0 +1,269 @@
+package com.mydesk.core
+
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+class SessionInfo(val name: String, val ip: String, val perm: Perm)
+
+/**
+ * One authenticated remote session (port of host/session.go): streams screen frames with ack flow control
+ * (max 2 in flight) and handles input/clipboard/chat/perm/bye messages.
+ */
+class Session internal constructor(
+    private val host: MyDeskHost,
+    private val ch: SecureChannel,
+    private val pipe: RecordPipe,
+    info: SessionInfo,
+) {
+    val sid: String = Mdp.randomBytes(9).joinToString("") { "%02x".format(it) }
+    val name = info.name
+    val ip = info.ip
+    val since = System.currentTimeMillis() / 1000
+    @Volatile var perm: Perm = info.perm
+        private set
+
+    private val stopped = AtomicBoolean(false)
+    private val inFlight = AtomicInteger(0)
+    private val ackSignal = LinkedBlockingQueue<Boolean>(1)
+    private val reconfig = AtomicBoolean(true)
+    private val forceKey = AtomicBoolean(false)
+    private val lock = Any()
+    private var quality = 60
+    private var fps = 15
+    private var scale = 1.0
+    private var lastX = 0f
+    private var lastY = 0f
+    private var screenW = 0
+    private var screenH = 0
+
+    val isStopped: Boolean get() = stopped.get()
+
+    fun stop() {
+        if (stopped.compareAndSet(false, true)) pipe.close()
+    }
+
+    fun sendJson(o: JSONObject) {
+        if (stopped.get()) return
+        try { ch.sendJson(o) } catch (e: IOException) { stop() }
+    }
+
+    /** Applies new permissions (files never granted) and tells the viewer. */
+    fun setPerm(p: Perm) {
+        perm = p.copy(files = false)
+        sendJson(JSONObject().put("t", "perm").put("perm", perm.toJson()))
+        host.changed()
+    }
+
+    /** Runs until the session ends. Returns after cleanup. */
+    internal fun run() {
+        val reader = Thread({ readLoop() }, "mydesk-session-read").apply { isDaemon = true }
+        reader.start()
+        try { captureLoop() } finally { stop(); reader.interrupt() }
+    }
+
+    // ---------------- reading ----------------
+
+    private fun readLoop() {
+        try {
+            while (!stopped.get()) {
+                val (inner, data) = try { ch.recv(60_000L) } catch (e: PipeTimeoutException) { continue }
+                if (inner == Mdp.INNER_JSON) {
+                    val m = try { Json.parseObjectSafe(data) } catch (e: JSONException) { continue }
+                    handle(m)
+                }
+                // inner 0x03 (file chunks) are ignored: files are not supported on Android
+            }
+        } catch (e: Throwable) {
+            // transport closed, protocol violation, or hostile input: drop the session
+            host.log("session read: ${e.javaClass.simpleName}")
+        } finally {
+            stop()
+        }
+    }
+
+    private fun err(msg: String) = sendJson(JSONObject().put("t", "error").put("msg", msg))
+
+    private fun handle(m: JSONObject) {
+        val t = m.optString("t")
+        when (t) {
+            "ack" -> {
+                if (inFlight.decrementAndGet() < 0) inFlight.set(0)
+                ackSignal.offer(true)
+                return
+            }
+            "mon", "cfg" -> {
+                if (t == "cfg") synchronized(lock) {
+                    if (m.has("quality")) quality = m.optInt("quality", quality).coerceIn(10, 95)
+                    if (m.has("fps")) fps = m.optInt("fps", fps).coerceIn(1, 30)
+                    if (m.has("scale")) scale = m.optDouble("scale", scale).coerceIn(0.25, 1.0)
+                }
+                reconfig.set(true)
+                return
+            }
+            "refresh" -> { forceKey.set(true); return }
+            "bye" -> { stop(); return }
+            "chat" -> {
+                var text = m.optString("text")
+                if (text.codePointCount(0, text.length) > 4000) text = text.substring(0, text.offsetByCodePoints(0, 4000))
+                if (text.isNotEmpty()) host.chat.add(sid, name, "remote", text).also { host.changed() }
+                return
+            }
+        }
+        val p = perm
+        when {
+            t in INPUT_MSGS -> if (p.input) handleInput(t, m)
+            t == "clipget" || t == "clipset" -> {
+                if (!p.clipboard) { err("clipboard access is not permitted"); return }
+                handleClipboard(t, m)
+            }
+            t.startsWith("fs_") -> sendJson(JSONObject().put("t", "fs_err").put("rid", m.optLong("rid")).put("error", "file access is not permitted"))
+        }
+    }
+
+    private fun handleClipboard(t: String, m: JSONObject) {
+        val cb = host.clipboard
+        if (cb == null) { err("clipboard is not available on this device"); return }
+        try {
+            if (t == "clipget") sendJson(JSONObject().put("t", "clip").put("text", cb.get() ?: ""))
+            else cb.set(m.optString("text"))
+        } catch (e: Exception) { err("clipboard: " + (e.message ?: "failed")) }
+    }
+
+    private fun px(nx: Double, ny: Double): Pair<Float, Float> {
+        val w = maxOf(screenW, 1)
+        val h = maxOf(screenH, 1)
+        return (nx.coerceIn(0.0, 1.0) * (w - 1)).toFloat() to (ny.coerceIn(0.0, 1.0) * (h - 1)).toFloat()
+    }
+
+    private fun handleInput(t: String, m: JSONObject) {
+        val inp = host.input
+        if (!inp.available()) { err("input control is not enabled on this device (accessibility service)"); return }
+        try {
+            when (t) {
+                "mm" -> { val (x, y) = px(m.optDouble("x"), m.optDouble("y")); lastX = x; lastY = y; inp.pointer(x, y, "move") }
+                "md" -> if (m.optInt("b") == 0) inp.pointer(lastX, lastY, "down")
+                "mu" -> when (m.optInt("b")) {
+                    0 -> inp.pointer(lastX, lastY, "up")
+                    2 -> inp.pointer(lastX, lastY, "rightclick")
+                }
+                "click" -> {
+                    val (x, y) = px(m.optDouble("x"), m.optDouble("y")); lastX = x; lastY = y
+                    when (m.optInt("b")) {
+                        0 -> inp.pointer(x, y, if (m.optInt("n", 1) >= 2) "dblclick" else "click")
+                        2 -> inp.pointer(x, y, "rightclick")
+                    }
+                }
+                "wh" -> inp.scroll((m.optDouble("dx") / 120.0).toFloat(), (m.optDouble("dy") / 120.0).toFloat())
+                "text" -> { val s = m.optString("s"); if (s.length <= 64 shl 10 && s.isNotEmpty()) inp.text(s) }
+                "key" -> keyName(m.opt("k"))?.let { pressKey(inp, it) }
+                "combo" -> {
+                    val a = m.optJSONArray("k") ?: return
+                    // Android has no modifier chords; act on the last non-modifier key only when no modifier is held
+                    val ks = (0 until minOf(a.length(), 6)).map { a.optString(it) }
+                    if (ks.none { it in MODIFIERS } && ks.size == 1) pressKey(inp, ks[0])
+                }
+                "action" -> when (m.optString("a")) {
+                    "desktop" -> inp.key("Home")
+                    "taskmgr" -> inp.key("Recents")
+                }
+            }
+        } catch (e: Exception) { host.log("input: ${e.message}") }
+    }
+
+    private fun keyName(o: Any?): String? = (o as? String)?.takeIf { it.isNotEmpty() }
+
+    private fun pressKey(inp: InputSink, k: String) {
+        when {
+            k == "Escape" -> inp.key("Back")
+            k.codePointCount(0, k.length) == 1 -> inp.text(k)
+            else -> inp.key(k)
+        }
+    }
+
+    // ---------------- capture ----------------
+
+    private fun waitForSlot(): Boolean {
+        val deadline = System.nanoTime() + ACK_TIMEOUT_MS * 1_000_000
+        while (inFlight.get() >= MAX_IN_FLIGHT) {
+            if (stopped.get()) return false
+            val left = deadline - System.nanoTime()
+            if (left <= 0) { inFlight.set(0); forceKey.set(true); return true }
+            ackSignal.poll(minOf(left, 100_000_000L), TimeUnit.NANOSECONDS)
+        }
+        return !stopped.get()
+    }
+
+    private fun captureLoop() {
+        var enc: TileEncoder? = null
+        var outW = 0
+        var outH = 0
+        var seq = 0L
+        val src = host.screen
+
+        fun setup(): Boolean {
+            val sw = src.width
+            val sh = src.height
+            if (sw <= 0 || sh <= 0) return false
+            val sc: Double
+            val q: Int
+            val f: Int
+            synchronized(lock) { sc = scale; q = quality; f = fps }
+            screenW = sw; screenH = sh
+            val nw = if (sc >= 1.0) sw else maxOf(16, Math.round(sw * sc).toInt()) and 1.inv()
+            val nh = if (sc >= 1.0) sh else maxOf(16, Math.round(sh * sc).toInt()) and 1.inv()
+            if (enc == null || nw != outW || nh != outH) enc = TileEncoder(nw, nh)
+            outW = nw; outH = nh
+            val p = perm
+            sendJson(JSONObject()
+                .put("t", "hello").put("host", host.deviceName())
+                .put("monitors", JSONArray().put(JSONObject().put("i", 0).put("x", 0).put("y", 0).put("w", sw).put("h", sh).put("primary", true)))
+                .put("monitor", 0).put("w", outW).put("h", outH).put("quality", q).put("fps", f).put("scale", sc)
+                .put("viewOnly", !p.input).put("perm", p.toJson()))
+            forceKey.set(true)
+            return true
+        }
+
+        while (!stopped.get()) {
+            if (reconfig.getAndSet(false) || enc == null) {
+                if (!setup()) { reconfig.set(true); sleep(200); continue }
+            }
+            val st: Triple<Int, Int, Double>
+            synchronized(lock) { st = Triple(quality, fps, scale) }
+            val start = System.nanoTime()
+            if (!waitForSlot()) return
+            val frame = src.frame()
+            if (frame == null) { sleep(50); continue }
+            if (src.width != screenW || src.height != screenH) { reconfig.set(true); continue }
+            val e = enc ?: continue
+            val packed = TileEncoder.pack(frame, outW, outH)
+            val d = e.diff(packed, forceKey.getAndSet(false))
+            if (d.rects.isNotEmpty()) {
+                val pf = ScreenFrame(outW, outH, outW * 4, 4, java.nio.ByteBuffer.wrap(packed))
+                val jpegs = try { host.encodeRects(pf, d.rects, st.first) } catch (ex: Exception) { host.log("encode: ${ex.message}"); continue }
+                seq++
+                val bytes = TileEncoder.packFrame(seq, d.key, outW, outH, d.rects, jpegs)
+                inFlight.incrementAndGet()
+                try { ch.send(Mdp.INNER_FRAME, bytes) } catch (ex: IOException) { return }
+            }
+            val gap = 1_000_000_000L / st.second - (System.nanoTime() - start)
+            if (gap > 0) sleep(gap / 1_000_000)
+        }
+    }
+
+    private fun sleep(ms: Long) {
+        try { Thread.sleep(ms) } catch (e: InterruptedException) { if (!stopped.get()) Thread.currentThread().interrupt() }
+    }
+
+    companion object {
+        const val MAX_IN_FLIGHT = 2
+        const val ACK_TIMEOUT_MS = 3000L
+        private val INPUT_MSGS = setOf("mm", "md", "mu", "click", "wh", "text", "key", "kd", "ku", "combo", "action")
+        private val MODIFIERS = setOf("Shift", "Control", "Alt", "Meta")
+    }
+}

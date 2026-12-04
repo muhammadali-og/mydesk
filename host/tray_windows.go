@@ -1,0 +1,362 @@
+package main
+
+// System tray icon with plain Win32 (Shell_NotifyIconW), no library. It runs
+// on its own locked OS thread with its own message loop, independent of the
+// window toolkit's loop.
+
+import (
+	"runtime"
+	"sync"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+var (
+	user32TR  = windows.NewLazySystemDLL("user32.dll")
+	shell32TR = windows.NewLazySystemDLL("shell32.dll")
+
+	pTrRegisterClassEx   = user32TR.NewProc("RegisterClassExW")
+	pTrCreateWindowEx    = user32TR.NewProc("CreateWindowExW")
+	pTrDefWindowProc     = user32TR.NewProc("DefWindowProcW")
+	pTrGetMessage        = user32TR.NewProc("GetMessageW")
+	pTrTranslateMessage  = user32TR.NewProc("TranslateMessage")
+	pTrDispatchMessage   = user32TR.NewProc("DispatchMessageW")
+	pTrPostMessage       = user32TR.NewProc("PostMessageW")
+	pTrPostQuitMessage   = user32TR.NewProc("PostQuitMessage")
+	pTrDestroyWindow     = user32TR.NewProc("DestroyWindow")
+	pTrCreatePopupMenu   = user32TR.NewProc("CreatePopupMenu")
+	pTrAppendMenu        = user32TR.NewProc("AppendMenuW")
+	pTrTrackPopupMenu    = user32TR.NewProc("TrackPopupMenu")
+	pTrDestroyMenu       = user32TR.NewProc("DestroyMenu")
+	pTrGetCursorPos      = user32TR.NewProc("GetCursorPos")
+	pTrSetForegroundWin  = user32TR.NewProc("SetForegroundWindow")
+	pTrRegisterWindowMsg = user32TR.NewProc("RegisterWindowMessageW")
+	pTrLoadIcon          = user32TR.NewProc("LoadIconW")
+	pTrDestroyIcon       = user32TR.NewProc("DestroyIcon")
+	pTrShellNotifyIcon   = shell32TR.NewProc("Shell_NotifyIconW")
+	pTrExtractIconEx     = shell32TR.NewProc("ExtractIconExW")
+	pTrGetModuleHandle   = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW")
+)
+
+const (
+	wmDestroy     = 0x0002
+	wmNull        = 0x0000
+	wmLButtonUp   = 0x0202
+	wmLButtonDbl  = 0x0203
+	wmRButtonUp   = 0x0205
+	wmContextMenu = 0x007B
+	wmTrayIcon    = 0x8000 + 1 // WM_APP+1, callback of the notify icon
+	wmTrayBalloon = 0x8000 + 2
+	wmTrayClose   = 0x8000 + 3
+
+	nimAdd, nimModify, nimDelete = 0, 1, 2
+	nifMessage, nifIcon, nifTip  = 0x1, 0x2, 0x4
+	nifInfo                      = 0x10
+	niifInfo                     = 0x1
+
+	mfString, mfSeparator, mfChecked = 0x0, 0x800, 0x8
+	tpmRightButton, tpmReturnCmd     = 0x2, 0x100
+	tpmBottomAlign                   = 0x20
+
+	idiApplication = 32512
+
+	trayOpen, trayCopyID, trayAutostart, trayQuit = 1, 2, 3, 4
+)
+
+type notifyIconData struct {
+	CbSize           uint32
+	HWnd             uintptr
+	UID              uint32
+	UFlags           uint32
+	UCallbackMessage uint32
+	HIcon            uintptr
+	SzTip            [128]uint16
+	DwState          uint32
+	DwStateMask      uint32
+	SzInfo           [256]uint16
+	UTimeout         uint32
+	SzInfoTitle      [64]uint16
+	DwInfoFlags      uint32
+	GuidItem         windows.GUID
+	HBalloonIcon     uintptr
+}
+
+type wndClassEx struct {
+	Size       uint32
+	Style      uint32
+	WndProc    uintptr
+	ClsExtra   int32
+	WndExtra   int32
+	Instance   uintptr
+	Icon       uintptr
+	Cursor     uintptr
+	Background uintptr
+	MenuName   *uint16
+	ClassName  *uint16
+	IconSm     uintptr
+}
+
+type trayMsg struct {
+	HWnd    uintptr
+	Message uint32
+	WParam  uintptr
+	LParam  uintptr
+	Time    uint32
+	Pt      struct{ X, Y int32 }
+}
+
+type trayConfig struct {
+	Tooltip string
+	ID      string // shown/copied, e.g. "1 234 567 890"
+	Open    func()
+	Quit    func()
+	// "Start with Windows" toggle; Get reports the current state
+	AutostartGet func() bool
+	AutostartSet func(on bool) error
+}
+
+type tray struct {
+	cfg  trayConfig
+	hwnd uintptr
+	icon uintptr
+	done chan struct{}
+
+	mu       sync.Mutex
+	balTitle string
+	balText  string
+}
+
+var trayInst *tray // the window procedure callback is process-wide
+
+// startTray creates the icon and returns once it exists (nil if it failed).
+func startTray(cfg trayConfig) *tray {
+	t := &tray{cfg: cfg, done: make(chan struct{})}
+	ready := make(chan bool, 1)
+	go t.loop(ready)
+	if !<-ready {
+		return nil
+	}
+	return t
+}
+
+// Notify shows a balloon/toast notification from the tray icon.
+func (t *tray) Notify(title, text string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.balTitle, t.balText = title, text
+	t.mu.Unlock()
+	pTrPostMessage.Call(t.hwnd, wmTrayBalloon, 0, 0)
+}
+
+// Close removes the icon and ends the tray thread.
+func (t *tray) Close() {
+	if t == nil {
+		return
+	}
+	pTrPostMessage.Call(t.hwnd, wmTrayClose, 0, 0)
+	<-t.done
+}
+
+func (t *tray) loop(ready chan<- bool) {
+	runtime.LockOSThread() // the window and its message loop live on this thread
+	defer close(t.done)
+	trayInst = t
+
+	hInst, _, _ := pTrGetModuleHandle.Call(0)
+	className, _ := syscall.UTF16PtrFromString("MyDeskTrayWindow")
+	wc := wndClassEx{
+		Size: uint32(unsafe.Sizeof(wndClassEx{})), WndProc: syscall.NewCallback(trayWndProc),
+		Instance: hInst, ClassName: className,
+	}
+	pTrRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc)))
+	// HWND_MESSAGE (-3) parent: an invisible message-only window
+	hwnd, _, _ := pTrCreateWindowEx.Call(0, uintptr(unsafe.Pointer(className)), 0, 0, 0, 0, 0, 0,
+		^uintptr(2), 0, hInst, 0)
+	if hwnd == 0 {
+		ready <- false
+		return
+	}
+	t.hwnd = hwnd
+	t.icon = loadTrayIcon()
+	if !t.add() {
+		pTrDestroyWindow.Call(hwnd)
+		ready <- false
+		return
+	}
+	ready <- true
+
+	var m trayMsg
+	for {
+		r, _, _ := pTrGetMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(r) <= 0 {
+			break
+		}
+		pTrTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+		pTrDispatchMessage.Call(uintptr(unsafe.Pointer(&m)))
+	}
+	if t.icon != 0 {
+		pTrDestroyIcon.Call(t.icon)
+	}
+}
+
+func (t *tray) data() notifyIconData {
+	d := notifyIconData{HWnd: t.hwnd, UID: 1}
+	d.CbSize = uint32(unsafe.Sizeof(d))
+	return d
+}
+
+func (t *tray) add() bool {
+	d := t.data()
+	d.UFlags = nifMessage | nifIcon | nifTip
+	d.UCallbackMessage = wmTrayIcon
+	d.HIcon = t.icon
+	copy(d.SzTip[:127], utf16Trunc(t.cfg.Tooltip, 127))
+	r, _, _ := pTrShellNotifyIcon.Call(nimAdd, uintptr(unsafe.Pointer(&d)))
+	return r != 0
+}
+
+func (t *tray) balloon() {
+	t.mu.Lock()
+	title, text := t.balTitle, t.balText
+	t.mu.Unlock()
+	d := t.data()
+	d.UFlags = nifInfo
+	d.DwInfoFlags = niifInfo
+	copy(d.SzInfoTitle[:63], utf16Trunc(title, 63))
+	copy(d.SzInfo[:255], utf16Trunc(text, 255))
+	pTrShellNotifyIcon.Call(nimModify, uintptr(unsafe.Pointer(&d)))
+}
+
+func utf16Trunc(s string, max int) []uint16 {
+	u := windows.StringToUTF16(s)
+	u = u[:len(u)-1] // drop the NUL
+	if len(u) > max {
+		u = u[:max]
+	}
+	return u
+}
+
+// loadTrayIcon takes the icon embedded in this exe (see winres/), or the
+// generic application icon when running a build without resources.
+func loadTrayIcon() uintptr {
+	if exe, err := windows.UTF16PtrFromString(exePath()); err == nil {
+		var small uintptr
+		n, _, _ := pTrExtractIconEx.Call(uintptr(unsafe.Pointer(exe)), 0, 0, uintptr(unsafe.Pointer(&small)), 1)
+		if n > 0 && small != 0 {
+			return small
+		}
+	}
+	h, _, _ := pTrLoadIcon.Call(0, idiApplication)
+	return h
+}
+
+func exePath() string {
+	buf := make([]uint16, 520)
+	n, _ := windows.GetModuleFileName(0, &buf[0], uint32(len(buf)))
+	return windows.UTF16ToString(buf[:n])
+}
+
+func (t *tray) showMenu() {
+	menu, _, _ := pTrCreatePopupMenu.Call()
+	if menu == 0 {
+		return
+	}
+	defer pTrDestroyMenu.Call(menu)
+	add := func(flags, id uintptr, text string) {
+		p, _ := syscall.UTF16PtrFromString(text)
+		pTrAppendMenu.Call(menu, flags, id, uintptr(unsafe.Pointer(p)))
+	}
+	add(mfString, trayOpen, "Open MyDesk")
+	if t.cfg.ID != "" {
+		add(mfString, trayCopyID, "Copy my ID ("+t.cfg.ID+")")
+	}
+	asFlags := uintptr(mfString)
+	if t.cfg.AutostartGet != nil && t.cfg.AutostartGet() {
+		asFlags |= mfChecked
+	}
+	add(asFlags, trayAutostart, "Start with Windows")
+	add(mfSeparator, 0, "")
+	add(mfString, trayQuit, "Quit")
+
+	var pt struct{ X, Y int32 }
+	pTrGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	pTrSetForegroundWin.Call(t.hwnd) // required so the menu closes on an outside click
+	cmd, _, _ := pTrTrackPopupMenu.Call(menu, tpmRightButton|tpmReturnCmd|tpmBottomAlign,
+		uintptr(pt.X), uintptr(pt.Y), 0, t.hwnd, 0)
+	pTrPostMessage.Call(t.hwnd, wmNull, 0, 0)
+	t.command(int(cmd))
+}
+
+func (t *tray) command(id int) {
+	switch id {
+	case trayOpen:
+		if t.cfg.Open != nil {
+			t.cfg.Open()
+		}
+	case trayCopyID:
+		_ = setClipboardText(t.cfg.ID)
+	case trayAutostart:
+		if t.cfg.AutostartSet != nil && t.cfg.AutostartGet != nil {
+			if err := t.cfg.AutostartSet(!t.cfg.AutostartGet()); err != nil {
+				t.mu.Lock()
+				t.balTitle, t.balText = "MyDesk", "Could not change the startup setting: "+err.Error()
+				t.mu.Unlock()
+				t.balloon()
+			}
+		}
+	case trayQuit:
+		if t.cfg.Quit != nil {
+			go t.cfg.Quit() // off the tray thread, which must keep pumping messages
+		}
+	}
+}
+
+var taskbarCreatedMsg uint32
+
+func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
+	t := trayInst
+	if taskbarCreatedMsg == 0 {
+		p, _ := syscall.UTF16PtrFromString("TaskbarCreated")
+		r, _, _ := pTrRegisterWindowMsg.Call(uintptr(unsafe.Pointer(p)))
+		taskbarCreatedMsg = uint32(r)
+	}
+	switch uint32(msg) {
+	case wmTrayIcon:
+		switch uint32(lparam) {
+		case wmLButtonUp, wmLButtonDbl:
+			if t != nil && t.cfg.Open != nil {
+				t.cfg.Open()
+			}
+		case wmRButtonUp, wmContextMenu:
+			if t != nil {
+				t.showMenu()
+			}
+		}
+		return 0
+	case wmTrayBalloon:
+		if t != nil {
+			t.balloon()
+		}
+		return 0
+	case wmTrayClose:
+		if t != nil {
+			d := t.data()
+			pTrShellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
+		}
+		pTrDestroyWindow.Call(hwnd)
+		return 0
+	case wmDestroy:
+		pTrPostQuitMessage.Call(0)
+		return 0
+	}
+	if taskbarCreatedMsg != 0 && uint32(msg) == taskbarCreatedMsg && t != nil {
+		t.add() // Explorer restarted: put the icon back
+		return 0
+	}
+	r, _, _ := pTrDefWindowProc.Call(hwnd, msg, wparam, lparam)
+	return r
+}

@@ -1,0 +1,183 @@
+package com.mydesk.app
+
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import com.mydesk.core.ClipboardSink
+import com.mydesk.core.HostUi
+import com.mydesk.core.MyDeskHost
+import com.mydesk.core.Store
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+class MyDeskApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        AppCore.init(this)
+    }
+}
+
+class PrefsStore(private val sp: SharedPreferences) : Store {
+    override fun get(k: String): String? = sp.getString(k, null)
+    override fun put(k: String, v: String?) {
+        sp.edit().apply { if (v == null) remove(k) else putString(k, v) }.apply()
+    }
+}
+
+/** Process-wide wiring shared by the activity, the foreground service and the notification receivers. */
+object AppCore {
+    /** Per-process secret carried by our own notification PendingIntent; gates MainActivity.EXTRA_RESUME_CAPTURE. */
+    val resumeToken: String = java.util.UUID.randomUUID().toString()
+    const val CH_HOST = "host"
+    const val CH_REQUESTS = "requests"
+    private const val ASK_BASE = 1000
+
+    lateinit var app: Context
+        private set
+    val io = Executors.newCachedThreadPool { r -> Thread(r, "mydesk-app").apply { isDaemon = true } }
+
+    val store: Store by lazy { PrefsStore(app.getSharedPreferences("mydesk", Context.MODE_PRIVATE)) }
+    val capturer: ScreenCapturer by lazy { ScreenCapturer(app) }
+    val input: AccessibilityInput by lazy { AccessibilityInput(capturer) }
+
+    /** Event listeners: type is "changed" or "request". Called from arbitrary threads. */
+    val listeners = CopyOnWriteArrayList<(String) -> Unit>()
+    private val asks = ConcurrentHashMap<Int, (String) -> Unit>()
+    private val askSeq = AtomicInteger(ASK_BASE)
+
+    @Volatile var activityResumed = false
+
+    private val ui = object : HostUi {
+        override fun askUser(name: String, ip: String, answer: (String) -> Unit) {
+            val nid = askSeq.incrementAndGet()
+            asks[nid] = answer
+            fire("request")
+            postAskNotification(nid, name, ip)
+        }
+
+        override fun changed() {
+            fire("changed")
+            if (asks.isNotEmpty()) io.execute { clearStaleAsks() }
+        }
+
+        override fun log(s: String) { android.util.Log.d("MyDesk", s) }
+    }
+
+    val host: MyDeskHost by lazy {
+        MyDeskHost(
+            store = store,
+            identity = KeystoreIdentity(),
+            rtc = WebRtcFactory(app),
+            screen = capturer,
+            jpeg = capturer,
+            input = input,
+            clipboard = ClipSink(app),
+            ui = ui,
+            deviceName = { deviceName() },
+        )
+    }
+
+    fun init(ctx: Application) {
+        app = ctx
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH_HOST, ctx.getString(R.string.ch_host), NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_REQUESTS, ctx.getString(R.string.ch_requests), NotificationManager.IMPORTANCE_HIGH))
+    }
+
+    fun deviceName(): String =
+        store.get("device_name")?.takeIf { it.isNotBlank() } ?: "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+
+    var hostingEnabled: Boolean
+        get() = store.get("hosting") == "1"
+        set(v) = store.put("hosting", if (v) "1" else null)
+
+    fun fire(type: String) {
+        for (l in listeners) try { l(type) } catch (_: Exception) {}
+    }
+
+    fun fmtId(id: String): String {
+        val d = id.filter { it.isDigit() }
+        if (d.isEmpty()) return ""
+        return d.substring(0, 1) + " " + d.substring(1).chunked(3).joinToString(" ")
+    }
+
+    // ---------------------------------------------------------------- accept prompt notification
+
+    private fun postAskNotification(nid: Int, name: String, ip: String) {
+        if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
+        fun act(label: String, action: String, req: Int): NotificationCompat.Action {
+            val grant = action != "reject"
+            if (grant && Build.VERSION.SDK_INT < 31) {
+                // can't demand unlock on these versions: show the modal in the (lock-screen guarded) activity instead
+                val oi = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                val opi = PendingIntent.getActivity(app, nid * 4 + req, oi, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                return NotificationCompat.Action.Builder(0, label, opi).build()
+            }
+            val i = Intent(app, AskReceiver::class.java).setAction(AskReceiver.ACTION)
+                .putExtra(AskReceiver.EXTRA_NID, nid).putExtra(AskReceiver.EXTRA_ANSWER, action)
+            val pi = PendingIntent.getBroadcast(app, nid * 4 + req, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            return NotificationCompat.Action.Builder(0, label, pi).setAuthenticationRequired(grant).build()
+        }
+        val open = PendingIntent.getActivity(
+            app, 0, Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val n = NotificationCompat.Builder(app, CH_REQUESTS)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("Incoming connection request")
+            .setContentText("$name wants to connect" + if (ip.isNotEmpty() && ip != "p2p") " ($ip)" else "")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setContentIntent(open)
+            .setTimeoutAfter(30_000)
+            .setAutoCancel(true)
+            .addAction(act("Accept", "accept", 0))
+            .addAction(act("View only", "view", 1))
+            .addAction(act("Reject", "reject", 2))
+            .build()
+        try { NotificationManagerCompat.from(app).notify(nid, n) } catch (_: SecurityException) {}
+    }
+
+    fun answerAsk(nid: Int, action: String) {
+        asks.remove(nid)?.invoke(action)
+        NotificationManagerCompat.from(app).cancel(nid)
+    }
+
+    private fun clearStaleAsks() {
+        val pending = try { JSONObject(host.stateJson()).optJSONArray("pending")?.length() ?: 0 } catch (_: Exception) { return }
+        if (pending == 0) {
+            for (nid in asks.keys.toList()) {
+                asks.remove(nid)
+                NotificationManagerCompat.from(app).cancel(nid)
+            }
+        }
+    }
+}
+
+private class ClipSink(private val ctx: Context) : ClipboardSink {
+    private val cm get() = ctx.getSystemService(ClipboardManager::class.java)
+
+    override fun get(): String? = try {
+        cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
+    } catch (_: Exception) { null }
+
+    override fun set(text: String) {
+        Handler(Looper.getMainLooper()).post {
+            try { cm.setPrimaryClip(ClipData.newPlainText("MyDesk", text)) } catch (_: Exception) {}
+        }
+    }
+}

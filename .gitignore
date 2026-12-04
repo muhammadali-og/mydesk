@@ -12,3 +12,9 @@ host/webapp/*
 *.exe
 .claude/
 *.test
+*.apk
+*.aab
+android/**/build/
+android/.gradle/
+android/local.properties
+installer/Output/

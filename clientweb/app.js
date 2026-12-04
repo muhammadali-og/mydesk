@@ -10,6 +10,8 @@ import { $, el, LS, clamp, toast, fmtId, timeAgo, saveBlob } from './util.js';
 import * as book from './book.js';
 import * as viewer from './viewer.js';
 import * as files from './files.js';
+import { detectBridge, visibleTabs } from './hostbridge.js';
+import { initHost } from './host.js';
 
 const hasCrypto = !!(globalThis.crypto && globalThis.crypto.subtle);
 const SCREENS = ['home', 'connecting', 'auth', 'keywarn', 'app'];
@@ -624,16 +626,34 @@ document.addEventListener('visibilitychange', () => {
   else if (currentScreen === 'home') startPresence();
 });
 
-// ---------------------------------------------------------------- settings
-$('settingsBtn').addEventListener('click', () => {
+// ---------------------------------------------------------------- navigation (sidebar / bottom tabs)
+let host = null;                 // host controller when a HostBridge exists
+let currentTab = 'home';
+const TAB_IDS = ['home', 'sessions', 'book', 'settings'];
+
+function setTab(name) {
+  if (!visibleTabs(!!host).includes(name)) name = 'home';
+  currentTab = name;
+  for (const t of TAB_IDS) $('v-' + t).hidden = t !== name;
+  for (const b of document.querySelectorAll('.tab')) {
+    if (b.dataset.tab === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
+  if (name === 'settings') loadSettings();
+  if (name === 'book') renderHome();
+  if (host) host.setTab(name);
+  const main = document.querySelector('.main');
+  if (main) main.scrollTop = 0;
+}
+for (const b of document.querySelectorAll('.tab')) b.addEventListener('click', () => setTab(b.dataset.tab));
+
+// ---------------------------------------------------------------- settings (app-level: name, brokers, STUN, TURN)
+function loadSettings() {
   $('setName').value = LS.get('name', '');
   $('setBrokers').value = book.getBrokersText();
   $('setStun').value = book.getStunText();
   $('setTurn').value = book.getTurnText();
   $('setErr').textContent = '';
-  $('settings').hidden = false;
-});
-$('setCancel').addEventListener('click', () => { $('settings').hidden = true; });
+}
 $('setReset').addEventListener('click', () => {
   book.resetNetwork();
   $('setBrokers').value = book.getBrokersText();
@@ -646,7 +666,6 @@ $('setSave').addEventListener('click', () => {
   if (err) { $('setErr').textContent = err; return; }
   const n = $('setName').value.trim().slice(0, 64);
   if (n) LS.set('name', n); else LS.del('name');
-  $('settings').hidden = true;
   online = {};
   presence.stop();
   if (currentScreen === 'home') startPresence();
@@ -659,7 +678,7 @@ function handleHash() {
   if (!m) return;
   try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ }
   idInput.value = fmtId(m[1]);
-  if (currentScreen === 'home') connectTo(m[1]);
+  if (currentScreen === 'home') { setTab('home'); connectTo(m[1]); }
 }
 
 files.initUI();
@@ -669,8 +688,22 @@ if (!hasCrypto) {
   $('connectBtn').disabled = true;
 }
 show('home');
+setTab('home');
 handleHash();
 window.addEventListener('hashchange', handleHash);
+
+// Host panels only exist when the page runs inside the Windows/Android app (HostBridge present).
+detectBridge().then((bridge) => {
+  if (!bridge) { $('v-home').classList.add('solo'); return; }
+  const sessionsTab = document.querySelector('.tab[data-tab="sessions"]');
+  host = initHost(bridge, {
+    onUnread: () => {},
+    isSessionsTabOpen: () => currentTab === 'sessions' && currentScreen === 'home',
+  });
+  sessionsTab.hidden = false;
+  $('v-home').classList.remove('solo');
+  setTab(currentTab);
+}).catch(() => { $('v-home').classList.add('solo'); });
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => { /* ignore */ }); });

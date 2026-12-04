@@ -12,7 +12,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root 'dist\mydesk-bg.exe'
+$exe = Join-Path $root 'dist\mydesk.exe'
 if (-not (Test-Path $exe)) { throw "Build first: .\scripts\build.ps1  ($exe not found)" }
 
 $cfg = Join-Path $env:APPDATA 'MyDesk\config.json'
