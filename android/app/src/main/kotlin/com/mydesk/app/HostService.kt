@@ -27,9 +27,11 @@ class HostService : Service() {
     private val notifLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var prevSessions = 0
+    private var prevResuming = 0
     @Volatile private var curId = ""
     @Volatile private var curSessions = 0
     @Volatile private var curWho = ""
+    @Volatile private var curResumeWho = ""
 
     private fun active() = running && !stopping && AppCore.hostingEnabled
 
@@ -161,7 +163,9 @@ class HostService : Service() {
     private fun buildNotification(id: String, capturing: Boolean, sessions: Int, who: String): Notification {
         val title = "MyDesk · ID " + AppCore.fmtId(id).ifEmpty { "…" }
         val always = AppCore.captureMode == AppCore.MODE_ALWAYS
+        val rw = curResumeWho
         val text = when {
+            sessions == 0 && rw.isNotEmpty() -> "Waiting for $rw to reconnect…"
             sessions > 0 && capturing -> "Connected: $who"
             sessions > 0 -> "$who connected — tap to share screen"
             !always -> "Ready for connections"
@@ -240,21 +244,31 @@ class HostService : Service() {
                 val n = sessions?.length() ?: 0
                 val who = if (n > 0) sessions!!.getJSONObject(0).optString("name") else ""
                 val id = st.optString("id")
-                curId = id; curSessions = n; curWho = who
+                val resuming = st.optInt("resuming")
+                val allResumed = n > 0 && (0 until n).all { sessions!!.getJSONObject(it).optBoolean("resumed") }
+                val resumeWho = if (n == 0 && resuming > 0) st.optString("resuming_name") else ""
+                curId = id; curSessions = n; curWho = who; curResumeWho = resumeWho
                 var capturing = AppCore.capturer.active
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 if (AppCore.captureMode == AppCore.MODE_CONNECT) {
-                    if (n == 0 && capturing) {
+                    // a dropped session that may still resume keeps the projection alive (core calls changed() on expiry)
+                    if (n == 0 && capturing && resuming == 0) {
                         stopIdleCapture()
                         capturing = false
+                    } else if (n > 0 && prevSessions == 0 && capturing && prevResuming > 0 && !allResumed) {
+                        // the projection was kept alive for a resume only; a fresh connect needs consent again
+                        stopIdleCapture()
+                        capturing = false
+                        askForCapture(who)
                     } else if (n > 0 && prevSessions == 0 && !capturing) {
                         askForCapture(who)
                     }
                 }
                 if (n == 0 || capturing) nm.cancel(TAP_NOTIF_ID)
                 prevSessions = n
-                val key = "$id|$capturing|$n|$who|${AppCore.captureMode}"
-                if (n > 0) acquireWake() else releaseWake()
+                prevResuming = resuming
+                val key = "$id|$capturing|$n|$who|${AppCore.captureMode}|$resuming|$resumeWho"
+                if (n > 0 || resuming > 0) acquireWake() else releaseWake()
                 if (key != lastNotif) {
                     synchronized(notifLock) {
                         if (!active()) return@execute

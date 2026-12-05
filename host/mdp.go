@@ -130,6 +130,7 @@ type authInfo struct {
 	Interactive bool   `json:"interactive"`
 	Salt        string `json:"salt,omitempty"`
 	Iter        int    `json:"iter,omitempty"`
+	Resume      bool   `json:"resume,omitempty"` // session resume offered (PROTOCOL_V2 B3a)
 }
 
 type helloH struct {

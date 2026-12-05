@@ -277,7 +277,7 @@ func (p *p2pService) serve(ctx context.Context, pd *p2pPending) {
 	hctx, cancel := context.WithTimeout(ctx, p2pHandshakeTTL)
 	defer cancel()
 	cfg := s.auth.config()
-	ai := authInfo{Password: cfg.hasPassword(), Interactive: !cfg.NoInteractive}
+	ai := authInfo{Password: cfg.hasPassword(), Interactive: !cfg.NoInteractive, Resume: s.forwardSession == nil}
 	if ai.Password {
 		ai.Salt, ai.Iter = b64.EncodeToString(cfg.Salt), cfg.Iter
 	}

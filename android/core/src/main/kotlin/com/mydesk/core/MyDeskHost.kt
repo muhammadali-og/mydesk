@@ -51,6 +51,7 @@ class MyDeskHost(
 
     internal val chat = ChatHub()
     internal val limiter = AuthLimiter()
+    private val resume = ResumeStore()
     private val sessions = ConcurrentHashMap<String, Session>()
     private val pending = ConcurrentHashMap<String, PendingAsk>()
     private val asksLock = Any()
@@ -102,6 +103,7 @@ class MyDeskHost(
     @Synchronized fun stop() {
         if (!running) return
         running = false
+        resume.clear()
         sessions.values.forEach { it.stop() }
         pool?.shutdownNow()
         encPool?.shutdownNow()
@@ -137,7 +139,7 @@ class MyDeskHost(
 
     private fun authInfo(): AuthInfo {
         val pw = hasPassword()
-        return AuthInfo(pw, interactiveOn, if (pw) Mdp.unb64(store.get("pass_salt")!!) else null, store.get("pass_iter")?.toIntOrNull() ?: PBKDF2_ITER)
+        return AuthInfo(pw, interactiveOn, if (pw) Mdp.unb64(store.get("pass_salt")!!) else null, store.get("pass_iter")?.toIntOrNull() ?: PBKDF2_ITER, resume = true)
     }
 
     /** Sets the unattended password (min 10 bytes). PBKDF2-SHA256, 210000 iterations, 16-byte salt. */
@@ -149,16 +151,19 @@ class MyDeskHost(
         store.put("pass_hash", Mdp.b64(h))
         store.put("pass_salt", Mdp.b64(salt))
         store.put("pass_iter", PBKDF2_ITER.toString())
+        resume.clear()
         changed()
     }
 
     fun clearPassword() {
         store.put("pass_hash", null); store.put("pass_salt", null); store.put("pass_iter", null)
+        resume.clear()
         changed()
     }
 
     fun setInteractive(on: Boolean) {
         store.put("no_interactive", if (on) null else "1")
+        resume.clear()
         changed()
     }
 
@@ -194,8 +199,9 @@ class MyDeskHost(
         val sess = JSONArray()
         sessions.values.sortedBy { it.since }.forEach {
             sess.put(JSONObject().put("sid", it.sid).put("name", it.name).put("ip", it.ip).put("since", it.since)
-                .put("relay", false).put("perm", it.perm.toJson()))
+                .put("relay", false).put("resumed", it.resumed).put("perm", it.perm.toJson()))
         }
+        val waiting = resume.waiting()
         return JSONObject()
             .put("version", "android-1")
             .put("id", id).put("server_id", "").put("name", deviceName()).put("fingerprint", fingerprint)
@@ -203,6 +209,7 @@ class MyDeskHost(
             .put("password_set", hasPassword()).put("interactive", interactiveOn).put("managed", false)
             .put("lan", JSONObject().put("enabled", false).put("urls", JSONArray()))
             .put("pending", pend).put("sessions", sess).put("chat_seq", chat.last())
+            .put("resuming", waiting.size).put("resuming_name", waiting.firstOrNull() ?: "")
             .put("history", synchronized(historyLock) { History.toJsonArray(loadHistory()) })
             .put("p2p", JSONObject().put("brokers", on).put("total", total))
             .toString()
@@ -228,6 +235,8 @@ class MyDeskHost(
 
     fun disconnect(sid: String): Boolean {
         val s = sessions[sid] ?: return false
+        s.markNormalEnd()
+        resume.revokeGrant(s.grant) // whole lineage, under the store lock, before the bye goes out
         s.sendJson(JSONObject().put("t", "bye").put("reason", "disconnected by host"))
         s.stop()
         return true
@@ -418,7 +427,9 @@ class MyDeskHost(
             pipe.close()
         }
 
+        val epoch0 = resume.epoch // tickets cleared after this point must not be re-issued to this auth
         val granted: Perm
+        var grant: Grant? = null
         when (am.optString("mode")) {
             "password" -> {
                 val proof = try { Mdp.unb64(am.optString("proof")) } catch (e: Exception) { null }
@@ -442,21 +453,97 @@ class MyDeskHost(
                     else -> { log("request from $name ($ip) rejected"); fail("rejected", 0); return }
                 }
             }
+            "resume" -> {
+                // not counted by the password limiter: 256-bit tickets can't be guessed
+                val ticket = try { Mdp.unb64(am.optString("ticket")) } catch (e: Exception) { null }
+                val red = if (ticket != null && ticket.size == 32) resume.redeem(ticket) else null
+                if (red == null) {
+                    logResumeFailed(name, ip)
+                    fail("resume_failed", 0)
+                    return
+                }
+                granted = red.perm // frozen permissions of the superseded session
+                grant = red.grant
+                red.handle.stop() // no bye; stopped before auth_ok; its end handler finds no tickets left
+                log("resume accepted: ${red.grant.name} ($ip)")
+            }
             else -> { fail("unavailable", 0); return }
         }
+        val resumed = am.optString("mode") == "resume"
+        val g = grant ?: Grant(name)
+        val effName = g.name // a resumed session keeps the name the host user approved
         (pipe as? DcPipe)?.authed()
-        ch.sendJson(JSONObject().put("t", "auth_ok").put("perm", granted.toJson()).put("id", id).put("host", deviceName()))
-        try { recordHistory(am.optString("from"), name, am.optString("mode"), !granted.input) } catch (_: Exception) {}
-        val s = Session(this, ch, pipe, SessionInfo(name, ip, granted))
-        sessions[s.sid] = s
-        log("session start: $name ($ip) perm=${granted.toJson()}")
-        changed()
-        try { s.run() } finally {
+        val s = Session(this, ch, pipe, SessionInfo(effName, ip, granted, g, resumed))
+        // re-check revocation under the store lock right before registering (host-user Disconnect may have raced us)
+        if (!resume.admit(g) { sessions[s.sid] = s }) {
+            log("session aborted (disconnected by host): $effName ($ip)")
+            fail("resume_failed", 0)
+            return
+        }
+        try {
+            val ticket = resume.issue(s, epoch0)
+            try {
+                val ok = JSONObject().put("t", "auth_ok").put("perm", granted.toJson()).put("id", id).put("host", deviceName())
+                if (ticket != null) ok.put("resume", Mdp.b64(ticket))
+                ch.sendJson(ok)
+            } catch (e: Throwable) {
+                resume.revokeSession(s.sid) // no zombie ticket for a client that never got it
+                throw e
+            }
+            try { recordHistory(am.optString("from"), effName, am.optString("mode"), !granted.input) } catch (_: Exception) {}
+            log("session start: $effName ($ip) perm=${granted.toJson()}")
+            changed()
+            s.run()
+        } finally {
             sessions.remove(s.sid)
-            log("session end: $name ($ip)")
+            val abnormal = !s.endedNormally && running
+            resume.sessionEnded(s.sid, abnormal)
+            if (abnormal) scheduleResumeExpiryCheck()
+            log("session end: $effName ($ip)")
             changed()
         }
     }
+
+    private val resumeFailLog = HashMap<String, Long>()
+
+    /** Logs a failed resume at most once per minute per address. */
+    private fun logResumeFailed(name: String, ip: String) {
+        val now = System.nanoTime() / 1_000_000L
+        val doLog = synchronized(resumeFailLog) {
+            if (resumeFailLog.size > 1000) resumeFailLog.clear()
+            val last = resumeFailLog[ip]
+            if (last != null && now - last < 60_000L) false else { resumeFailLog[ip] = now; true }
+        }
+        if (doLog) log("resume FAILED from $name ($ip)")
+    }
+
+    /** Revokes the resume tickets of one session (client bye, host disconnect). */
+    internal fun revokeResume(sid: String) = resume.revokeSession(sid)
+
+    /** Fires [changed] once the last waiting resume ticket has expired so the UI can stop keeping capture alive. */
+    private fun scheduleResumeExpiryCheck() {
+        val p = pool ?: return
+        if (!expiryTimerOn.compareAndSet(false, true)) return // a single sleeper handles all drops
+        try {
+            p.execute {
+                try {
+                    while (running) {
+                        val left = resume.msUntilAllExpired() ?: break
+                        if (left <= 0) break
+                        Thread.sleep(left + 100)
+                    }
+                } catch (_: InterruptedException) {
+                } finally {
+                    expiryTimerOn.set(false)
+                }
+                changed()
+                // a drop may have happened after the last check but before the flag was released
+                if (running && resume.msUntilAllExpired() != null) scheduleResumeExpiryCheck()
+            }
+        } catch (_: Exception) { expiryTimerOn.set(false) }
+    }
+
+    private val expiryTimerOn = AtomicBoolean(false)
 
     /** Shows the request to the device owner and waits (30 s). Returns accept | view | reject. */
     private fun askUser(name: String, ip: String): String {

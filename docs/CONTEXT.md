@@ -84,6 +84,27 @@ Status: Windows app, Android app and web app all work. The user installed the AP
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-05, round 3: auto-reconnect (session resume, PROTOCOL_V2 B3a):**
+  * **Design:**
+    * `auth_ok` carries a one-time `resume` ticket. The client, keeping it in memory only, retries with backoff of 1/2/4/8 s for up to 90 s against the pinned host key, and also on the browser's `online` event. It shows a `#reconn` banner with Cancel.
+    * The host keeps only SHA-256(ticket). A ticket is valid while its session runs, or for 120 s after an abnormal end. It is revoked by bye, by the host user's Disconnect (the whole grant), by a password or interactive change, and by stop.
+    * Resumes are limited to 3 per minute per grant. The name and permissions come from the original approval, and the old session's permissions are frozen. There is a store epoch and a monotonic clock. Resume is not offered in service mode.
+  * **Code:** `host/resume.go` (+ `resume_test.go`, 20 tests); `android/core/Resume.kt` (+ `ResumeTest.kt`, 19 tests); `clientweb/app.js` (reconnect block), `viewer.js` (`suspend`/`resumed`), `index.html`/`style.css` (`#reconn`). On Android, `HostService` keeps the projection alive only while a resume is pending ("Waiting for <name> to reconnect…"); if anyone else connects first, it asks for consent again.
+  * **Security review (Opus):** all findings are fixed in Go and Android, each with a regression test.
+    * H1: Disconnect could be dodged by resuming.
+    * M1: one ticket could start two sessions.
+    * M2: a resume could get more permissions than were last set.
+    * M3: Android's kept-alive capture could be reused by another viewer.
+    * L2–L7: name taken from the new hello, epoch, wall clock, ordering when a send fails, log flood.
+    * Not done: a timeout on Android's bye send.
+  * **Verified on PC:**
+    * After a forced WebRTC close, the banner appeared and the session resumed in about 2 s; the host logged `resume from …` with the same permissions.
+    * After a host restart, the client went home with "needs you to sign in again".
+    * Host Disconnect gives no reconnect; client Disconnect gives no reconnect.
+    * Go, JS and Android unit tests pass.
+  * **Not yet verified on the phone** (it needs the user to tap "Start now").
+  * `LiveBrokerTest` fails only because `broker.emqx.io` returns no retained presence (a network problem); it passed earlier the same day.
+  * **Open:** the installed MyDesk did not autostart after a reboot. Shell-Core event 9707 lists only the other Run-key apps. The MyDesk Run key is present, with no StartupApproved entry. The installed build predates the startup logging, so the next step is to install the new build and reboot.
 * **2026-12-05, round 2 (after commit a5783b9):**
   * **Passed:**
     * Upload through the browser client (1.5 MB, SHA match).
