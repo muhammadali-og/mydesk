@@ -39,6 +39,7 @@ class Session internal constructor(
     private var scale = 1.0
     private var lastX = 0f
     private var lastY = 0f
+    private val keys = KeyState()
     private var screenW = 0
     private var screenH = 0
 
@@ -162,6 +163,14 @@ class Session internal constructor(
                 "wh" -> inp.scroll((m.optDouble("dx") / 120.0).toFloat(), (m.optDouble("dy") / 120.0).toFloat())
                 "text" -> { val s = m.optString("s"); if (s.length <= 64 shl 10 && s.isNotEmpty()) inp.text(s) }
                 "key" -> keyName(m.opt("k"))?.let { pressKey(inp, it) }
+                "kd" -> keyName(m.opt("k"))?.let { k ->
+                    when (val a = keys.down(k, m.opt("ch") as? String)) {
+                        is KeyAction.Text -> inp.text(a.s)
+                        is KeyAction.Key -> pressKey(inp, a.name)
+                        null -> {}
+                    }
+                }
+                "ku" -> keyName(m.opt("k"))?.let { keys.up(it) }
                 "combo" -> {
                     val a = m.optJSONArray("k") ?: return
                     // Android has no modifier chords; act on the last non-modifier key only when no modifier is held

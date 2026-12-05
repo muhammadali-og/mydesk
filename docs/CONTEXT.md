@@ -84,6 +84,44 @@ Status: Windows app, Android app and web app all work. The user installed the AP
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-05, round 2 (after commit a5783b9):**
+  * **Passed:**
+    * Upload through the browser client (1.5 MB, SHA match).
+    * Clipboard both ways, unicode included.
+    * Quality presets.
+    * The GitHub Pages client.
+    * The phone on mobile data (LTE) connecting directly P2P.
+    * A silent install after the user approved UAC: `C:\Program Files\MyDesk\mydesk.exe`, Run key `"…\mydesk.exe" --minimized`, firewall rule "MyDesk", clean setup log.
+  * **Found:** switching networks mid-session drops it ("Connection to PC-A was lost"). Next improvement: auto-reconnect or ICE restart.
+  * **Phone control is blocked by the phone's own firmware.** The nubia NX659J Settings app crashes as it builds the Accessibility list (`IndexOutOfBoundsException` in `AccessibilitySettings.updateServicePreferences`), so neither the user nor `am start -a android.settings.ACCESSIBILITY_SETTINGS` can reach MyDesk's toggle. `ACCESSIBILITY_DETAILS_SETTINGS` needs the system-only permission `OPEN_ACCESSIBILITY_DETAILS_SETTINGS`, so the app can't deep-link past the list either. Possible workaround, only with the user's OK: `adb shell settings put secure enabled_accessibility_services com.mydesk.app/.MyDeskAccessibilityService` plus `accessibility_enabled 1`.
+  * **Phone Accessibility enabled over adb** (with the user's OK). The setting survives `adb install -r`.
+    * The nubia crash is in nubia's own code and not caused by MyDesk. `updateServicePreferences` loops over `getInstalledAccessibilityList()`, which holds services plus accessibility-shortcut activities, but calls `get(i)` on `getInstalledAccessibilityServiceList()`, which holds services only. So it crashes whenever any shortcut activity is installed.
+    * Settings search ("MyDesk", then Accessibility) goes through the same page and also crashes.
+    * Normal phones are unaffected. Idea: after returning from Settings with the service still off, show help text.
+  * **PC→phone control:** tap and swipe from the web viewer work.
+  * **Fixed: typing on a physical keyboard did nothing on Android.**
+    * Cause: the viewer sends `kd`/`ku` and Android's `Session` ignored them.
+    * New `core/KeyState.kt`: printable keys become text; Shift upper-cases letters; Ctrl/Alt/Meta shortcuts are ignored, but AltGr (Ctrl+Alt) still types; named keys go to `pressKey`.
+    * `viewer.js` also sends `ch` (the typed character) when it differs from `k`, for Caps Lock. The Go host ignores `ch`.
+    * Covered by `KeyStateTest` (6 tests).
+  * **Fixed: sharing stayed off after an app update** (the service only restarted on boot). `BootReceiver` now also handles `MY_PACKAGE_REPLACED`, and `MainActivity.onResume` restarts the service when sharing is on but it isn't running. Verified: after `install -r`, the foreground service and notification come back without opening the app.
+  * **Fixed: the screen stayed frozen after "Start now".**
+    * In connect mode the system capture prompt was launched twice, 14 ms apart. The user's answer went to the orphaned copy, so no projection started: the input worked but the viewer kept its first frame.
+    * Fix: `MainActivity.requestCapture` holds an `askingCapture` guard (reset in the result callback) and skips the prompt when it is already capturing.
+    * Verified: the log shows one `MediaProjectionPermissionActivity` start.
+  * **Fixed:** the first-connection confirm now says "MyDesk on the other device" instead of "the MyDesk window on the PC". Needs `publish-webapp.ps1` to reach GitHub Pages.
+  * **PC→phone control fully verified** after the fixes: tap, swipe, live stream, typing on a physical keyboard (`kd`), on-screen keyboard text, Backspace, Escape→Back. Capture stops on disconnect.
+    * Test note: the browser pane's `type` action uses insertText and fires no key events, so use its `key` action to test `kd`.
+  * **Installed app verified:** `C:\Program Files\MyDesk\mydesk.exe --minimized` starts in the tray; a second launch only shows the existing window; same ID 4382485007; online 3/3 brokers.
+  * `build.ps1` re-run (Go tests pass); the installer now includes the web fixes.
+  * Phone restored to `svc power stayon false`. MyDesk Accessibility is left ON (the user wants it).
+  * **Uninstall verified** (silent, after the user approved UAC): the Program Files folder, Run key, installer firewall rule, process, service and Start menu entry are all removed; `%AppData%\MyDesk` (config and ID) is kept.
+    * Two leftover "Query User" inbound rules belong to the dev build `D:\rea\mydesk\dist\mydesk.exe`. Windows created them when the user clicked Allow on the firewall prompt; they're not the installer's.
+  * **Reinstall verified:** the new installer with `/TASKS="autostart,firewall"` puts back the Run key and firewall rule; same ID; online 3/3.
+  * **Intermittent, not reproduced:** right after the uninstall's `taskkill /F`, the first launches of the reinstalled app exited silently. Five later attempts (force-kill, relaunch, second launch) all worked. It matches the earlier one-off PC-A WebView2 failure.
+    * Fix for diagnosis: `main.go` now sends the standard `log` output (Wails and WebView2 errors) to `mydesk.log` in GUI and background mode, and logs "window starting (pid …)" and "window closed, exiting".
+    * The installed copy predates this logging (rebuilding it needs UAC); `dist`/installer have it.
+    * If it happens again, read `mydesk.log`.
 * **2026-12-05, round 1 verified on the user's phone** (Red Magic 5G / nubia NX659J, Android 11, phone ID 9943545557, adb serial 0123456789ABCDEF):
   * **Phone→PC passed:** Back opens and closes the toolbar and never leaves the app (bug 1 fixed); the FAB tap works; immersive mode is on in-session and off after; disconnect works; the PC history shows the phone with its ID.
   * **PC→phone passed:** sharing on with no capture and the notification "Ready for connections"; the in-app request plus a heads-up notification; accepting triggers the system capture consent, the user taps Start now, and the PC sees the live screen; on disconnect the projection count drops to 0 and the notification returns to "Ready"; switching sharing off removes the notification and stops the service (bug 2 fixed). The phone's history shows PC-A.
