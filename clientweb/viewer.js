@@ -484,7 +484,8 @@ stage.addEventListener('keydown', (e) => {
   if (isViewOnly()) return;
   const k = norm(e.key);
   heldKeys.add(k);
-  sendInput({ t: 'kd', k });
+  // ch: the typed character itself (keeps Caps Lock case for hosts that type text, e.g. Android)
+  sendInput([...e.key].length === 1 && e.key !== k ? { t: 'kd', k, ch: e.key } : { t: 'kd', k });
 });
 stage.addEventListener('keyup', (e) => {
   if (e.key === 'Unidentified' || e.key === 'Dead' || e.key === 'Process') return;

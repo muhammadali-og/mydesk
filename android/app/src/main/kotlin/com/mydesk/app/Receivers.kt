@@ -24,10 +24,10 @@ class AskReceiver : BroadcastReceiver() {
     }
 }
 
-/** Restart the listening service after a reboot if sharing was enabled. Projection needs fresh consent. */
+/** Restart the listening service after a reboot or an app update if sharing was enabled. Projection needs fresh consent. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         if (!AppCore.hostingEnabled) return
         try {
             ContextCompat.startForegroundService(context, Intent(context, HostService::class.java).setAction(HostService.ACTION_START))

@@ -41,7 +41,10 @@ class MainActivity : AppCompatActivity() {
     private var chooserCb: ValueCallback<Array<Uri>>? = null
     private var pushPending = false
 
+    /** True while the system capture prompt is open (main thread only); a second prompt would orphan the first answer. */
+    private var askingCapture = false
     private val capture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        askingCapture = false
         if (r.resultCode == Activity.RESULT_OK && r.data != null) {
             val i = Intent(this, HostService::class.java).setAction(HostService.ACTION_PROJECTION)
                 .putExtra(HostService.EXTRA_CODE, r.resultCode).putExtra(HostService.EXTRA_DATA, r.data)
@@ -183,6 +186,8 @@ class MainActivity : AppCompatActivity() {
         AppCore.activityResumed = true
         AppCore.listeners.add(listener)
         web.onResume()
+        // Sharing was left on but the service isn't running (app updated, or killed by the system): bring it back.
+        if (AppCore.hostingEnabled && !HostService.running) setHosting(true)
         schedulePush()
     }
 
@@ -211,10 +216,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun requestCapture() {
+        if (askingCapture || AppCore.capturer.active) return
+        askingCapture = true
         val mpm = getSystemService(MediaProjectionManager::class.java)
         val intent = if (Build.VERSION.SDK_INT >= 34) mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
         else mpm.createScreenCaptureIntent()
-        capture.launch(intent)
+        try { capture.launch(intent) } catch (e: Exception) {
+            askingCapture = false
+            android.util.Log.w("MyDesk", "capture prompt failed: ${e.message}")
+        }
     }
 
     private fun batteryExempt(): Boolean =

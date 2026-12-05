@@ -124,6 +124,11 @@ func main() {
 		logW = io.MultiWriter(out, f)
 	}
 	logger := log.New(logW, "", log.LstdFlags)
+	if *background || gui {
+		// Libraries (Wails, WebView2) log through the standard logger; without this their
+		// startup errors go to a stderr nobody sees and the app just vanishes.
+		log.SetOutput(logW)
+	}
 
 	cfg, err := loadConfig(dir)
 	if err != nil {
@@ -249,11 +254,13 @@ func main() {
 			guiError("MyDesk could not start its control server (see mydesk.log).")
 			return
 		}
+		logger.Printf("window starting (pid %d, minimized=%v)", os.Getpid(), *minimized)
 		if err := runGUI(ctx, srv, srv.ui, *minimized, showSignal, logger); err != nil {
 			logger.Printf("window: %v", err)
 			guiError("MyDesk could not open its window: " + err.Error() +
 				"\n\nThe Microsoft Edge WebView2 runtime is required (https://go.microsoft.com/fwlink/p/?LinkId=2124703).")
 		}
+		logger.Printf("window closed, exiting")
 		return
 	}
 	if !*lanMode {

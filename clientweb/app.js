@@ -203,7 +203,7 @@ $('authForm').addEventListener('submit', async (e) => {
 function confirmFirstContact(c) {
   const entry = book.findEntry(c.id);
   if (entry && entry.pub) return true;
-  return confirm('First connection to this device.\n\nCheck that the MyDesk window on the PC shows this fingerprint:\n\n    ' +
+  return confirm('First connection to this device.\n\nCheck that MyDesk on the other device shows this fingerprint:\n\n    ' +
     c.fp + '\n\nContinue only if it matches.');
 }
 
