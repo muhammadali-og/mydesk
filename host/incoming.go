@@ -156,10 +156,11 @@ func (s *server) askUser(ctx context.Context, name, ip string) string {
 }
 
 type authMsg struct {
-	T     string `json:"t"`
-	Mode  string `json:"mode"`
-	Proof string `json:"proof"`
-	From  string `json:"from"` // optional: the client's own MyDesk ID (unverified, see parseFromID)
+	T      string `json:"t"`
+	Mode   string `json:"mode"`
+	Proof  string `json:"proof"`
+	Ticket string `json:"ticket"` // resume mode
+	From   string `json:"from"`   // optional: the client's own MyDesk ID (unverified, see parseFromID)
 }
 
 // handleIncoming serves one connection request relayed by the server.
@@ -192,7 +193,7 @@ func (s *server) handleIncoming(ctx context.Context, base, sid, ip, name string)
 	}
 
 	cfg := s.auth.config()
-	ai := authInfo{Password: cfg.hasPassword(), Interactive: !cfg.NoInteractive}
+	ai := authInfo{Password: cfg.hasPassword(), Interactive: !cfg.NoInteractive, Resume: s.forwardSession == nil}
 	if ai.Password {
 		ai.Salt, ai.Iter = b64.EncodeToString(cfg.Salt), cfg.Iter
 	}
@@ -212,6 +213,7 @@ func (s *server) handleIncoming(ctx context.Context, base, sid, ip, name string)
 // authAndServe runs the MDP authentication (password proof or interactive
 // approval) and then the session. Shared by relay and P2P connections.
 func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte, name, ip string, ai authInfo, deviceID string) {
+	epoch := s.resume.currentEpoch()                        // tickets cleared after this point must not be re-issued to this auth
 	actx, cancel := context.WithTimeout(ctx, 3*time.Minute) // user may be typing
 	inner, data, err := ch.Recv(actx)
 	cancel()
@@ -228,6 +230,8 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 	}
 
 	var granted perms
+	var gr *grant        // the approval this session (and any resume of it) lives under
+	var resumed *session // old session a resume replaces, if it still runs
 	switch am.Mode {
 	case "password":
 		proof, derr := b64.DecodeString(am.Proof)
@@ -265,22 +269,57 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			fail("rejected", 0)
 			return
 		}
+	case "resume":
+		if !ai.Resume {
+			fail("unavailable", 0)
+			return
+		}
+		res, ok := s.resume.redeem(am.Ticket, epoch)
+		if !ok {
+			// Not a lockout strike: 256-bit tickets can't be guessed.
+			if s.resume.shouldLogFail(ip) {
+				s.logf("resume FAILED from %s (%s)", name, ip)
+			}
+			fail("resume_failed", 0)
+			return
+		}
+		granted, resumed, gr = res.perm, res.old, res.grant
+		if resumed != nil {
+			resumed.stop() // before auth_ok: if sending it fails the old session is gone anyway; no bye, so its end stays "abnormal"
+		}
+		if gr != nil {
+			name = gr.name // the name the host user approved, not the one in this hello
+		}
+		s.logf("resume from %s (%s)", name, ip)
 	default:
 		fail("unavailable", 0)
 		return
 	}
 
+	if gr == nil && ai.Resume {
+		gr = s.resume.newGrant(name)
+	}
 	if a, ok := ch.pipe.(interface{ authed() }); ok {
 		a.authed() // authenticated: large records (uploads) allowed from now on
 	}
 	sctx, c := context.WithTimeout(ctx, 10*time.Second)
-	err = ch.SendJSON(sctx, map[string]any{"t": "auth_ok", "perm": granted, "id": deviceID, "host": s.deviceName()})
+	okMsg := map[string]any{"t": "auth_ok", "perm": granted, "id": deviceID, "host": s.deviceName()}
+	var link *resumeLink
+	if ai.Resume {
+		var ticket string
+		ticket, link = s.resume.issue(granted, gr, epoch)
+		if link != nil {
+			okMsg["resume"] = ticket
+		}
+	}
+	err = ch.SendJSON(sctx, okMsg)
 	c()
 	if err != nil {
+		s.resume.revokeGrant(link)
 		return
 	}
 	s.recordHistory(am.From, name, am.Mode, !granted.Input)
-	info := sessionInfo{Name: name, IP: ip, Relay: ip != "p2p", Perm: granted} // P2P sessions run over a direct WebRTC link
+	info := sessionInfo{Name: name, IP: ip, Relay: ip != "p2p", Perm: granted, link: link} // P2P sessions run over a direct WebRTC link
 	if s.forwardSession != nil {
 		s.forwardSession(ctx, ch, info)
 		return

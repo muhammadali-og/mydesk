@@ -47,6 +47,8 @@ function dropConnection() {
   conn = null;
   if (!c) return;
   c.ending = true;
+  clearTimeout(c.resumeTimer);
+  clearTimeout(c.resumeDeadlineTimer);
   if (c.channel) { c.channel.onclose = () => {}; c.channel.onmessage = () => {}; c.channel.close(); }
   if (c.abort) { try { c.abort.abort(); } catch { /* ignore */ } }
 }
@@ -59,6 +61,7 @@ function goHome(msg, reconnectId) {
   files.reset();
   closeSheet();
   setBanner('');
+  showReconnecting('');
   show('home');
   setHomeMsg(msg || '', reconnectId || '');
 }
@@ -221,7 +224,9 @@ $('authRetry').addEventListener('click', () => { if (lastId) connectTo(lastId); 
 
 function onAuthMessage(m) {
   const c = conn;
+  if (c.phase === 'resumewait') { onResumeAuth(c, m); return; }
   if (m.t === 'auth_ok') {
+    c.ticket = ticketOf(m);
     const p = m.perm && typeof m.perm === 'object' ? m.perm : {};
     c.perm = { input: !!p.input, clipboard: !!p.clipboard, files: !!p.files };
     if (typeof m.host === 'string' && m.host) c.host = m.host; else c.host = c.hello.name || c.host;
@@ -255,7 +260,7 @@ function onInner(inner, p) {
     try { m = mdpDecodeJSON(p); } catch { return; }
     if (!m || typeof m !== 'object') return;
     if (c.phase === 'session') onSessionMessage(m);
-    else if (c.phase === 'authwait' || c.phase === 'auth') onAuthMessage(m);
+    else if (c.phase === 'authwait' || c.phase === 'auth' || c.phase === 'resumewait') onAuthMessage(m);
   } else if (c.phase !== 'session') {
     return;
   } else if (inner === INNER_FRAME) viewer.handleFrame(p);
@@ -268,7 +273,14 @@ function onChannelClose(err) {
   if (c.phase === 'authfail') { c.channel = null; return; }   // keep the failure message on screen
   if (c.phase === 'session') {
     const msg = 'Connection to ' + (c.host || 'the remote device') + ' was lost' + (err && err.message && err.message !== 'Channel closed' ? ' (' + err.message + ')' : '') + '.';
-    goHome(msg, c.id);
+    if (canResume(c)) startReconnect(c, msg);
+    else goHome(msg, c.id);
+  } else if (c.phase === 'resumewait') {
+    // the new connection died before the host answered (or right after resume_failed won the race)
+    c.channel = null;
+    c.phase = 'reconnecting';
+    if (++c.resumeCloses >= 3) giveUpResume(c, '');
+    else scheduleResume(c, nextResumeDelay(c));
   } else if (c.phase === 'authwait') {
     // the host closes right after auth_fail; the close can win the race against the sealed auth_fail record
     c.phase = 'authfail';
@@ -279,6 +291,121 @@ function onChannelClose(err) {
     goHome('The remote device closed the connection.', c.id);
   }
 }
+
+// ---------------------------------------------------------------- auto-reconnect (PROTOCOL_V2 B3a)
+// After an unexpected drop the session is resumed on a new connection with the
+// single-use ticket from the last auth_ok: no password or Accept again. The
+// ticket only lives in memory, and the host key must still match the pinned one.
+const RESUME_TOTAL_MS = 90000;
+const RESUME_DELAYS = [1000, 2000, 4000, 8000];
+
+function ticketOf(m) {
+  return typeof m.resume === 'string' && /^[A-Za-z0-9+/=]{40,64}$/.test(m.resume) ? m.resume : '';
+}
+function canResume(c) {
+  return !!(c.ticket && c.hello && c.hello.auth && c.hello.auth.resume === true);
+}
+function nextResumeDelay(c) {
+  return RESUME_DELAYS[Math.min(c.resumeTry++, RESUME_DELAYS.length - 1)];
+}
+function showReconnecting(text) {
+  $('reconn').hidden = !text;
+  if (text) $('reconnTxt').textContent = text;
+}
+
+function startReconnect(c, lostMsg) {
+  c.phase = 'reconnecting';
+  c.channel = null;
+  c.lostMsg = lostMsg;
+  c.resumeTry = 0;
+  c.resumeCloses = 0;
+  viewer.suspend();
+  files.reset();
+  showReconnecting('Connection to ' + (c.host || 'the remote device') + ' lost. Reconnecting…');
+  clearTimeout(c.resumeDeadlineTimer);
+  c.resumeDeadlineTimer = setTimeout(() => { if (conn === c && c.phase !== 'session') giveUpResume(c, ''); }, RESUME_TOTAL_MS);
+  scheduleResume(c, 0);
+}
+
+function scheduleResume(c, delay) {
+  clearTimeout(c.resumeTimer);
+  c.resumeTimer = setTimeout(() => { resumeAttempt(c); }, delay);
+}
+
+async function resumeAttempt(c) {
+  if (conn !== c || c.phase !== 'reconnecting' || c.abort) return;
+  const abort = new AbortController();
+  c.abort = abort;
+  const entry = book.findEntry(c.id);
+  let hs;
+  try {
+    hs = await connectP2P(c.id, {
+      name: clientName(),
+      pinnedPub: entry && entry.pub ? entry.pub : c.hello.pub, // never accept a different host key
+      brokers: book.getBrokers(),
+      iceServers: book.getIceServers(),
+      signal: abort.signal,
+    });
+  } catch (e) {
+    if (c.abort === abort) c.abort = null;
+    if (conn !== c || c.phase !== 'reconnecting') return;
+    if (e instanceof KeyChangedError) { goHome(''); showKeyWarning(c.id, e.fingerprint); return; }
+    scheduleResume(c, nextResumeDelay(c));
+    return;
+  }
+  if (c.abort === abort) c.abort = null;
+  if (conn !== c || c.phase !== 'reconnecting') { hs.close(); return; }
+  if (!(hs.hello && hs.hello.auth && hs.hello.auth.resume === true)) { hs.close(); giveUpResume(c, ''); return; }
+  c.channel = hs.channel;
+  c.hello = hs.hello;
+  c.th = hs.th;
+  c.fp = hs.fingerprint;
+  c.phase = 'resumewait';
+  hs.channel.onmessage = onInner;
+  hs.channel.onclose = onChannelClose;
+  hs.channel.sendJSON(authMsg({ mode: 'resume', ticket: c.ticket })).catch(() => { /* reported by onclose */ });
+}
+
+function onResumeAuth(c, m) {
+  if (m.t === 'auth_ok') {
+    c.ticket = ticketOf(m);
+    if (typeof m.host === 'string' && m.host) c.host = m.host;
+    const p = m.perm && typeof m.perm === 'object' ? m.perm : {};
+    resumeSession(p);
+  } else if (m.t === 'auth_fail') {
+    c.ending = true; // the host closes next; don't treat that as another drop
+    giveUpResume(c, m.reason === 'resume_failed' ? 'The device needs you to sign in again.' : '');
+  }
+}
+
+function resumeSession(perm) {
+  const c = conn;
+  c.phase = 'session';
+  c.resumeTry = 0;
+  c.resumeCloses = 0;
+  clearTimeout(c.resumeTimer);
+  clearTimeout(c.resumeDeadlineTimer);
+  showReconnecting('');
+  viewer.resumed();
+  bindFiles(c);
+  applyPerm(perm, false);
+  renderStatus();
+  toast('Reconnected to ' + (c.host || 'the remote device'), true);
+}
+
+function giveUpResume(c, why) {
+  if (conn !== c) return;
+  goHome(c.lostMsg + ' ' + (why || 'Could not reconnect.'), c.id);
+}
+
+$('reconnCancel').addEventListener('click', () => {
+  const c = conn;
+  if (c && (c.phase === 'reconnecting' || c.phase === 'resumewait')) goHome(c.lostMsg, c.id);
+});
+window.addEventListener('online', () => {
+  const c = conn;
+  if (c && c.phase === 'reconnecting' && !c.abort) { c.resumeTry = 0; scheduleResume(c, 0); }
+});
 
 function sendJSON(o) {
   const c = conn;
@@ -306,12 +433,7 @@ function startSession() {
   const c = conn;
   c.phase = 'session';
   viewer.reset();
-  files.reset();
-  files.bind({
-    sendJSON: (o) => sendJSON(o),
-    sendChunk: (payload) => { if (c.channel && !c.channel.closed) c.channel.send(INNER_CHUNK, payload).catch(() => {}); },
-    buffered: () => (c.channel ? c.channel.bufferedAmount : 0),
-  });
+  bindFiles(c);
   $('chatLog').textContent = '';
   unread = 0;
   openPanel = '';
@@ -325,6 +447,15 @@ function startSession() {
   viewer.focusStage();
   immersive = true;
   if (host) host.setImmersive(true);
+}
+
+function bindFiles(c) {
+  files.reset();
+  files.bind({
+    sendJSON: (o) => sendJSON(o),
+    sendChunk: (payload) => { if (c.channel && !c.channel.closed) c.channel.send(INNER_CHUNK, payload).catch(() => {}); },
+    buffered: () => (c.channel ? c.channel.bufferedAmount : 0),
+  });
 }
 
 function applyPerm(perm, initial) {

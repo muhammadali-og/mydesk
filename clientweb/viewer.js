@@ -69,6 +69,7 @@ export function reset() {
   monitors = []; curMonitor = 0;
   cfgState = { quality: 0, fps: 0, scale: 0 };
   appliedPreset = false;
+  wantMonitor = null;
   userViewOnly = false; permInput = true;
   view.z = 1;
   stats.frames = 0; stats.bytes = 0; stats.fps = 0; stats.kbs = 0;
@@ -79,10 +80,29 @@ export function reset() {
   layout();
 }
 
+let wantMonitor = null;            // monitor to restore after a resumed session
+
+/** The connection dropped: forget held keys/buttons (the host released them) but keep the last frame. */
+export function suspend() { releaseAll(); }
+
+/** A dropped session was resumed on a new connection: drop stale frames, re-apply the quality preset and monitor. */
+export function resumed() {
+  gen++;
+  frameQ.length = 0;
+  releaseAll();
+  appliedPreset = false;
+  wantMonitor = curMonitor;
+}
+
 // ---------------------------------------------------------------- session messages
 export function handleHello(m) {
   monitors = Array.isArray(m.monitors) ? m.monitors : [];
   curMonitor = Number.isFinite(m.monitor) ? m.monitor : 0;
+  if (wantMonitor !== null) {
+    const want = wantMonitor;
+    wantMonitor = null;
+    if (want !== curMonitor && monitors.some((x) => x && x.i === want)) send({ t: 'mon', i: want });
+  }
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
   if (m.w > 0 && m.h > 0) resizeCanvas(m.w, m.h);
   renderMonitors();

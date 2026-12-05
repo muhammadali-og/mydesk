@@ -49,6 +49,10 @@ type authManager struct {
 	fails     map[string]*failRecord
 	now       func() time.Time
 	failDelay time.Duration
+
+	// onSecurityChange runs when the password or the interactive setting
+	// changed, so that resume tickets issued under the old rules die with them.
+	onSecurityChange func()
 }
 
 func newAuthManager(cfg *Config) *authManager {
@@ -96,8 +100,19 @@ func (a *authManager) reloadIfChanged() {
 	a.mu.Lock()
 	a.cfg = c
 	a.mu.Unlock()
+	a.notifySecurityChange(cur, *c)
 	if !bytes.Equal(c.PassHash, cur.PassHash) || !bytes.Equal(c.Salt, cur.Salt) {
 		a.revokeAll()
+	}
+}
+
+// notifySecurityChange fires onSecurityChange if the password was set,
+// changed or cleared, or interactive mode was switched on or off.
+func (a *authManager) notifySecurityChange(old, cur Config) {
+	changed := !bytes.Equal(old.PassHash, cur.PassHash) || !bytes.Equal(old.Salt, cur.Salt) ||
+		old.NoInteractive != cur.NoInteractive
+	if changed && a.onSecurityChange != nil {
+		a.onSecurityChange()
 	}
 }
 
@@ -128,6 +143,7 @@ func (a *authManager) update(fn func(c *Config) error) error {
 	a.cfg = &c
 	a.mu.Unlock()
 	a.cfgMTime = a.configMTime()
+	a.notifySecurityChange(old, c)
 	if !bytes.Equal(old.PassHash, c.PassHash) {
 		a.revokeAll()
 	}

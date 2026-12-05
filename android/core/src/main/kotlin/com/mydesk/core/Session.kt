@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-class SessionInfo(val name: String, val ip: String, val perm: Perm)
+class SessionInfo(val name: String, val ip: String, val perm: Perm, val grant: Grant = Grant(name), val resumed: Boolean = false)
 
 /**
  * One authenticated remote session (port of host/session.go): streams screen frames with ack flow control
@@ -20,13 +20,22 @@ class Session internal constructor(
     private val ch: SecureChannel,
     private val pipe: RecordPipe,
     info: SessionInfo,
-) {
-    val sid: String = Mdp.randomBytes(9).joinToString("") { "%02x".format(it) }
-    val name = info.name
+) : ResumeHandle {
+    override val sid: String = Mdp.randomBytes(9).joinToString("") { "%02x".format(it) }
+    override val name = info.name
+    override val grant = info.grant
+    val resumed = info.resumed
     val ip = info.ip
     val since = System.currentTimeMillis() / 1000
-    @Volatile var perm: Perm = info.perm
+    @Volatile override var perm: Perm = info.perm
         private set
+
+    /** True once the client sent bye or the host user disconnected it; any other end is abnormal (resumable). */
+    @Volatile var endedNormally = false
+        private set
+
+    /** Marks a polite end (no resume). */
+    fun markNormalEnd() { endedNormally = true }
 
     private val stopped = AtomicBoolean(false)
     private val inFlight = AtomicInteger(0)
@@ -45,7 +54,7 @@ class Session internal constructor(
 
     val isStopped: Boolean get() = stopped.get()
 
-    fun stop() {
+    override fun stop() {
         if (stopped.compareAndSet(false, true)) pipe.close()
     }
 
@@ -54,9 +63,19 @@ class Session internal constructor(
         try { ch.sendJson(o) } catch (e: IOException) { stop() }
     }
 
+    @Volatile private var permFrozen = false
+
+    /** Superseded by a resume: no later permission change applies. */
+    override fun freezePerm(): Perm {
+        synchronized(lock) { permFrozen = true; return perm }
+    }
+
     /** Applies new permissions (files never granted) and tells the viewer. */
     fun setPerm(p: Perm) {
-        perm = p.copy(files = false)
+        synchronized(lock) {
+            if (permFrozen) return
+            perm = p.copy(files = false)
+        }
         sendJson(JSONObject().put("t", "perm").put("perm", perm.toJson()))
         host.changed()
     }
@@ -108,7 +127,7 @@ class Session internal constructor(
                 return
             }
             "refresh" -> { forceKey.set(true); return }
-            "bye" -> { stop(); return }
+            "bye" -> { markNormalEnd(); host.revokeResume(sid); stop(); return }
             "chat" -> {
                 var text = m.optString("text")
                 if (text.codePointCount(0, text.length) > 4000) text = text.substring(0, text.offsetByCodePoints(0, 4000))

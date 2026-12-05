@@ -98,6 +98,51 @@ H→C {"t":"auth_fail","reason":"wrong_password"|"rejected"|"locked"|"unavailabl
 * Lockout: 5 failures per client IP (from the server's `incoming.from.ip`) → 5 min, doubling to 1 h, plus 1 s per failure.
 * "View only" acceptance gives `input:false,clipboard:false,files:false`.
 
+### B3a. Session resume (auto-reconnect after a network drop)
+Lets a viewer whose connection dropped (Wi-Fi ↔ mobile data, sleep, a short outage) get its session back without a new password or another Accept.
+```
+hello.auth  {"password":…,"interactive":…,"resume":true}   host supports resume (omitted/false = no)
+H→C auth_ok {…,"resume":"<b64 32 random bytes>"}             a fresh ticket on every auth_ok
+C→H         {"t":"auth","mode":"resume","ticket":"<b64>"}    over a NEW connection and handshake
+H→C         auth_ok (with a new ticket)  or  auth_fail {"reason":"resume_failed"} then close
+```
+**Host rules:**
+* **Storing tickets.** The ticket is 32 bytes from a CSPRNG. The host keeps only `SHA-256(ticket)` in memory, never on disk, mapped to the session the ticket was issued for. The map is capped at 32 entries; when it is full, the oldest entry is dropped.
+* **When a ticket is valid:**
+  * while its session is still running, because the host may not have noticed the drop yet;
+  * for **120 s** after the session ends **abnormally** (transport error or timeout).
+* **When a ticket is revoked at once:**
+  * the client sends `bye`;
+  * the host user disconnects the session;
+  * hosting is switched off or the host shuts down;
+  * the password is set or cleared, or interactive mode is switched on or off. In any of these cases all tickets are cleared.
+* **Single use.** A successful resume deletes the ticket. If the old session is still running, the host stops it, with no `bye`. The resumed session gets the old session's **current** permissions (after any reduction by the host user), never more.
+* **Grant (lineage).** A successful password or interactive auth creates a *grant*. Every ticket and session resumed from it carries the same grant. The grant fixes:
+  * the **name** the host user approved. A resumed session shows that name, never the one in the new hello.
+  * at most **3 resumes per minute**. A further attempt gets `resume_failed`.
+* **Host-user Disconnect revokes the whole grant,** under the store lock and *before* the `bye` is sent (with a short send timeout). A revoked grant can't be redeemed. A resume that is already in flight re-checks the grant under the lock just before its session starts, and aborts if it was revoked.
+* **Redeeming supersedes the old session,** in this order:
+  1. Freeze its permissions; any later permission change on it fails.
+  2. Take those frozen permissions.
+  3. Stop it before `auth_ok` is sent.
+* **A ticket is bound to its session before it leaves the host.** A redeemed or unknown link can never start or keep a second session.
+* **Tickets issued after a change don't survive it.** Clearing the tickets bumps a store *epoch*. An auth whose handshake began under an older epoch gets no ticket: `auth_ok` without `resume`.
+* **Expiry uses a monotonic clock.**
+* **Logging.** Failed resumes are logged at most once per minute per address.
+* **Failure.** An unknown, expired or malformed ticket gets `auth_fail {"reason":"resume_failed"}`. It does not count towards the password lockout, because 256-bit tickets can't be guessed, but it is logged.
+* **History.** The resumed session is recorded in history like any other.
+* **Not offered** where the session is forwarded to another process (Windows service mode).
+* **Android hosts in connect-capture mode** keep the screen projection alive while a resumable ticket from an abnormally ended session is still valid, so the user doesn't have to tap "Start now" again.
+  * Only a **resume** may use that kept-alive projection. If the first session after the gap is a new (non-resume) auth, capture stops and consent is asked again.
+  * Once the last such ticket expires, capture stops.
+  * A single timer handles expiry (no thread per drop).
+
+**Client rules:**
+* **Keeping the ticket.** Keep it in memory only, never in storage. Replace it on every `auth_ok`.
+* **When to reconnect.** Only when the channel closes unexpectedly in the session phase, the hello advertised `resume`, and there is a ticket. A `bye`, or the user ending the session, never reconnects.
+* **How to reconnect.** Retry with backoff of 1, 2, 4, 8 and then 8 s, for 90 s in total. On each attempt the host key must match the pinned one. A changed key stops the retries and shows the key warning. Retry at once on the browser's `online` event.
+* **What the user sees.** The last frame stays on screen under a "Reconnecting…" banner with a Cancel button. On `resume_failed` or a timeout, go home with "Connection lost" and the Reconnect button (the normal sign-in flow).
+
 ### B4. Session messages (after `auth_ok`)
 Everything from PROTOCOL.md (`hello`, frames, `ack`, `mm`, `md`, `mu`, `click`, `wh`, `text`, `key`, `kd`, `ku`, `combo`, `mon`, `cfg`, `refresh`, `clipget`, `clipset`, `clip`, `action`, `status`, `error`). JSON travels as inner 0x01 and frames as inner 0x02. The host silently ignores messages the permissions don't allow, and replies `{"t":"error","msg":"…not permitted"}` for clipboard and file requests.
 

@@ -135,6 +135,7 @@ type sessionInfo struct {
 	IP    string
 	Relay bool
 	Perm  perms
+	link  *resumeLink // resume ticket issued for this session; nil when not offered
 }
 
 type session struct {
@@ -150,11 +151,13 @@ type session struct {
 	settings streamSettings
 	mon      Monitor // monitor currently streamed (used for input mapping)
 	perm     perms
+	frozen   bool // superseded by a resume: setPerm no longer changes anything
 
 	inFlight atomic.Int32
 	ackCh    chan struct{}
 	reconfig chan struct{}
 	forceKey atomic.Bool
+	normal   atomic.Bool // ended on purpose (bye, host user): the resume ticket dies with it
 
 	fs       fsState
 	fsMu     sync.Mutex
@@ -242,13 +245,48 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 		ackCh:    make(chan struct{}, 1),
 		reconfig: make(chan struct{}, 1),
 	}
+	if !s.resume.attach(info.link, ss) {
+		s.logf("resume: session for %s (%s) not started (ticket used or grant revoked)", info.Name, info.IP)
+		return
+	}
 	s.addSession(ss)
 	defer s.removeSession(ss)
+	// Any end that was not a bye or a host-user disconnect (transport error,
+	// timeout, resume takeover) leaves the ticket usable for a while.
+	defer func() { s.resume.ended(info.link, ss.normal.Load(), ss.permissions()) }()
 	defer ss.closeFS()
 	s.logf("session start: %s (%s) perm=%+v", info.Name, info.IP, info.Perm)
 	defer s.logf("session end: %s (%s)", info.Name, info.IP)
 	go ss.readLoop()
 	ss.captureLoop()
+}
+
+// revokeGrant marks the session as ended on purpose and kills its whole
+// resume lineage at once, so a viewer that said goodbye (or was disconnected
+// by the host user) can't come back, however fast it resumes.
+func (ss *session) revokeGrant() {
+	ss.normal.Store(true)
+	ss.srv.resume.revokeGrant(ss.info.link)
+}
+
+// disconnectByHost is the PC user's Disconnect. The grant is revoked before
+// the bye goes out: a slow or dead link must not leave a window for a resume.
+func (ss *session) disconnectByHost() {
+	ss.revokeGrant()
+	wctx, cancel := context.WithTimeout(ss.ctx, 2*time.Second)
+	ss.tr.SendJSON(wctx, map[string]string{"t": "bye", "reason": "disconnected by the PC user"})
+	cancel()
+	ss.stop()
+}
+
+// freeze supersedes the session for a resume: it returns the permissions as
+// they are right now and makes setPerm a no-op, so the resumed session can
+// never hold more than the host user last allowed.
+func (ss *session) freeze() perms {
+	ss.mu.Lock()
+	ss.frozen = true
+	ss.mu.Unlock()
+	return ss.permissions()
 }
 
 func (ss *session) sendJSON(v any) {
@@ -287,7 +325,7 @@ func (a perms) covers(p perms) bool {
 // refuses (false) to grant anything not granted already.
 func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 	ss.mu.Lock()
-	if onlyReduce && !ss.perm.covers(p) {
+	if ss.frozen || (onlyReduce && !ss.perm.covers(p)) {
 		ss.mu.Unlock()
 		return false
 	}
@@ -367,6 +405,7 @@ func (ss *session) handle(m *clientMsg) {
 		ss.forceKey.Store(true)
 		return
 	case "bye":
+		ss.revokeGrant()
 		ss.stop()
 		return
 	case "chat":

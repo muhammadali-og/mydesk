@@ -296,6 +296,19 @@ select { appearance: none; -webkit-appearance: none; padding-right: 14px; }
   background: var(--glass); border: 1px solid var(--line);
   box-shadow: 0 6px 24px var(--shadow); text-align: center; pointer-events: none; z-index: 20;
 }
+#reconn {
+  position: absolute; left: 50%; top: calc(var(--sat) + 10px); transform: translateX(-50%);
+  max-width: calc(100% - 24px); padding: 8px 8px 8px 14px; border-radius: var(--r-md);
+  display: flex; align-items: center; gap: 10px;
+  background: var(--glass); border: 1px solid var(--line);
+  box-shadow: 0 6px 24px var(--shadow); z-index: 22;
+}
+#reconn[hidden] { display: none; }
+#reconn .spin {
+  flex: none; width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .9s linear infinite;
+}
+#reconn .btn { flex: none; min-height: 34px; padding: 0 14px; }
 .badge {
   position: absolute; left: calc(var(--sal) + 10px); top: calc(var(--sat) + 10px); z-index: 21; pointer-events: none;
   padding: 4px 10px; border-radius: var(--r-md); font-size: 12px; font-weight: 600; background: var(--danger); color: var(--accent-ink);
@@ -398,5 +411,5 @@ textarea {
 
 @media (prefers-reduced-motion: reduce) {
   .tab, .btn, .switch, .switch::after { transition: none; }
-  .spinner { animation-duration: 3s; }
+  .spinner, #reconn .spin { animation-duration: 3s; }
 }

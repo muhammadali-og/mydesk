@@ -517,8 +517,7 @@ func (u *localUI) handleSessionDisconnect(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusNotFound, "session not found")
 		return
 	}
-	ss.sendJSON(map[string]string{"t": "bye", "reason": "disconnected by the PC user"})
-	ss.stop()
+	ss.disconnectByHost()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

@@ -56,6 +56,8 @@ type server struct {
 	sas            func() error                                               // helper: Ctrl+Alt+Del through the service
 	userFS         func() (fsWorker, error)                                   // helper: file access as the signed-in user
 
+	resume *resumeStore // session-resume tickets (resume.go)
+
 	sessMu   sync.Mutex
 	sessions map[string]*session
 }
@@ -66,7 +68,9 @@ func newServer(auth *authManager, opts options, logger *log.Logger) *server {
 	if err != nil {
 		panic(err)
 	}
-	return &server{auth: auth, opts: opts, hostname: h, logger: logger, ident: id, sessions: map[string]*session{}}
+	s := &server{auth: auth, opts: opts, hostname: h, logger: logger, ident: id, sessions: map[string]*session{}, resume: newResumeStore()}
+	auth.onSecurityChange = s.resume.clear
+	return s
 }
 
 func (s *server) deviceName() string {
