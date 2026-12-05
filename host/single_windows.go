@@ -21,13 +21,17 @@ var (
 // later instance it asks the first one to show its window and returns false.
 // The returned function waits for such requests until ctx ends.
 func acquireSingleInstance() (first bool, watch func(ctx context.Context, show func())) {
-	evName, _ := syscall.UTF16PtrFromString(singleEventName)
+	muStr, evStr := singleMutexName, singleEventName
+	if profileName != "" {
+		muStr, evStr = muStr+"."+profileName, evStr+"."+profileName
+	}
+	evName, _ := syscall.UTF16PtrFromString(evStr)
 	// the event first, so a racing second launch can always find it
 	ev, err := windows.CreateEvent(nil, 0, 0, evName)
 	if err != nil && err != windows.ERROR_ALREADY_EXISTS {
 		return true, func(context.Context, func()) {} // cannot guard: run anyway
 	}
-	muName, _ := syscall.UTF16PtrFromString(singleMutexName)
+	muName, _ := syscall.UTF16PtrFromString(muStr)
 	mu, err := windows.CreateMutex(nil, false, muName)
 	if err != nil && err != windows.ERROR_ALREADY_EXISTS {
 		return true, func(context.Context, func()) {}

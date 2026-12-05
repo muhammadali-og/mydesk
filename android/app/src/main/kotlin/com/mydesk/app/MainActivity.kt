@@ -3,6 +3,7 @@ package com.mydesk.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,6 +15,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -28,6 +30,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
@@ -52,7 +56,10 @@ class MainActivity : AppCompatActivity() {
         cb?.onReceiveValue(android.webkit.WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
     }
 
-    private val listener: (String) -> Unit = { schedulePush() }
+    private val listener: (String) -> Unit = { t ->
+        if (t == "needCapture") runOnUiThread { requestCapture() }
+        schedulePush()
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -106,7 +113,13 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
+                if (web.canGoBack()) {
+                    web.goBack()
+                    return
+                }
+                web.evaluateJavascript(
+                    "(function(){try{return !!(window.__mydeskBack && window.__mydeskBack());}catch(e){return false;}})()",
+                ) { r -> if (r != "true") moveTaskToBack(true) }
             }
         })
 
@@ -188,7 +201,8 @@ class MainActivity : AppCompatActivity() {
                     .put("capture", AppCore.capturer.active)
                     .put("accessibility", MyDeskAccessibilityService.instance != null)
                     .put("hosting", AppCore.hostingEnabled && HostService.running)
-                    .put("batteryExempt", batteryExempt()),
+                    .put("batteryExempt", batteryExempt())
+                    .put("captureMode", AppCore.captureMode),
             )
             st.toString()
         } catch (e: Exception) {
@@ -238,6 +252,21 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { setHosting(on) }
                     ok()
                 }
+                "clearHistory" -> { host.clearHistory(); AppCore.fire("changed"); ok() }
+                "setImmersive" -> {
+                    val on = a.optBoolean("on")
+                    runOnUiThread { applyImmersive(on) }
+                    ok()
+                }
+                "setCaptureMode" -> {
+                    val mode = a.optString("mode")
+                    if (mode != AppCore.MODE_CONNECT && mode != AppCore.MODE_ALWAYS) return err("invalid mode")
+                    AppCore.captureMode = mode
+                    // switching to "connect": the service drops an idle capture itself; without a service do it here
+                    if (mode == AppCore.MODE_CONNECT && !HostService.running) AppCore.capturer.stop()
+                    AppCore.fire("changed")
+                    ok()
+                }
                 "requestBatteryExemption" -> {
                     runOnUiThread {
                         try {
@@ -253,6 +282,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyImmersive(on: Boolean) {
+        val c = WindowCompat.getInsetsController(window, window.decorView)
+        if (on) {
+            c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            c.hide(WindowInsetsCompat.Type.systemBars())
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            c.show(WindowInsetsCompat.Type.systemBars())
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     private fun setHosting(on: Boolean) {
         if (on) {
             AppCore.hostingEnabled = true
@@ -260,7 +301,10 @@ class MainActivity : AppCompatActivity() {
         } else {
             AppCore.hostingEnabled = false
             if (HostService.running) startService(Intent(this, HostService::class.java).setAction(HostService.ACTION_STOP))
-            else AppCore.capturer.stop()
+            else {
+                AppCore.capturer.stop()
+                getSystemService(NotificationManager::class.java).cancel(HostService.NOTIF_ID)
+            }
         }
         AppCore.fire("changed")
     }

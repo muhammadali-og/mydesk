@@ -104,4 +104,20 @@ assert.equal((await detectBridge()), globalThis.MyDeskHost);
 delete globalThis.MyDeskHost; delete globalThis.MyDeskAndroid;
 assert.equal(await detectBridge(), null);
 
+// incoming history: only well-formed IDs survive, names are capped, junk entries are dropped
+{
+  const h = viewModel({ history: [
+    { id: '1234567890', name: 'Phone', ts: 5, mode: 'interactive', view_only: true },
+    { id: '0123456789', name: 'x'.repeat(100) },
+    null, 'junk',
+  ] }).history;
+  assert.equal(h.length, 2);
+  assert.deepEqual(h[0], { id: '1234567890', name: 'Phone', ts: 5, mode: 'interactive', viewOnly: true });
+  assert.equal(h[1].id, '');                         // leading zero: not a MyDesk ID
+  assert.equal(h[1].name.length, 64);
+  assert.deepEqual(viewModel({}).history, []);
+  assert.equal(viewModel({ platform: { captureMode: 'always' } }).platform.captureMode, 'always');
+  assert.equal(viewModel({ platform: { captureMode: 'weird' } }).platform.captureMode, 'connect');
+}
+
 console.log('ui.test.mjs: all passed');

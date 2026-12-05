@@ -70,8 +70,13 @@
           <p id="hostErr" class="err" hidden></p>
           <div id="androidBox" class="android-box" hidden>
             <label class="switch-row">
-              <span class="switch-text"><b>Start sharing this phone</b><small>Approved devices can see and control this screen.</small></span>
+              <span class="switch-text"><b>Share this phone</b><small>Approved devices can connect to see and control this screen.</small></span>
               <input id="hostSwitch" type="checkbox" role="switch">
+              <span class="switch" aria-hidden="true"></span>
+            </label>
+            <label id="captureModeRow" class="switch-row" hidden>
+              <span class="switch-text"><b>Unattended access</b><small id="captureModeNote">Off: the screen is captured only while someone is connected, and you confirm it each time.</small></span>
+              <input id="captureAlways" type="checkbox" role="switch">
               <span class="switch" aria-hidden="true"></span>
             </label>
             <ul class="status-list">
@@ -118,6 +123,11 @@
         <section class="card">
           <div id="bookList" class="booklist"></div>
           <p id="bookEmpty" class="empty">Devices you connect to are saved here.</p>
+        </section>
+        <section id="inSec" class="card" hidden aria-labelledby="inTitle">
+          <div class="card-top"><h2 id="inTitle">Connected to this device</h2><button id="inClear" type="button" class="btn small">Clear</button></div>
+          <div id="inList" class="booklist"></div>
+          <p class="note">IDs here are what the other device reported. Connecting back still checks that device's key.</p>
         </section>
       </section>
 

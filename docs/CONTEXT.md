@@ -83,6 +83,21 @@ Status: Windows app, Android app and web app all work. The user installed the AP
 
    Then propose improvements and new features.
 
+## Progress log (newest first — update after every piece of work)
+* **2026-12-05, round 1 verified PC→PC** with `dist\test\mydesk.exe --profile A` and `--profile B`, driven by UIA (IDs: A = 1205311129, B = 8594461761; profiles live in `%AppData%\MyDesk\profiles\`).
+  * **Passed:** P2P connect and fingerprint check; interactive Accept, View only, and the first-contact confirm; password auth with wrong and right passwords; live stream (15 fps, 1920×1080); chat both ways; file browsing and download (hash match); permission toggle mid-session (viewer switches to view-only live); disconnect from host and from viewer; per-session chat cleared; incoming history on both sides with IDs; connect back from history.
+  * **Fixed during testing:** the "From p2p." and "p2p, relayed" labels (now "Direct peer-to-peer"; Go `Relay: ip != "p2p"`, Kotlin `relay:false`, and the native message box drops "(p2p)"); the stale "session ended" home notice is cleared on tab change.
+  * **Not GUI-tested:** upload (the Windows Open dialog's file-name box isn't exposed to UIA here), clipboard set (it would overwrite the user's real clipboard), and lockout (unit-tested only).
+  * **Android:** all of the below builds, but is **not yet verified on the phone**. Needs the phone on USB.
+  * Profile mode still shows the "Start with Windows" switch, which is a no-op there (minor).
+  * `uia.ps1 click` now falls back to TogglePattern for `role=switch` checkboxes.
+* **2026-12-05, round 1 of bug fixing:**
+  * Bug 1 root cause: Android `OnBackPressedCallback` always did `moveTaskToBack`, and the toolbar FAB sat 12 px from the right edge, inside the system back-gesture zone. Fix: JS `window.__mydeskBack()` in `app.js` handles Back (closes panel/sheet/keyboard, opens the toolbar during a session, cancels connecting/auth, returns to Home tab) and native only backgrounds when it returns false. The FAB keeps a 28 px margin. Android session uses immersive mode (bridge `setImmersive`), and the toolbar's "Fullscreen" toggles it.
+  * Bug 2 root cause: race in `HostService` — `stopHosting()` removed the foreground notification, then an async `refresh()` re-posted it with `nm.notify`. New capture mode: `capture_mode` = `connect` (default; projection only while a session exists, consent asked on connect) or `always` (unattended: one consent kept alive). Bridge: `setCaptureMode`, state `platform.captureMode`. UI: "Unattended access" switch under "Share this phone".
+  * Bug 3: client sends its own ID as `from` inside the encrypted `auth` message (`authMsg()` in `app.js`). Hosts record `history` (cap 30, dedupe, unverified ID) in state; `POST /ui/api/history/clear` and Android bridge `clearHistory`. The address book shows "Connected to this device" (connect back / Save).
+  * Bug 4: `host.js` keeps chat only for live sessions (`pruneChat`), and the chat card is hidden when nobody is connected.
+  * New: `--profile <name>` flag (own config dir under `profiles\<name>`, own mutex, random UI port, no autostart) for two GUI instances on one PC.
+
 ## Decisions already made (don't relitigate)
 * Serverless only. The user explicitly does not want to run a server, and free is required.
 * One UI (`clientweb`) for every platform via HostBridge. Wails v2 + own Win32 tray; Inno Setup.

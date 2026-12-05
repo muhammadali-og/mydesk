@@ -28,6 +28,9 @@ type Config struct {
 	ServerKey     string `json:"server_key,omitempty"`
 	NoInteractive bool   `json:"no_interactive,omitempty"` // refuse "request access"
 
+	// incoming connection history, newest first (history.go)
+	History []historyEntry `json:"history,omitempty"`
+
 	// serverless P2P mode (docs/PROTOCOL_P2P.md); empty lists = defaults
 	NoP2P       bool         `json:"no_p2p,omitempty"`
 	Brokers     []string     `json:"brokers,omitempty"`
@@ -46,6 +49,9 @@ func configDir() (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(base, "MyDesk")
+	if profileName != "" {
+		dir = filepath.Join(dir, "profiles", profileName)
+	}
 	return dir, os.MkdirAll(dir, 0o700)
 }
 

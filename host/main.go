@@ -45,13 +45,22 @@ func main() {
 		svcPID      = flag.Int("svcpid", 0, "internal: service process ID")
 		headless    = flag.Bool("headless", false, "console mode without the desktop window and tray (the classic behaviour)")
 		minimized   = flag.Bool("minimized", false, "desktop app: start hidden in the tray (used by Start with Windows)")
+		profile     = flag.String("profile", "", "run an isolated instance (own config, window and UI port; no autostart) for testing; letters, digits, _ -")
 	)
 	if len(os.Args) > 1 {
 		attachParentConsole() // the GUI exe still prints to the console it was started from
 	}
 	flag.Parse()
+	if err := validateProfile(*profile); err != nil {
+		fatal(nil, "%v", err)
+	}
+	profileName = *profile
 	// plain `mydesk.exe` (or --minimized) is the desktop app; anything else is console mode
-	gui := guiMode(*headless, *background, *minimized, flag.NFlag(), flag.NArg())
+	nflag := flag.NFlag()
+	if *profile != "" {
+		nflag-- // -profile alone still means the desktop app
+	}
+	gui := guiMode(*headless, *background, *minimized, nflag, flag.NArg())
 
 	switch {
 	case *helper:

@@ -70,8 +70,12 @@ func (u *localUI) start(name string, args ...string) error {
 const localUIPort = "47823"
 
 func startLocalUI(s *server) (*localUI, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:"+localUIPort)
-	if err != nil { // taken (second instance?): fall back to a random port
+	var ln net.Listener
+	var err error
+	if profileName == "" { // profiles always use a random port
+		ln, err = net.Listen("tcp", "127.0.0.1:"+localUIPort)
+	}
+	if ln == nil { // taken (second instance?) or a profile: random port
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
 	}
 	if err != nil {
@@ -105,6 +109,7 @@ func (u *localUI) routes() http.Handler {
 	mux.HandleFunc("POST /ui/api/settings", u.api(u.handleSettings))
 	mux.HandleFunc("POST /ui/api/autostart", u.api(u.handleAutostart))
 	mux.HandleFunc("POST /ui/api/open", u.api(u.handleOpen))
+	mux.HandleFunc("POST /ui/api/history/clear", u.api(u.handleHistoryClear))
 	mux.HandleFunc("POST /ui/api/pending/{rid}", u.api(u.handlePending))
 	mux.HandleFunc("POST /ui/api/sessions/{sid}/perm", u.api(u.handleSessionPerm))
 	mux.HandleFunc("POST /ui/api/sessions/{sid}/disconnect", u.api(u.handleSessionDisconnect))
@@ -282,15 +287,32 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 		sessions = append(sessions, uiSession{Sid: ss.sid, Name: ss.info.Name, IP: ss.info.IP,
 			Since: ss.since.Unix(), Relay: ss.info.Relay, Perm: ss.permissions()})
 	}
+	history := cfg.History
+	if history == nil {
+		history = []historyEntry{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version": version, "id": s.p2pID, "server_id": cfg.DeviceID, "name": s.deviceName(), "fingerprint": fingerprint(s.ident.spki),
 		"server":       map[string]any{"url": cfg.ServerURL, "connected": connected, "error": serr, "key_set": cfg.ServerKey != ""},
 		"password_set": cfg.hasPassword(), "interactive": !cfg.NoInteractive, "managed": s.managed,
 		"lan":     map[string]any{"enabled": len(s.lanURLs) > 0, "urls": s.lanURLs},
-		"pending": pending, "sessions": sessions, "chat_seq": s.chat.last(),
+		"pending": pending, "sessions": sessions, "chat_seq": s.chat.last(), "history": history,
 		"p2p":      map[string]int{"brokers": p2pOn, "total": p2pTotal},
 		"platform": map[string]bool{"autostart": autostartEnabled(), "service": u.serviceActive()},
 	})
+}
+
+// handleHistoryClear empties the incoming connection history.
+func (u *localUI) handleHistoryClear(w http.ResponseWriter, r *http.Request) {
+	err := u.srv.auth.update(func(c *Config) error {
+		c.History = nil
+		return nil
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // serviceActive is serviceRunning() cached for a few seconds (state is polled often).

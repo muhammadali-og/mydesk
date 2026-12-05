@@ -69,6 +69,7 @@ export function initHost(bridge, hooks) {
     $('hostCard').hidden = false;
     $('aboutVer').textContent = vm.version ? 'MyDesk ' + vm.version : '';
     $('noSessions').hidden = n > 0;
+    if (typeof hooks.onState === 'function') hooks.onState(vm);
   }
 
   function renderCard() {
@@ -96,7 +97,16 @@ export function initHost(bridge, hooks) {
       const p = vm.platform;
       const sw = $('hostSwitch');
       if (sw.checked !== p.hosting) sw.checked = p.hosting;
-      stat('stCapture', p.capture, 'Granted', 'Needed', typeof bridge.requestCapture === 'function');
+      const modeRow = $('captureModeRow');
+      modeRow.hidden = !(p.has.includes('captureMode') && typeof bridge.setCaptureMode === 'function');
+      const always = p.captureMode === 'always';
+      const cm = $('captureAlways');
+      if (document.activeElement !== cm && cm.checked !== always) cm.checked = always;
+      $('captureModeNote').textContent = always
+        ? 'On: screen capture stays ready so approved devices can connect when nobody is at the phone.'
+        : 'Off: the screen is captured only while someone is connected, and you confirm it each time.';
+      if (always) stat('stCapture', p.capture, 'Ready', 'Needed', typeof bridge.requestCapture === 'function');
+      else stat('stCapture', p.capture, 'Sharing now', vm.sessions.length ? 'Waiting for you' : 'When someone connects', vm.sessions.length > 0 && typeof bridge.requestCapture === 'function');
       stat('stAccess', p.accessibility, 'On', 'Off (view only)', typeof bridge.openAccessibilitySettings === 'function');
       stat('stBattery', p.batteryExempt, 'Unrestricted', 'Restricted', typeof bridge.requestBatteryExemption === 'function');
     }
@@ -124,7 +134,16 @@ export function initHost(bridge, hooks) {
     if (typeof bridge.setHosting !== 'function') return;
     try {
       await bridge.setHosting(on);
-      if (on && !vm.platform.capture && typeof bridge.requestCapture === 'function') await bridge.requestCapture();
+      const always = vm.platform.captureMode === 'always';
+      if (on && always && !vm.platform.capture && typeof bridge.requestCapture === 'function') await bridge.requestCapture();
+    } catch (err) { fail(err); }
+    poll();
+  });
+  $('captureAlways').addEventListener('change', async (e) => {
+    const always = e.target.checked;
+    try {
+      await bridge.setCaptureMode(always ? 'always' : 'connect');
+      if (always && vm.platform.hosting && !vm.platform.capture && typeof bridge.requestCapture === 'function') await bridge.requestCapture();
     } catch (err) { fail(err); }
     poll();
   });
@@ -141,17 +160,29 @@ export function initHost(bridge, hooks) {
       box.textContent = '';
       for (const x of vm.sessions) box.appendChild(sessionCard(x));
       renderChatTargets();
+      pruneChat();
     }
     for (const d of document.querySelectorAll('#sessList [data-since]')) {
       d.textContent = fmtDuration(Date.now() / 1000 - Number(d.dataset.since));
     }
-    $('chatCard').hidden = vm.sessions.length === 0 && chat.length === 0;
+    $('chatCard').hidden = vm.sessions.length === 0;
+  }
+
+  // Chat belongs to a session: drop messages of sessions that have ended so an old
+  // conversation never shows up next to a new, unrelated connection.
+  function pruneChat() {
+    const live = new Set(vm.sessions.map((x) => x.sid));
+    const before = chat.length;
+    for (let i = chat.length - 1; i >= 0; i--) if (!live.has(chat[i].sid)) chat.splice(i, 1);
+    if (chat.length !== before) renderChat();
+    if (!vm.sessions.length && unread) { unread = 0; hooks.onUnread(0); }
   }
 
   function sessionCard(x) {
     const dur = el('span', { 'data-since': String(x.since) });
     const sub = el('span', { class: 'sess-sub' });
-    sub.append(document.createTextNode((x.ip || 'unknown address') + (x.relay ? ', relayed' : ', direct') + ', connected '), dur);
+    const how = x.ip === 'p2p' ? 'Direct peer-to-peer' : (x.ip || 'unknown address') + (x.relay ? ', relayed' : ', direct');
+    sub.append(document.createTextNode(how + ', connected '), dur);
     const dc = el('button', { type: 'button', class: 'btn danger', text: 'Disconnect' });
     dc.addEventListener('click', () => { if (confirm('Disconnect ' + x.name + '?')) run(() => bridge.disconnect(x.sid), 'Disconnected'); });
     const head = el('div', { class: 'sess-head' }, [
@@ -199,6 +230,7 @@ export function initHost(bridge, hooks) {
         const n = Number(m.n) || 0;
         if (n <= chatLast && n !== 0) continue;
         if (n > chatLast) chatLast = n;
+        if (!vm.sessions.some((x) => x.sid === String(m.sid || ''))) continue;
         chat.push({ n, sid: String(m.sid || ''), name: typeof m.name === 'string' ? m.name : '', from: m.from === 'local' ? 'local' : 'remote', text: m.text.slice(0, 4000) });
         added++;
         if (m.from !== 'local' && !hooks.isSessionsTabOpen()) unread++;
@@ -213,11 +245,12 @@ export function initHost(bridge, hooks) {
     const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 24;
     log.textContent = '';
     for (const m of chat) {
-      const who = m.from === 'local' ? 'You' + (m.name ? ' to ' + m.name : '') : (m.name || 'Remote');
+      const many = vm.sessions.length > 1;
+      const who = m.from === 'local' ? 'You' + (many && m.name ? ' to ' + m.name : '') : (m.name || 'Remote');
       log.appendChild(el('div', { class: 'msg' + (m.from === 'local' ? ' me' : '') }, [el('span', { class: 'who', text: who }), document.createTextNode(m.text)]));
     }
     if (stick) log.scrollTop = log.scrollHeight;
-    $('chatCard').hidden = vm.sessions.length === 0 && chat.length === 0;
+    $('chatCard').hidden = vm.sessions.length === 0;
   }
 
   $('hostChatForm').addEventListener('submit', async (e) => {
@@ -305,7 +338,7 @@ export function initHost(bridge, hooks) {
     if (changed) {
       modalRid = p.rid;
       $('reqWho').textContent = p.name;
-      $('reqSub').textContent = (p.ip ? 'From ' + p.ip + '. ' : '') + 'Someone wants to use this device.';
+      $('reqSub').textContent = (p.ip && p.ip !== 'p2p' ? 'From ' + p.ip + '. ' : '') + 'Someone wants to use this device.';
       $('reqErr').textContent = '';
       const readOnly = vm.managed && isDesktop;
       $('reqAccept').disabled = readOnly; $('reqView').disabled = readOnly;
@@ -369,5 +402,11 @@ export function initHost(bridge, hooks) {
     },
     refresh: poll,
     fmtHostId,
+    /** This device's own MyDesk ID and name (empty until the first poll). */
+    self: () => ({ id: vm.id, name: vm.name }),
+    history: () => vm.history,
+    clearHistory: () => run(() => bridge.clearHistory(), 'History cleared'),
+    setImmersive: (on) => { if (typeof bridge.setImmersive === 'function') bridge.setImmersive(on).catch(() => {}); },
+    hasImmersive: () => typeof bridge.setImmersive === 'function',
   };
 }

@@ -44,6 +44,8 @@ object AppCore {
     val resumeToken: String = java.util.UUID.randomUUID().toString()
     const val CH_HOST = "host"
     const val CH_REQUESTS = "requests"
+    const val MODE_CONNECT = "connect"
+    const val MODE_ALWAYS = "always"
     private const val ASK_BASE = 1000
 
     lateinit var app: Context
@@ -104,6 +106,11 @@ object AppCore {
     var hostingEnabled: Boolean
         get() = store.get("hosting") == "1"
         set(v) = store.put("hosting", if (v) "1" else null)
+
+    /** "connect" (default): capture only while someone is connected. "always": keep one projection alive while hosting. */
+    var captureMode: String
+        get() = if (store.get("capture_mode") == MODE_ALWAYS) MODE_ALWAYS else MODE_CONNECT
+        set(v) = store.put("capture_mode", v)
 
     fun fire(type: String) {
         for (l in listeners) try { l(type) } catch (_: Exception) {}
