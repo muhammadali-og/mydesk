@@ -107,7 +107,7 @@ var pFindWindow = user32TR.NewProc("FindWindowW")
 // findAppWindow locates the Wails window ("wailsWindow" class, title MyDesk).
 func findAppWindow() uintptr {
 	c, _ := syscall.UTF16PtrFromString("wailsWindow")
-	t, _ := syscall.UTF16PtrFromString("MyDesk")
+	t, _ := syscall.UTF16PtrFromString(windowTitle())
 	h, _, _ := pFindWindow.Call(uintptr(unsafe.Pointer(c)), uintptr(unsafe.Pointer(t)))
 	return h
 }
@@ -150,15 +150,15 @@ func runGUI(ctx context.Context, srv *server, ui *localUI, startHidden bool,
 		// its own, so WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS (e.g. a DevTools
 		// port for automated UI tests) takes effect.
 		EnableFraudulentWebsiteDetection: os.Getenv("MYDESK_WEBVIEW_TEST") == "1",
-		Title:            "MyDesk",
-		Width:            1100,
-		Height:           720,
-		MinWidth:         800,
-		MinHeight:        560,
-		StartHidden:      startHidden,
-		BackgroundColour: &wailsopts.RGBA{R: 14, G: 17, B: 22, A: 255},
-		AssetServer:      &assetserver.Options{Handler: wailsHandler(ui)},
-		OnStartup:        func(c context.Context) { a.ctx = c },
+		Title:                            windowTitle(),
+		Width:                            1100,
+		Height:                           720,
+		MinWidth:                         800,
+		MinHeight:                        560,
+		StartHidden:                      startHidden,
+		BackgroundColour:                 &wailsopts.RGBA{R: 14, G: 17, B: 22, A: 255},
+		AssetServer:                      &assetserver.Options{Handler: wailsHandler(ui)},
+		OnStartup:                        func(c context.Context) { a.ctx = c },
 		OnBeforeClose: func(c context.Context) (prevent bool) {
 			if a.quitting.Load() || a.tray == nil {
 				return false // really close (Quit, or no tray to bring it back)

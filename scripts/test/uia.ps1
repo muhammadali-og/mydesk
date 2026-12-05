@@ -19,6 +19,9 @@ switch ($Action) {
   'click' {
     $e = $all | Where-Object { $_.Current.Name -eq $Name -and ($_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) } | Select-Object -First 1
     if (-not $e) { "button '$Name' not found"; exit 1 }
-    $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); "clicked"
+    $p = $null
+    if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); "clicked" }
+    elseif ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); "toggled" }   # role=switch checkboxes
+    else { "no invoke/toggle pattern on '$Name'"; exit 1 }
   }
 }

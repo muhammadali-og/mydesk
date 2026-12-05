@@ -127,7 +127,11 @@ func (s *server) askUser(ctx context.Context, name, ip string) string {
 	if !s.opts.noPrompt && (s.managed || s.ui == nil || !s.ui.ensureVisible(4*time.Second)) {
 		go func() {
 			runtime.LockOSThread() // never unlocked: the thread that owned the box ends with it
-			text := name + " (" + ip + ") wants to connect to this PC.\n\n" +
+			who := name
+			if ip != "" && ip != "p2p" { // "p2p" is a transport marker, not an address
+				who += " (" + ip + ")"
+			}
+			text := who + " wants to connect to this PC.\n\n" +
 				"Yes  = allow full control\nNo   = allow view only\nCancel = reject"
 			switch messageBoxAsk("MyDesk - incoming connection", text, approvalTimeout) {
 			case askYes:
@@ -155,6 +159,7 @@ type authMsg struct {
 	T     string `json:"t"`
 	Mode  string `json:"mode"`
 	Proof string `json:"proof"`
+	From  string `json:"from"` // optional: the client's own MyDesk ID (unverified, see parseFromID)
 }
 
 // handleIncoming serves one connection request relayed by the server.
@@ -274,7 +279,8 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 	if err != nil {
 		return
 	}
-	info := sessionInfo{Name: name, IP: ip, Relay: true, Perm: granted}
+	s.recordHistory(am.From, name, am.Mode, !granted.Input)
+	info := sessionInfo{Name: name, IP: ip, Relay: ip != "p2p", Perm: granted} // P2P sessions run over a direct WebRTC link
 	if s.forwardSession != nil {
 		s.forwardSession(ctx, ch, info)
 		return

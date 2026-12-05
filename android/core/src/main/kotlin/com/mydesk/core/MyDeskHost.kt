@@ -29,6 +29,7 @@ val DEFAULT_STUN = listOf(
  *
  * Store keys: pass_hash, pass_salt (base64), pass_iter, no_interactive ("1"), brokers (newline list),
  * stun_servers (newline list), turn_servers (JSON array of {urls,username,credential}).
+ * history (JSON array of incoming connections, newest first, max 30).
  *
  * Threading: all methods are thread-safe; callbacks to [HostUi]/[InputSink]/[ClipboardSink] come from core
  * worker threads (never the Android main thread).
@@ -161,6 +162,25 @@ class MyDeskHost(
         changed()
     }
 
+    // ------------------------------------------------------------------ incoming connection history
+
+    private val historyLock = Any()
+
+    private fun loadHistory(): List<HistoryEntry> = History.parse(store.get("history"))
+
+    /** Records a successful incoming connection. [from] is the client's UNVERIFIED claimed ID (see [History.parseFrom]). */
+    internal fun recordHistory(from: String?, name: String, mode: String, viewOnly: Boolean) {
+        val e = HistoryEntry(History.parseFrom(from), name, System.currentTimeMillis() / 1000, mode, viewOnly)
+        synchronized(historyLock) {
+            store.put("history", History.toJsonArray(History.add(loadHistory(), e)).toString())
+        }
+    }
+
+    fun clearHistory() {
+        synchronized(historyLock) { store.put("history", null) }
+        changed()
+    }
+
     // ------------------------------------------------------------------ state for the UI
 
     fun stateJson(): String {
@@ -174,7 +194,7 @@ class MyDeskHost(
         val sess = JSONArray()
         sessions.values.sortedBy { it.since }.forEach {
             sess.put(JSONObject().put("sid", it.sid).put("name", it.name).put("ip", it.ip).put("since", it.since)
-                .put("relay", true).put("perm", it.perm.toJson()))
+                .put("relay", false).put("perm", it.perm.toJson()))
         }
         return JSONObject()
             .put("version", "android-1")
@@ -183,6 +203,7 @@ class MyDeskHost(
             .put("password_set", hasPassword()).put("interactive", interactiveOn).put("managed", false)
             .put("lan", JSONObject().put("enabled", false).put("urls", JSONArray()))
             .put("pending", pend).put("sessions", sess).put("chat_seq", chat.last())
+            .put("history", synchronized(historyLock) { History.toJsonArray(loadHistory()) })
             .put("p2p", JSONObject().put("brokers", on).put("total", total))
             .toString()
     }
@@ -425,6 +446,7 @@ class MyDeskHost(
         }
         (pipe as? DcPipe)?.authed()
         ch.sendJson(JSONObject().put("t", "auth_ok").put("perm", granted.toJson()).put("id", id).put("host", deviceName()))
+        try { recordHistory(am.optString("from"), name, am.optString("mode"), !granted.input) } catch (_: Exception) {}
         val s = Session(this, ch, pipe, SessionInfo(name, ip, granted))
         sessions[s.sid] = s
         log("session start: $name ($ip) perm=${granted.toJson()}")

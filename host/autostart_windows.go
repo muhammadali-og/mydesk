@@ -25,6 +25,9 @@ func autostartCommand() (string, error) {
 
 // autostartEnabled reports whether the Run entry exists.
 func autostartEnabled() bool {
+	if profileName != "" {
+		return false
+	}
 	k, err := registry.OpenKey(registry.CURRENT_USER, autostartKeyPath, registry.QUERY_VALUE)
 	if err != nil {
 		return false
@@ -36,6 +39,9 @@ func autostartEnabled() bool {
 
 // setAutostart adds or removes the Run entry for the current user.
 func setAutostart(on bool) error {
+	if profileName != "" {
+		return nil // test profiles never touch the Run key
+	}
 	k, _, err := registry.CreateKey(registry.CURRENT_USER, autostartKeyPath, registry.SET_VALUE)
 	if err != nil {
 		return err

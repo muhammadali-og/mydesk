@@ -31,8 +31,15 @@ let attempt = 0;               // bumped to invalidate in-flight connect attempt
 let lastId = '';
 
 function clientName() {
-  const n = LS.get('name', '').trim();
+  const n = LS.get('name', '').trim() || (host && host.self().name) || '';
   return (n || 'MyDesk web client').slice(0, 64);
+}
+
+/** Auth message plus this device's own ID when it has one (desktop/Android app), so the
+ *  other side can list us under "Connected to this device". Sent only inside the encrypted channel. */
+function authMsg(fields) {
+  const me = host ? host.self().id : '';
+  return /^[1-9]\d{9}$/.test(me) ? Object.assign({ t: 'auth' }, fields, { from: me }) : Object.assign({ t: 'auth' }, fields);
 }
 
 function dropConnection() {
@@ -45,6 +52,7 @@ function dropConnection() {
 }
 
 function goHome(msg, reconnectId) {
+  if (host && currentScreen === 'app') host.setImmersive(false);
   stopRecording();
   dropConnection();
   viewer.reset();
@@ -183,7 +191,7 @@ $('authForm').addEventListener('submit', async (e) => {
   try {
     const proof = await mdpPasswordProof(pw, au.salt, iter, c.th);
     if (conn !== c) return;
-    c.channel.sendJSON({ t: 'auth', mode: 'password', proof });
+    c.channel.sendJSON(authMsg({ mode: 'password', proof }));
   } catch {
     if (conn === c) { c.phase = 'auth'; authView('form', 'Could not verify the password.'); }
   }
@@ -206,7 +214,7 @@ $('authReq').addEventListener('click', () => {
   c.phase = 'authwait';
   c.authMode = 'interactive';
   authView('wait', 'Waiting for someone at ' + (c.hello.name || 'the PC') + ' to accept…');
-  c.channel.sendJSON({ t: 'auth', mode: 'interactive' });
+  c.channel.sendJSON(authMsg({ mode: 'interactive' }));
 });
 $('authCancel').addEventListener('click', () => { attempt++; disconnect(''); });
 $('authRetry').addEventListener('click', () => { if (lastId) connectTo(lastId); });
@@ -315,6 +323,8 @@ function startSession() {
   applyPerm(c.perm, true);
   renderStatus();
   viewer.focusStage();
+  immersive = true;
+  if (host) host.setImmersive(true);
 }
 
 function applyPerm(perm, initial) {
@@ -383,6 +393,7 @@ function togglePanel(name) {
   renderTools();
 }
 
+let immersive = true;            // Android: system bars hidden while a session is open
 function fullscreenSupported() {
   const d = document.documentElement;
   return !!(d.requestFullscreen || d.webkitRequestFullscreen);
@@ -427,7 +438,8 @@ function renderTools() {
   add('Chat', openPanel === 'chat', () => togglePanel('chat'), '', '', unread);
   if (recSupported()) add(recorder ? 'Stop rec' : 'Record', !!recorder, toggleRecording, 'warn');
   add('Reset zoom', false, () => viewer.resetView());
-  if (fullscreenSupported()) add('Fullscreen', false, toggleFullscreen);
+  if (host && host.hasImmersive()) add('Fullscreen', immersive, () => { immersive = !immersive; host.setImmersive(immersive); renderTools(); });
+  else if (fullscreenSupported()) add('Fullscreen', false, toggleFullscreen);
   add('Disconnect', false, () => { if (confirm('Disconnect from ' + conn.host + '?')) disconnect(''); });
 }
 
@@ -527,8 +539,9 @@ function loadFabPos() {
   return null;
 }
 function placeFab() {
-  const w = window.innerWidth, h = window.innerHeight, s = 48, m = 8;
-  if (!fabPos) fabPos = { x: w - s - 12, y: Math.round(h * 0.45) };
+  // m keeps the button out of the system edge-swipe (back gesture) zone on phones
+  const w = window.innerWidth, h = window.innerHeight, s = 48, m = 28;
+  if (!fabPos) fabPos = { x: w - s - 40, y: Math.round(h * 0.45) };
   fabPos.x = clamp(fabPos.x, m, Math.max(m, w - s - m));
   fabPos.y = clamp(fabPos.y, m, Math.max(m, h - s - m));
   fab.style.left = fabPos.x + 'px';
@@ -616,6 +629,31 @@ function renderHome() {
   }
 }
 
+function renderIncoming() {
+  const hist = host ? host.history() : [];
+  $('inSec').hidden = hist.length === 0;
+  const list = $('inList');
+  list.textContent = '';
+  for (const h of hist) {
+    const sub = (h.id ? fmtId(h.id) + ' · ' : 'web browser · ') + (h.ts ? timeAgo(h.ts * 1000) : '') + (h.viewOnly ? ' · view only' : '');
+    const meta = el('span', { class: 'bmeta' }, [el('span', { class: 'bname', text: h.name }), el('span', { class: 'bsub', text: sub })]);
+    const main = el('button', { type: 'button', class: 'bmain', title: h.id ? 'Connect to ' + h.name : 'Browsers have no ID to connect back to' }, [meta]);
+    if (h.id) main.addEventListener('click', () => { setTab('home'); connectTo(h.id); });
+    else main.disabled = true;
+    const row = [main];
+    if (h.id && !book.findEntry(h.id)) {
+      const save = el('button', { type: 'button', class: 'bact', text: 'Save' });
+      save.addEventListener('click', () => { book.upsert(h.id, { alias: h.name }); renderHome(); toast('Saved to the address book', true); });
+      row.push(save);
+    }
+    list.appendChild(el('div', { class: 'brow' }, row));
+  }
+}
+$('inClear').addEventListener('click', () => {
+  if (host && confirm('Clear the list of devices that connected to this device?')) host.clearHistory();
+});
+let incomingSig = '';
+
 const presence = createPresence({
   getBrokers: () => book.getBrokers(),
   onUpdate: (o) => { online = o; if (currentScreen === 'home') renderHome(); },
@@ -633,13 +671,14 @@ const TAB_IDS = ['home', 'sessions', 'book', 'settings'];
 
 function setTab(name) {
   if (!visibleTabs(!!host).includes(name)) name = 'home';
+  if (name !== currentTab) setHomeMsg('', '');            // an old "session ended" notice is stale once you move on
   currentTab = name;
   for (const t of TAB_IDS) $('v-' + t).hidden = t !== name;
   for (const b of document.querySelectorAll('.tab')) {
     if (b.dataset.tab === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
   if (name === 'settings') loadSettings();
-  if (name === 'book') renderHome();
+  if (name === 'book') { renderHome(); renderIncoming(); }
   if (host) host.setTab(name);
   const main = document.querySelector('.main');
   if (main) main.scrollTop = 0;
@@ -681,6 +720,23 @@ function handleHash() {
   if (currentScreen === 'home') { setTab('home'); connectTo(m[1]); }
 }
 
+/** Called by the Android shell on Back. Returns true when the app handled it (so it must not go to the background). */
+window.__mydeskBack = () => {
+  const modal = document.querySelector('#reqModal:not([hidden])');
+  if (modal) return true;                                     // request prompt: answer it explicitly
+  if (currentScreen === 'app') {
+    if (openPanel) { togglePanel(openPanel); return true; }
+    if (!stageSheet.hidden) { closeSheet(); return true; }
+    if (viewer.kbdFocused()) { viewer.toggleKeyboard(); return true; }
+    openSheet();                                              // Back during a session opens the toolbar (Disconnect is there)
+    return true;
+  }
+  if (currentScreen === 'connecting' || currentScreen === 'auth') { attempt++; disconnect(''); return true; }
+  if (currentScreen === 'keywarn') { goHome(''); return true; }
+  if (currentTab !== 'home') { setTab('home'); return true; }
+  return false;
+};
+
 files.initUI();
 viewer.buildKeys();
 if (!hasCrypto) {
@@ -699,6 +755,10 @@ detectBridge().then((bridge) => {
   host = initHost(bridge, {
     onUnread: () => {},
     isSessionsTabOpen: () => currentTab === 'sessions' && currentScreen === 'home',
+    onState: (vm) => {
+      const sig = vm.history.map((h) => h.id + '~' + h.name + '~' + h.ts).join('|');
+      if (sig !== incomingSig) { incomingSig = sig; if (currentTab === 'book') renderIncoming(); }
+    },
   });
   sessionsTab.hidden = false;
   $('v-home').classList.remove('solo');

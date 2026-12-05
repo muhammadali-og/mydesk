@@ -81,6 +81,16 @@ export function viewModel(raw) {
         perm: { input: !!perm.input, clipboard: !!perm.clipboard, files: !!perm.files },
       };
     });
+  const history = (Array.isArray(s.history) ? s.history : [])
+    .filter((h) => h && typeof h === 'object')
+    .slice(0, 30)
+    .map((h) => {
+      const id = String(h.id == null ? '' : h.id).replace(/\D/g, '');
+      return {
+        id: /^[1-9]\d{9}$/.test(id) ? id : '', name: str(h.name).slice(0, 64) || 'Unknown device',
+        ts: Number(h.ts) || 0, mode: str(h.mode), viewOnly: !!h.view_only,
+      };
+    });
   return {
     version: str(s.version),
     id: String(s.id || '').replace(/\D/g, ''),
@@ -93,11 +103,12 @@ export function viewModel(raw) {
     interactive: s.interactive !== false,
     managed: !!s.managed,
     lanUrls: lan.enabled && Array.isArray(lan.urls) ? lan.urls.filter((u) => typeof u === 'string') : [],
-    pending, sessions,
+    pending, sessions, history,
     chatSeq: Number(s.chat_seq) || 0,
     platform: {
       capture: !!plat.capture, accessibility: !!plat.accessibility, hosting: !!plat.hosting,
       batteryExempt: !!plat.batteryExempt, autostart: !!plat.autostart, service: !!plat.service,
+      captureMode: plat.captureMode === 'always' ? 'always' : 'connect',
       // a key being present tells the UI the platform reports it (so "unknown" is not shown as "off")
       has: Object.keys(plat),
     },
@@ -137,6 +148,7 @@ export function desktopBridge(fetchFn) {
     setPerm: (sid, perm) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/perm', perm),
     disconnect: (sid) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/disconnect', {}),
     setAutostart: (on) => api('POST', '/autostart', { on: !!on }),
+    clearHistory: () => api('POST', '/history/clear', {}),
   };
 }
 
@@ -156,6 +168,9 @@ export function androidBridge(native) {
     openAccessibilitySettings: () => call('openAccessibilitySettings', {}),
     setHosting: (on) => call('setHosting', { on: !!on }),
     requestBatteryExemption: () => call('requestBatteryExemption', {}),
+    setCaptureMode: (mode) => call('setCaptureMode', { mode: mode === 'always' ? 'always' : 'connect' }),
+    setImmersive: (on) => call('setImmersive', { on: !!on }),
+    clearHistory: () => call('clearHistory', {}),
     /** Subscribe to push events from the native side. Returns an unsubscribe function. */
     onEvent(fn) {
       const prev = globalThis.__mydeskHostEvent;
