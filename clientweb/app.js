@@ -236,7 +236,7 @@ function onAuthMessage(m) {
   } else if (m.t === 'auth_fail') {
     c.phase = 'authfail';
     const r = m.reason;
-    let msg = AUTH_FAIL[r] || 'Authentication failed.';
+    let msg = r === 'rejected' ? 'Nobody accepted on ' + (c.host || 'the remote device') + '. The request was declined or not answered in time.' : AUTH_FAIL[r] || 'Authentication failed.';
     if (r === 'locked') {
       const s = Number(m.retry_after) || 0;
       msg = 'Too many failed attempts. Try again' + (s > 0 ? ' in ' + (s >= 120 ? Math.ceil(s / 60) + ' min' : Math.ceil(s) + ' s') : ' later') + '.';

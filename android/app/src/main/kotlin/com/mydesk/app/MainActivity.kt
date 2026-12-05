@@ -102,6 +102,36 @@ class MainActivity : AppCompatActivity() {
             }
         }
         web.webChromeClient = object : WebChromeClient() {
+            // Our own dialogs: the stock ones are titled 'The page at "https://appassets…" says:'
+            override fun onJsAlert(view: WebView, url: String, message: String, result: android.webkit.JsResult): Boolean {
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("MyDesk").setMessage(message)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
+                    .setOnCancelListener { result.confirm() }.show()
+                return true
+            }
+
+            override fun onJsConfirm(view: WebView, url: String, message: String, result: android.webkit.JsResult): Boolean {
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("MyDesk").setMessage(message)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> result.cancel() }
+                    .setOnCancelListener { result.cancel() }.show()
+                return true
+            }
+
+            override fun onJsPrompt(view: WebView, url: String, message: String, defaultValue: String?, result: android.webkit.JsPromptResult): Boolean {
+                val input = android.widget.EditText(this@MainActivity).apply { setText(defaultValue.orEmpty()); setSingleLine() }
+                val box = FrameLayout(this@MainActivity).apply {
+                    val p = (20 * resources.displayMetrics.density).toInt()
+                    setPadding(p, 0, p, 0)
+                    addView(input)
+                }
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setTitle("MyDesk").setMessage(message).setView(box)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm(input.text.toString()) }
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> result.cancel() }
+                    .setOnCancelListener { result.cancel() }.show()
+                return true
+            }
+
             override fun onShowFileChooser(w: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
                 chooserCb?.onReceiveValue(null)
                 chooserCb = cb
