@@ -1,0 +1,96 @@
+# MyDesk — project context / handoff (read this first)
+
+Last updated 2026-12-05. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
+
+## What MyDesk is
+The user's own AnyDesk-style remote desktop, **free and serverless**. Devices find each other by a **10-digit ID** through free public MQTT brokers, then connect **directly with WebRTC**. Everything is **end-to-end encrypted** (MDP). Repo: https://github.com/muhammadali-og/mydesk (public, branch `main`). Web app: https://muhammadali-og.github.io/mydesk/ (GitHub Pages; `.github/workflows/pages.yml` publishes `clientweb/` on push).
+
+Status: Windows app, Android app and web app all work. The user installed the APK and connected **phone→PC and PC→phone successfully**. The next phase is **testing every feature like a real user and fixing bugs** (list below).
+
+## Components and key files
+| Area | Path | Notes |
+|---|---|---|
+| Windows host + desktop app (Go 1.27, package main) | `host/` | `main.go` (modes/flags), `gui_windows.go` (Wails v2 window, `wailsHandler` injects the UI token), `tray_windows.go`, `autostart_windows.go`, `single_windows.go`, `console_windows.go`, `localui.go` (loopback UI API `127.0.0.1:47823` `/ui/api/*` with token header `X-MyDesk-UI`, `/app/` serves the embedded web app from `host/webapp/` which the build copies from `clientweb/`), `p2p.go` + `mqtt.go` + `p2p_client.go` (serverless P2P), `mdp.go` (E2E crypto), `incoming.go` (`authAndServe`, askUser), `session.go` (screen/input/clipboard/chat/perm), `fsproto.go` (files), `auth.go` (lockout), `capture_windows.go`/`input_windows.go`/`clipboard_windows.go`/`encoder.go`, `service_windows.go`/`helper_windows.go`/`svc*.go` (Windows service mode for UAC/lock screen, built in a separate session), `rendezvous.go` (optional own-server mode, legacy) |
+| Unified UI (browser + Windows + Android) | `clientweb/` | `app.js` (screens, connect flow, tabs), `host.js` (this-device panels: ID, sessions, chat, request modal, host settings), `hostbridge.js` (detects bridge: `window.MyDeskHost` → desktop `/ui/api` same-origin → Android `window.MyDeskAndroid`), `p2p.js` (MQTT signaling + WebRTC client), `mqtt.js`, `mdp.js` (client crypto; security core), `viewer.js` (canvas, gestures, keys), `files.js`, `book.js` (address book + network settings), `presence.js`. Tests: `p2p.test.mjs`, `ui.test.mjs`, `mdp.test.mjs` (driven by Go) |
+| Android | `android/` | Gradle 9.1, AGP 8.13.2, Kotlin 2.2.21, minSdk 26, target 35. `core/` = pure-JVM Kotlin protocol core (`MyDeskHost.kt`, `Channel.kt`, `Crypto.kt`, `Mqtt.kt`, `Session.kt`, `Encoder.kt`, `Auth.kt`, `Json.kt`, `Platform.kt` interfaces). `app/` = `AppCore.kt` (owns MyDeskHost), `HostService.kt` (foreground service), `ScreenCapturer.kt` (MediaProjection), `MyDeskAccessibilityService.kt` (input), `WebRtcFactory.kt` (stream-webrtc-android), `MainActivity.kt` (WebView + `MyDeskAndroid` JS bridge), `KeystoreIdentity.kt`, `Receivers.kt` |
+| Optional relay server | `server/` | Legacy and not needed |
+| Installer | `installer/mydesk.iss` | Inno Setup → `installer/Output/MyDesk-Setup-3.0.0.exe` |
+| Docs | `docs/` | `PROTOCOL_P2P.md` (serverless protocol), `PROTOCOL_V2.md` (MDP §B), `PROTOCOL.md` (session messages + frame format), `PLAN_NATIVE.md` (native-app design + HostBridge contract), `ANYDESK_RE.md`, `ANYDESK_WINDOWS_APP_RE.md`, `ANYDESK_ANDROID_RE.md` (reverse engineering), `test-vectors.json` (cross-language crypto vectors) |
+
+## Protocol in one paragraph
+* **ID:** `deriveID(spki) = u64be(PBKDF2-SHA256(spki,"mydesk-id-v1",100000,8)) mod 9e9 + 1e9`.
+* **Finding a host:** the host subscribes to `mydesk/v1/h/<id>` on 3 brokers (emqx, hivemq, mosquitto) and keeps a retained presence `mydesk/v1/p/<id>` = "1" or "0".
+* **Handshake:** the client sends HELLO_C, the host replies HELLO_H (ECDH P-256 plus a signed transcript), then HKDF → AES-256-GCM sealed records with strict counters. The client verifies the derived ID and signature, pins the key, and asks for a fingerprint check on first contact.
+* **Direct link:** a sealed `rtc_offer`/`rtc_answer` exchange (non-trickle), then the channel rebinds onto the data channel `mydesk`, framed in 16 KiB fragments (flag 0/1/2). Records are capped at 64 KiB before auth.
+* **Auth:** a password proof `HMAC(PBKDF2(pw), "MDP1 auth"||TH)`, or an interactive ask → `auth_ok{perm}`. Then the session messages from PROTOCOL.md.
+
+## Build / run / test (exact commands and quirks)
+* **Windows:**
+  * `.\scripts\build.ps1` runs the Go tests and builds `dist\mydesk.exe` (GUI), `dist\mydesk-console.exe`, the server binaries and the installer.
+  * GUI exe build flags: `-tags desktop,production -ldflags "-s -w -H=windowsgui"`.
+  * ISCC: `C:\Users\Muhammad Ali\AppData\Local\Programs\Inno Setup 6\ISCC.exe`.
+* **Go tests (`cd host`):**
+  * `go test ./...`
+  * real P2P over the public brokers: `go test -tags public -run "Public|P2P" -v .`
+  * LAN: `-tags e2e`
+  * regenerate vectors: `-tags vectors`
+* **Android:**
+  * `JAVA_HOME=C:\Program Files\Android\Android Studio1\jbr`. The other Studio's jbr is broken.
+  * **Always** set `JAVA_TOOL_OPTIONS=-Djdk.net.unixdomain.tmpdir=C:\Android\tmp`, otherwise the JDK fails with "Unable to establish loopback connection" because the temp path has a space.
+  * SDK: `C:\Android\SDK`; adb at `C:\Android\SDK\platform-tools\adb.exe`.
+  * Build: from PowerShell `Push-Location D:\REA\mydesk\android; [Environment]::CurrentDirectory='D:\REA\mydesk\android'; & .\gradlew.bat :core:test -PskipLive :app:assembleDebug`. `cmd /c` starts in the wrong folder.
+  * APK: `android\app\build\outputs\apk\debug\app-debug.apk`.
+  * Install: `adb install -r <apk>`.
+* **JS tests:** `cd clientweb; node p2p.test.mjs; node ui.test.mjs`.
+* **REA:**
+  * The MCP server was disconnected; use the CLI: `npx -y rea-agents@6.10.1 <cmd> --json`, run from a scratch folder.
+  * JADX provider: `REA_JADX_MCP_JAR=D:\REA\tools\jadx-headless-mcp-0.7.1-all.jar`; apktool: `D:\REA\tools\apktool.jar`.
+  * Targets (gitignored, never commit): `D:\REA\mydesk\AnyDesk.exe`, `D:\REA\mydesk\AnyDesk.apk`.
+* **Editing pitfall:** Python/bash heredocs on this machine mangle `\n` escapes and write CRLF. Use the Write/Edit tools for code, or Python with `open(..., newline='')`, then `gofmt -w`.
+
+## How to test (helpers in `scripts/test/`)
+* **Second instance on one PC (PC→PC):** set `MYDESK_CONFIG_DIR=<folder>`. Run host A headless with `dist\mydesk-console.exe -headless -noui -lan=false -keepawake=false -name PC-A` and set its password first with `-password ...`. Run app B with `dist\mydesk.exe` and another `MYDESK_CONFIG_DIR`. The local UI port falls back to random when 47823 is taken. **The single-instance mutex blocks two GUI instances**, so add a `--profile` flag if two GUIs are needed.
+* **Realistic second PC:** Windows Sandbox. Enable once (admin + reboot): `Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM`, then run the installer inside the sandbox.
+* **Driving the Wails window:** **use UI Automation** with `scripts/test/uia.ps1 -ProcessId <pid> -Action list|set|click -Name <accessible name> [-Value v]`. It works while the window is visible and not minimized, and it also clicks native dialogs (e.g. the confirm "OK"). **Never use SendKeys/mouse injection:** keystrokes leaked into another window once. Screenshot with `scripts/test/winshot.ps1 -ProcessId <pid> -Out x.png`, then Read the PNG.
+* **WebView2 DevTools:** `MYDESK_WEBVIEW_TEST=1` plus `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` did NOT expose the port (likely a reused WebView2 process). `scripts/test/cdp.mjs` is ready if it ever works.
+* **Browser pane:** `/app/` on `127.0.0.1:47823` loads client-only (no token). The GitHub Pages site is the phone path.
+* **Phone:** the user installed the APK and is willing to hand the phone over USB. If adb shows nothing, the cable is charge-only or USB-debugging authorization is pending. Tell the user exactly what to tap.
+
+## Known bugs / requests (from the user, 2026-12-05) — next work
+1. **Android viewer controlling the PC:** tapping the remote-control/toolbar button sends the app to the home screen (backgrounds it) instead of acting. Hypothesis: the WebView back/navigation handling or a native dialog (`window.confirm` needs a `WebChromeClient.onJsConfirm`), or a key mapping (Meta/Home) executed locally. Check `MainActivity.kt` and `viewer.js`.
+2. **"Start sharing this phone" off:** the UI says off but the "stop sharing" notification (MediaProjection/foreground) stays. Desired: hosting can stay enabled (listening), but **capture should run only while someone is connected**. Turning sharing off must stop the projection and remove the notification.
+3. **Address book:** only shows devices *I* connected to. Also record **devices that connected to me** (incoming history). This needs the client to send its own ID/name in HELLO_C or after auth.
+4. **PC app chat:** chat from earlier phone sessions stays under Sessions after they end. It should be per-session, or cleared/archived when the session ends.
+5. More to find by exercising **every feature** in all directions (PC→phone, phone→PC, PC→PC):
+   * input and gestures;
+   * keyboard/IME;
+   * special keys;
+   * clipboard both ways;
+   * file manager upload/download (Android files are disabled by design in v1);
+   * chat;
+   * permission toggles mid-session;
+   * view-only;
+   * disconnect from both sides;
+   * multi-monitor;
+   * quality presets;
+   * recording;
+   * presence dots;
+   * request access with Accept / View only / Reject (including notification actions on Android);
+   * unattended password;
+   * lockout;
+   * reconnect after network change and mobile data;
+   * tray menu, autostart, the installer and uninstaller, service mode.
+
+   Then propose improvements and new features.
+
+## Decisions already made (don't relitigate)
+* Serverless only. The user explicitly does not want to run a server, and free is required.
+* One UI (`clientweb`) for every platform via HostBridge. Wails v2 + own Win32 tray; Inno Setup.
+* Android host in native Kotlin (not gomobile, not Capacitor), with Accessibility input. AnyDesk instead uses OEM-signed plugin APKs, which we can't.
+* Android MediaProjection: one consent, kept alive while sharing. Android files are off in v1.
+
+## Working agreements with the user
+* Follow CLAUDE.md model routing: Opus for design/security, Sonnet for implementation and review, Haiku for simple tasks. Use up to 8 sub-agents and verify their results.
+* Ask only when truly blocked; otherwise act. Downloads and licenses were approved for this project (Android SDK, Gradle/Maven deps, Inno Setup, Wails, REA engines).
+* Commit and push to `muhammadali-og/mydesk` when work is verified. Never commit `.apk`, `.exe`, configs or secrets.
+* The user may ask to shut down the PC at the end: `shutdown /s /t 120` (cancel with `shutdown /a`).
