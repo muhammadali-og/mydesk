@@ -30,6 +30,8 @@ export function initHost(bridge, hooks) {
   async function run(fn, okMsg) {
     try { const r = await fn(); if (okMsg) toast(okMsg, true); poll(); return r; } catch (e) { fail(e); poll(); return null; }
   }
+  // Android: when sharing is off the phone is only a client; "Offline"/"Connecting…" would be misleading
+  const pillState = () => (isAndroid && !vm.platform.hosting ? { kind: 'warn', text: 'Not sharing' } : vm.online);
   function setPill(node, st) { node.className = 'pill ' + st.kind; node.textContent = st.text; }
 
   // ------------------------------------------------------------ polling
@@ -62,7 +64,7 @@ export function initHost(bridge, hooks) {
     renderSettings();
     renderRequests();
     $('navStatus').hidden = false;
-    setPill($('navPill'), vm.online);
+    setPill($('navPill'), pillState());
     const n = vm.sessions.length;
     $('navBadge').hidden = unread === 0;
     $('navBadge').textContent = unread > 99 ? '99+' : String(unread);
@@ -78,7 +80,7 @@ export function initHost(bridge, hooks) {
     $('hostName').textContent = vm.name;
     $('hostFp').textContent = vm.fingerprint || '—';
     $('hostPw').textContent = vm.passwordSet ? 'Set' : 'Not set. Others need your approval.';
-    setPill($('hostPill'), vm.online);
+    setPill($('hostPill'), pillState());
     const err = $('hostErr');
     err.hidden = !(vm.serverError && vm.online.kind !== 'ok');
     err.textContent = vm.serverError;

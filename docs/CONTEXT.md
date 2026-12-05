@@ -84,6 +84,21 @@ Status: Windows app, Android app and web app all work. The user installed the AP
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-05, round 1 verified on the user's phone** (Red Magic 5G / nubia NX659J, Android 11, phone ID 9943545557, adb serial 0123456789ABCDEF):
+  * **Phone→PC passed:** Back opens and closes the toolbar and never leaves the app (bug 1 fixed); the FAB tap works; immersive mode is on in-session and off after; disconnect works; the PC history shows the phone with its ID.
+  * **PC→phone passed:** sharing on with no capture and the notification "Ready for connections"; the in-app request plus a heads-up notification; accepting triggers the system capture consent, the user taps Start now, and the PC sees the live screen; on disconnect the projection count drops to 0 and the notification returns to "Ready"; switching sharing off removes the notification and stops the service (bug 2 fixed). The phone's history shows PC-A.
+  * **Fixed during this test:**
+    * Android JS dialogs now use our own AlertDialog titled "MyDesk" (`onJsAlert`/`onJsConfirm`/`onJsPrompt` in `MainActivity`).
+    * The pill shows "Not sharing" on Android when hosting is off.
+    * The 'rejected' auth message now names the device and mentions a timeout.
+  * **Phone test method:** the WebView DevTools socket `webview_devtools_remote_<pid>` is exposed by the debug APK, then `adb forward tcp:9333 localabstract:webview_devtools_remote_<pid>` and `node scripts/test/cdp.mjs 9333 eval "<js>"` drive the UI exactly. Screenshot with `adb shell screencap -p /sdcard/x.png` plus `adb pull` (in Git Bash set `MSYS_NO_PATHCONV=1`). The screen timeout is 15 s, so with the user's OK use `adb shell svc power stayon usb` and restore it with `svc power stayon false`. PC windows hidden behind others: `scripts/test/winprint.ps1` (PrintWindow).
+  * **Not tested yet:**
+    * Controlling the phone from the PC: the Accessibility service is off and the user must enable it.
+    * Mobile data.
+    * Upload.
+    * The installer and uninstaller.
+    * Lockout in the GUI.
+  * Seen once: the PC-A WebView2 crashed on start right after force-killing the previous instance. Not reproduced.
 * **2026-12-05, round 1 verified PC→PC** with `dist\test\mydesk.exe --profile A` and `--profile B`, driven by UIA (IDs: A = 1205311129, B = 8594461761; profiles live in `%AppData%\MyDesk\profiles\`).
   * **Passed:** P2P connect and fingerprint check; interactive Accept, View only, and the first-contact confirm; password auth with wrong and right passwords; live stream (15 fps, 1920×1080); chat both ways; file browsing and download (hash match); permission toggle mid-session (viewer switches to view-only live); disconnect from host and from viewer; per-session chat cleared; incoming history on both sides with IDs; connect back from history.
   * **Fixed during testing:** the "From p2p." and "p2p, relayed" labels (now "Direct peer-to-peer"; Go `Relay: ip != "p2p"`, Kotlin `relay:false`, and the native message box drops "(p2p)"); the stale "session ended" home notice is cleared on tab change.
