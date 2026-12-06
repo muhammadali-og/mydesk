@@ -102,7 +102,10 @@ Status: Windows app, Android app and web app all work. The user installed the AP
     * After a host restart, the client went home with "needs you to sign in again".
     * Host Disconnect gives no reconnect; client Disconnect gives no reconnect.
     * Go, JS and Android unit tests pass.
-  * **Not yet verified on the phone** (it needs the user to tap "Start now").
+  * **Verified on the phone (2026-12-06, nubia, Wi-Fi, viewer = the live GitHub Pages client):**
+    * Phone as host: after a forced drop, the session resumed in about 7.6 s. During the gap the phone showed `resuming:1` and the capture stayed on (no second consent prompt). The session is marked `resumed`, and 547 kB of frames arrived after a scroll. Phone-side Disconnect gives no reconnect, and capture stops.
+    * Phone as viewer, connected to the PC test host: the session resumed in about 6.5 s, the host logged `resume from nubia NX659J`, and the stream ran at about 47 kB/s. The viewer's Disconnect gives no reconnect.
+    * Test notes: turn sharing on with `MyDeskAndroid.call('setHosting','{"on":true}')`. The browser pane auto-cancels `confirm()`, so set `window.confirm=()=>true` for the first-connection fingerprint prompt. Phone restored afterwards (sharing off, `stayon false`).
   * `LiveBrokerTest` fails only because `broker.emqx.io` returns no retained presence (a network problem); it passed earlier the same day.
   * **Open:** the installed MyDesk did not autostart after a reboot. Shell-Core event 9707 lists only the other Run-key apps. The MyDesk Run key is present, with no StartupApproved entry. The installed build predates the startup logging, so the next step is to install the new build and reboot.
 * **2026-12-05, round 2 (after commit a5783b9):**
