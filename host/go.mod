@@ -56,3 +56,5 @@ require (
 	golang.org/x/text v0.42.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 )
+
+replace github.com/wailsapp/go-webview2 => ./third_party/go-webview2
