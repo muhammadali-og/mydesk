@@ -107,7 +107,13 @@ Status: Windows app, Android app and web app all work. The user installed the AP
     * Phone as viewer, connected to the PC test host: the session resumed in about 6.5 s, the host logged `resume from nubia NX659J`, and the stream ran at about 47 kB/s. The viewer's Disconnect gives no reconnect.
     * Test notes: turn sharing on with `MyDeskAndroid.call('setHosting','{"on":true}')`. The browser pane auto-cancels `confirm()`, so set `window.confirm=()=>true` for the first-connection fingerprint prompt. Phone restored afterwards (sharing off, `stayon false`).
   * `LiveBrokerTest` fails only because `broker.emqx.io` returns no retained presence (a network problem); it passed earlier the same day.
-  * **Open:** the installed MyDesk did not autostart after a reboot. Shell-Core event 9707 lists only the other Run-key apps. The MyDesk Run key is present, with no StartupApproved entry. The installed build predates the startup logging, so the next step is to install the new build and reboot.
+  * **Open: MyDesk does not autostart at logon.**
+    * Missed both boots since its Run entry was created on 12-05: 16:25 and 12-06 17:50.
+    * In 12 boots, Shell-Core/Operational event 9707 ("Started execution of command") shows only `grass.exe` and `DesktopClock.exe`. Explorer never even tries MyDesk, and there is no skip or error event.
+    * The entry looks normal: HKCU Run `MyDesk` = REG_SZ `"C:\Program Files\MyDesk\mydesk.exe" --minimized`. The manifest is `asInvoker`, `MYDESK_CONFIG_DIR` is not set, and there is no MyDesk value in `StartupApproved\Run` or `Run32`.
+    * DesktopClock also has no StartupApproved value and does run. The disabled entries (IDMan, Discord, Spotify, all HKLM ones) have odd first bytes and are skipped as expected.
+    * 2026-12-06 18:46: the new build was installed (silent, UAC approved, exit 0). Started manually exactly as the Run entry would, it logs `window starting (pid …, minimized=true)` to `%AppData%\MyDesk\mydesk.log`.
+    * **Next:** reboot. If the log has no new `window starting` line, Explorer is skipping the entry. Then try: Autoruns/`AutorunsDisabled`, a test user profile, or switching autostart (installer + `autostart_windows.go`) to a Startup-folder shortcut or a logon scheduled task.
 * **2026-12-05, round 2 (after commit a5783b9):**
   * **Passed:**
     * Upload through the browser client (1.5 MB, SHA match).
