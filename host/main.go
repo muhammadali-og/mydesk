@@ -46,6 +46,7 @@ func main() {
 		headless    = flag.Bool("headless", false, "console mode without the desktop window and tray (the classic behaviour)")
 		minimized   = flag.Bool("minimized", false, "desktop app: start hidden in the tray (used by Start with Windows)")
 		profile     = flag.String("profile", "", "run an isolated instance (own config, window and UI port; no autostart) for testing; letters, digits, _ -")
+		autostart   = flag.String("autostart", "", "Start with Windows for the current user: on | off (used by the installer), then exit")
 	)
 	if len(os.Args) > 1 {
 		attachParentConsole() // the GUI exe still prints to the console it was started from
@@ -76,6 +77,14 @@ func main() {
 	case *openUI:
 		if err := openServiceUI(); err != nil {
 			fatal(nil, "%v", err)
+		}
+		return
+	case *autostart != "":
+		if *autostart != "on" && *autostart != "off" {
+			fatal(nil, "-autostart takes on or off")
+		}
+		if err := setAutostart(*autostart == "on"); err != nil {
+			fatal(nil, "start with Windows: %v", err)
 		}
 		return
 	}
@@ -255,6 +264,7 @@ func main() {
 			return
 		}
 		logger.Printf("window starting (pid %d, minimized=%v)", os.Getpid(), *minimized)
+		go migrateAutostart(logger.Printf)
 		if err := runGUI(ctx, srv, srv.ui, *minimized, showSignal, logger); err != nil {
 			logger.Printf("window: %v", err)
 			guiError("MyDesk could not open its window: " + err.Error() +

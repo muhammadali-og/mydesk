@@ -47,12 +47,11 @@ Source: "..\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
-[Registry]
-; Run key of the installing user (HKCU), same value the app's own "Start with Windows" switch writes
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; \
-    ValueData: """{app}\{#AppExe}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
-
 [Run]
+; Start with Windows: the app creates a logon task for the installing user, the same
+; thing its own "Start with Windows" switch does (it no longer uses the HKCU Run key)
+Filename: "{app}\{#AppExe}"; Parameters: "-autostart on"; Flags: runhidden waituntilterminated runasoriginaluser; \
+    Tasks: autostart; StatusMsg: "Setting up Start with Windows..."
 ; firewall rule for direct P2P (inbound UDP/TCP for the program, any profile)
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"" program=""{app}\{#AppExe}"""; \
     Flags: runhidden; Tasks: firewall
@@ -66,6 +65,7 @@ Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait pos
 
 [UninstallRun]
 Filename: "{app}\{#AppExe}"; Parameters: "-service uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveService"
+Filename: "{app}\{#AppExe}"; Parameters: "-autostart off"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutostart"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden waituntilterminated; RunOnceId: "KillApp"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"" program=""{app}\{#AppExe}"""; \
     Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewall"
@@ -119,6 +119,7 @@ begin
 end;
 
 // User data (ID, password, address book) is kept on purpose; only startup entries go.
+// (-autostart off above removes the logon task; this catches a Run entry left by old versions.)
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
