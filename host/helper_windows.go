@@ -66,9 +66,11 @@ func runHelper(pipeName string, svcPID int) error {
 	defer cancel()
 
 	auth := newAuthManager(cfg)
+	auth.readOnly = true // the service is the only writer of the machine config (B3b)
 	srv := newServer(auth, options{}, logger)
 	if id, err := identityFromPKCS8(cfg.IdentityKey); err == nil {
-		srv.ident = id // public part only matters here (fingerprint display)
+		srv.ident = id                // public part only matters here (fingerprint display)
+		srv.p2pID = deriveID(id.spki) // the ID the control window shows (the service owns P2P)
 	}
 	srv.managed = true
 	srv.userFS = func() (fsWorker, error) { return startUserWorker(session) }

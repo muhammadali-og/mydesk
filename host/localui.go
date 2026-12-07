@@ -286,6 +286,13 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 		connected, serr = s.rv.status()
 	}
 	p2pOn, p2pTotal := 0, 0
+	if s.p2p == nil && s.managed { // service-mode helper: the service runs P2P and reports its counts
+		v := s.p2pMirror.Load()
+		p2pOn, p2pTotal = int(v>>32), int(v&0xFFFFFFFF)
+		if p2pOn > 0 {
+			connected, serr = true, ""
+		}
+	}
 	if s.p2p != nil {
 		var perr string
 		p2pOn, p2pTotal, perr = s.p2p.status()
@@ -336,11 +343,7 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 
 // handleHistoryClear empties the incoming connection history.
 func (u *localUI) handleHistoryClear(w http.ResponseWriter, r *http.Request) {
-	err := u.srv.auth.update(func(c *Config) error {
-		c.History = nil
-		return nil
-	})
-	if err != nil {
+	if err := u.srv.clearHistory(); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -611,12 +614,9 @@ func (u *localUI) handleSessionTrust(w http.ResponseWriter, r *http.Request) {
 var trustKeyRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
 // handleTrustedRemove removes one trusted device. Its live sessions are
-// told (trusted -1) but stay connected.
+// told (trusted -1) but stay connected. Allowed in service mode too (it only
+// reduces access); the service then does it (removeTrusted).
 func (u *localUI) handleTrustedRemove(w http.ResponseWriter, r *http.Request) {
-	if u.srv.managed {
-		writeErr(w, http.StatusForbidden, errManaged)
-		return
-	}
 	key := r.PathValue("key")
 	if !trustKeyRe.MatchString(key) {
 		writeErr(w, http.StatusBadRequest, "bad key")
@@ -635,10 +635,6 @@ func (u *localUI) handleTrustedRemove(w http.ResponseWriter, r *http.Request) {
 }
 
 func (u *localUI) handleTrustedClear(w http.ResponseWriter, r *http.Request) {
-	if u.srv.managed {
-		writeErr(w, http.StatusForbidden, errManaged)
-		return
-	}
 	if err := u.srv.clearTrusted(); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

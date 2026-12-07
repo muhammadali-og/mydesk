@@ -82,8 +82,19 @@ func (c *Config) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := c.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	// A unique temp file in the same folder (it inherits the folder's ACL):
+	// two writers never share one.
+	f, err := os.CreateTemp(filepath.Dir(c.path), "config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	// On Windows the rename fails while another process (the service helper,
@@ -91,10 +102,38 @@ func (c *Config) save() error {
 	for i := 0; ; i++ {
 		err = os.Rename(tmp, c.path)
 		if err == nil || i >= 20 || !errors.Is(err, os.ErrPermission) {
+			if err != nil {
+				os.Remove(tmp)
+			}
 			return err
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// updateConfigFile is one locked load -> modify -> save of the config in dir
+// (command-line changes; the running app uses authManager.update). fn
+// reports whether it changed anything; the result is the config as saved.
+func updateConfigFile(dir string, fn func(c *Config) (changed bool, err error)) (*Config, error) {
+	unlock, err := lockConfigDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	c, err := loadConfig(dir)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := fn(c)
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		if err := c.save(); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
 }
 
 func (c *Config) hasPassword() bool { return len(c.PassHash) > 0 && len(c.Salt) > 0 }

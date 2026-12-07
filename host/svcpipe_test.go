@@ -9,6 +9,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -310,8 +312,8 @@ func TestSvcLinkForwardWithoutHelper(t *testing.T) {
 func TestSvcLinkAsk(t *testing.T) {
 	ctx := context.Background()
 	link := newSvcLink(testServer(), nil)
-	if got := link.ask(ctx, "x", "1.1.1.1"); got != "reject" {
-		t.Fatalf("no helper: %q", got)
+	if got := link.ask(ctx, "x", "1.1.1.1", nil); got.action != "reject" {
+		t.Fatalf("no helper: %+v", got)
 	}
 	for _, tc := range []struct{ answer, want string }{
 		{"accept", "accept"}, {"view", "view"}, {"reject", "reject"}, {"bogus", "reject"},
@@ -327,8 +329,9 @@ func TestSvcLinkAsk(t *testing.T) {
 			}
 		}
 		link.attach(svcSide)
-		if got := link.ask(ctx, "Bob", "2.2.2.2"); got != tc.want {
-			t.Errorf("answer %q: got %q, want %q", tc.answer, got, tc.want)
+		resetAskLimits(link.srv)
+		if got := link.ask(ctx, "Bob", "2.2.2.2", nil); got.action != tc.want {
+			t.Errorf("answer %q: got %+v, want %q", tc.answer, got, tc.want)
 		}
 		if asked.Load() != "Bob/2.2.2.2" {
 			t.Errorf("helper saw %v", asked.Load())
@@ -391,8 +394,8 @@ func TestHelperConnStatusAndAsk(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}()
-	if got := link.ask(ctx, "Eve", "3.3.3.3"); got != "view" {
-		t.Fatalf("ask via helper: %q", got)
+	if got := link.ask(ctx, "Eve", "3.3.3.3", nil); got.action != "view" {
+		t.Fatalf("ask via helper: %+v", got)
 	}
 }
 
@@ -511,5 +514,42 @@ func TestPermsCovers(t *testing.T) {
 	}
 	if viewPerms.covers(perms{Input: true}) || (perms{Input: true}).covers(perms{Input: true, Files: true}) {
 		t.Fatal("grants must be refused")
+	}
+}
+
+// Service mode: the helper's control window shows the service's P2P status
+// (the helper runs no P2P itself), so the PC does not look offline.
+func TestHelperShowsServiceP2PStatus(t *testing.T) {
+	srv := testServer()
+	srv.managed = true
+	srv.rv = newRendezvous(srv)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, b := net.Pipe()
+	svcSide := newPipeConn(a, true)
+	go svcSide.run()
+	go serveHelperConn(ctx, srv, newPipeConn(b, false))
+	defer svcSide.Close()
+
+	svcSide.sendCtrl(ctrlMsg{T: "status", Brokers: 2, Total: 3})
+	deadline := time.Now().Add(2 * time.Second)
+	for srv.p2pMirror.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("P2P status not mirrored")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	u := &localUI{srv: srv}
+	w := httptest.NewRecorder()
+	u.handleState(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	var st struct {
+		P2P    struct{ Brokers, Total int }
+		Server struct{ Connected bool }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.P2P.Brokers != 2 || st.P2P.Total != 3 || !st.Server.Connected {
+		t.Fatalf("state p2p=%+v connected=%v, want 2/3 and online", st.P2P, st.Server.Connected)
 	}
 }

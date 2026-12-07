@@ -98,12 +98,16 @@ export function disconnectPrompt(name, trusted) {
 }
 /**
  * What trust control a pending request or session card may show (vm.trust, verified device ID):
- * 'offer' = duration choice, 'off' = "switched off" hint (hosts refuse grants then), 'none' = nothing.
+ * 'offer' = duration choice, 'off' = "switched off" hint (hosts refuse grants then), 'prompt' = service mode
+ * (granted only in the PC's own prompt), 'none' = nothing.
  */
-export function trustOffer(trust, deviceId) {
+export function trustOffer(trust, deviceId, managed = false) {
   if (!deviceId || !trust || !trust.supported) return 'none';
-  return trust.enabled ? 'offer' : 'off';
+  if (!trust.enabled) return 'off';
+  // Service mode: only the SYSTEM prompt on this PC (or an administrator) can grant trust, never this window.
+  return managed ? 'prompt' : 'offer';
 }
+export const TRUST_PROMPT_HINT = 'Service mode: a device can be trusted only in the MyDesk prompt on this PC, when its request is allowed.';
 
 /** A trust expiry (unix s, 0 = never) -> "Never expires" / "Expires in 3 days" / "Expired". */
 export function fmtExpiry(until, nowSec) {

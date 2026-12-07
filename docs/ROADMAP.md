@@ -53,7 +53,7 @@ Trusted devices (now being built) remove the Accept click. But **the desktop app
 * **Multiple viewers in one session** (view-only spectators).
 
 ## Security follow-ups (from the trusted-devices review, 2026-12-06)
-* **Trusted devices in service mode**, so the "mom switches on the PC" case works when Windows has a password. Needs a safe way to grant trust from the signed-in user's helper UI into the machine config.
+* ~~Trusted devices in service mode~~: done 2026-12-07 (SYSTEM prompt on a private desktop, admin CLI; verified at the lock screen).
 * **Dedicated web origin** for the hosted client (its own GitHub account or domain). Until then, no other Pages site may be published on `muhammadali-og.github.io` (any script there can use the device keys).
 * **Longer device fingerprint** next to the 10-digit device ID in the Accept dialog and the Trusted list (the ID is about 33 bits and can be ground).
 

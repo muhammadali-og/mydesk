@@ -84,6 +84,28 @@ Status: Windows app, Android app and web app all work. The user installed the AP
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-07, round 5: trusted devices in Windows service mode (PROTOCOL_V2 B3b, service subsection), verified on the real PC:**
+  * **Rule:** only the person at the PC (SYSTEM prompt) or an administrator (`mydesk -machine ...`) can grant trust; the control window (runs as the user; any user program can call it) can only remove it (Remove, Remove all, Disconnect). The service is the only writer of the machine config: the helper is read-only and asks the service over the pipe (`untrust`, `untrust_all`, `history_clear`).
+  * **Prompt:** a task dialog (radio buttons Don't trust / 1 / 7 / 30 days / Always trust, buttons Allow full control / View only / Reject, countdown, Always confirm) shown on a **private SYSTEM-only desktop** (`MyDeskPrompt-<hex>`, like UAC), only while the input desktop is "Default". Remote input, SAS and capture pause while it shows (the viewer sees "The PC user is answering a MyDesk prompt"). Code: `trustprompt.go`, `trustprompt_windows.go`, `securedesk_windows.go`.
+  * **Admin CLI:** `-machine -trusted | -untrust <key or ID> | -untrust-all | -trust on|off | -trust-remember on|off | -trust-remember-days N` (`trustcli.go`). A cross-process `LockFileEx` lock on `config.lock` guards every config write (`configlock_windows.go`); temp files are unique.
+  * **Two Opus security reviews:**
+    * First review, findings fixed:
+      * A remote controller could click the SYSTEM prompt (fixed with the private desktop and the input pause).
+      * Lost CLI revokes (fixed with the lock).
+      * Password and trust flags in one command (now refused).
+      * Remember days imported from the user config (now dropped and validated).
+      * Bidi and zero-width characters in names, and non-IP addresses (now stripped).
+      * A stale config at device sign-in (now refreshed).
+      * Prompt timeouts under 1 s (now skipped).
+    * Residual, documented: an attacker who is a local admin, SYSTEM or has UIAccess is out of scope.
+  * **Real test (installed with the `service` task):**
+    * The phone reached the service with the same ID and fingerprint.
+    * The user trusted it for 7 days in the new prompt: `via:interactive`, session `trusted_until` set, the phone got its flag.
+    * Viewer closed, PC locked with `LockWorkStation`, phone reconnected: no approval, the phone showed the **lock screen** live, history mode `trusted`.
+    * Through the control window API, card trust and trust settings gave "An administrator changes this setting with mydesk.exe -machine". Remove worked through the service, the phone was told live, and its next connect needed approval.
+  * **Bug found and fixed:** the service-mode control window showed no ID and 0/0 brokers (looked offline). The helper now derives the ID, and the service mirrors its P2P counts in the pipe `status` message (`TestHelperShowsServiceP2PStatus`). Verified: `id 4382485007`, 3/3 brokers.
+  * **Testing helpers:** the service control window URL and token are in `%LOCALAPPDATA%\MyDesk\service-ui.url` (readable by the user). `scratchpad/sapi.sh` calls its API. The service logs in `C:\ProgramData\MyDesk` need admin to read.
+  * **Still open:** the full reboot test (sign-in screen after a restart, user-driven). Service mode is **installed on the user's PC** (`mydesk.exe -service uninstall` as admin removes it).
 * **2026-12-06/07, round 4: trusted devices (PROTOCOL_V2 B3b), done and verified on the real PC and phone:**
   * **What it does:** a host (PC or phone) can trust a viewer's device key for 1/7/30/90 days or forever. That device then connects with no Accept and no password (mode `device`). Trust is granted from the Accept dialog, from the session card, or with password + "Remember this device" (a host setting, off by default). It is revoked in Settings → Trusted devices (one device or all); a password change drops trust granted with the password. "Allow trusted devices" off means fully off: the list is kept, but nothing is trusted and grants are refused.
   * **Code:** Go `host/trust.go` (+ auth/incoming/session/resume/localui/config changes); Android `core/Trust.kt` (+ Crypto/Channel/Resume/MyDeskHost/MainActivity); web `clientweb/devicekey.js` (non-extractable WebCrypto key per host ID in IndexedDB) + app/book/host/hostbridge. Service mode has no device auth yet (needs a design: important for the "mom switches on the PC" case when Windows has a password).

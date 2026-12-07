@@ -272,7 +272,7 @@ func newResumeServer(t *testing.T) *server {
 	t.Helper()
 	cfg, _ := loadConfig(t.TempDir())
 	s := newServer(newAuthManager(cfg), options{noPrompt: true}, log.New(io.Discard, "", 0))
-	s.askHook = func(context.Context, string, string) string { return "accept" }
+	s.askHook = func(context.Context, string, string, *deviceKey) askAnswer { return askAnswer{action: "accept"} }
 	return s
 }
 

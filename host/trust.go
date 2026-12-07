@@ -133,8 +133,8 @@ func trustUntil(days int, now time.Time) (int64, error) {
 func validRememberDays(d int) bool { return d == 0 || d == 7 || d == 30 || d == 90 }
 
 func (c *Config) rememberDays() int {
-	if c.TrustRememberDays == nil {
-		return defaultRememberDays
+	if c.TrustRememberDays == nil || !validRememberDays(*c.TrustRememberDays) {
+		return defaultRememberDays // a hand-edited -1 must not mean "forever"
 	}
 	return *c.TrustRememberDays
 }
@@ -362,8 +362,14 @@ func (s *server) rememberDevice(dev *deviceKey, name string, guard func(c *Confi
 	}
 }
 
-// removeTrusted drops the entry with the given key; false if none.
+// removeTrusted drops the entry with the given key; false if none. In the
+// desktop helper the service does it (the only writer of the trust store).
 func (s *server) removeTrusted(key string) (bool, error) {
+	if op := s.getServiceOp(); op != nil {
+		found, err := op("untrust", key)
+		s.auth.reloadNow() // learn the result now, not at the next config watch
+		return found, err
+	}
 	found := false
 	err := s.auth.update(func(c *Config) error {
 		c.Trusted = withoutTrusted(c.Trusted, func(d trustedDevice) bool {
@@ -382,6 +388,11 @@ func (s *server) removeTrusted(key string) (bool, error) {
 }
 
 func (s *server) clearTrusted() error {
+	if op := s.getServiceOp(); op != nil {
+		_, err := op("untrust_all", "")
+		s.auth.reloadNow()
+		return err
+	}
 	err := s.auth.update(func(c *Config) error {
 		c.Trusted = nil
 		return nil

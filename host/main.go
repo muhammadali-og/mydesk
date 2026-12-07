@@ -38,7 +38,13 @@ func main() {
 		noUI        = flag.Bool("noui", false, "don't open the control window at start")
 		lanMode     = flag.Bool("lan", true, "also serve the v1 LAN web app on -port")
 		svcCmd      = flag.String("service", "", "Windows service mode: install | uninstall (run as administrator); run = started by Windows")
-		machine     = flag.Bool("machine", false, "with -password/-set-password/-server/-server-key/-name: change the installed service's settings (as administrator)")
+		machine     = flag.Bool("machine", false, "with -password/-set-password/-server/-server-key/-name or the trust flags: change the installed service's settings (as administrator)")
+		trustedList = flag.Bool("trusted", false, "with -machine: list the service's trusted devices")
+		untrust     = flag.String("untrust", "", "with -machine: remove a trusted device (its key from -trusted, or its device ID)")
+		untrustAll  = flag.Bool("untrust-all", false, "with -machine: remove all trusted devices")
+		trustSw     = flag.String("trust", "", "with -machine: trusted devices on | off")
+		trustRem    = flag.String("trust-remember", "", "with -machine: a password sign-in may ask to trust its device: on | off (default off)")
+		trustRemDay = flag.String("trust-remember-days", "", "with -machine: how long a remembered device stays trusted: 7 | 30 | 90 | 0 (no expiry)")
 		openUI      = flag.Bool("ui", false, "open the control window of the installed MyDesk service")
 		helper      = flag.Bool("service-helper", false, "internal: desktop helper started by the service")
 		pipeName    = flag.String("pipe", "", "internal: service pipe name")
@@ -139,47 +145,74 @@ func main() {
 		log.SetOutput(logW)
 	}
 
-	cfg, err := loadConfig(dir)
-	if err != nil {
-		fatal(logger, "%v", err)
+	tc := trustCLI{list: *trustedList, untrust: *untrust, untrustAll: *untrustAll,
+		trust: *trustSw, remember: *trustRem, rememberDays: *trustRemDay}
+	if err := tc.checkPasswordCombo(*password != "" || *setPassword); err != nil {
+		fatal(nil, "%v", err)
 	}
-
+	// Every change below is a locked load -> modify -> save of the config
+	// file (updateConfigFile), so it can't race the running app or service.
 	switch {
 	case *password != "":
-		mustSetPassword(logger, cfg, *password)
+		mustSetPassword(logger, dir, *password)
 		fmt.Fprintln(out, "Password updated.")
 		return
 	case *setPassword:
 		fmt.Print("New access password (min 10 chars, visible while typing): ")
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		mustSetPassword(logger, cfg, strings.TrimSpace(line))
+		mustSetPassword(logger, dir, strings.TrimSpace(line))
 		fmt.Println("Password updated.")
 		return
 	}
 
 	// persistent settings given on the command line
-	if *serverURL != "" || *serverKey != "" || *devName != "" {
-		if *serverURL != "" {
-			if _, err := wsBase(*serverURL); err != nil {
-				fatal(logger, "-server: %v", err)
+	settings := *serverURL != "" || *serverKey != "" || *devName != ""
+	if *serverURL != "" {
+		if _, err := wsBase(*serverURL); err != nil {
+			fatal(logger, "-server: %v", err)
+		}
+	}
+	if settings {
+		_, err := updateConfigFile(dir, func(c *Config) (bool, error) {
+			if *serverURL != "" {
+				c.ServerURL = strings.TrimRight(*serverURL, "/")
 			}
-			cfg.ServerURL = strings.TrimRight(*serverURL, "/")
-		}
-		if *serverKey != "" {
-			cfg.ServerKey = *serverKey
-		}
-		if *devName != "" {
-			cfg.DeviceName = cleanName(*devName)
-		}
-		if err := cfg.save(); err != nil {
+			if *serverKey != "" {
+				c.ServerKey = *serverKey
+			}
+			if *devName != "" {
+				c.DeviceName = cleanName(*devName)
+			}
+			return true, nil
+		})
+		if err != nil {
 			fatal(logger, "save config: %v", err)
 		}
 	}
-	if *machine {
-		if *serverURL == "" && *serverKey == "" && *devName == "" {
-			fatal(nil, "-machine needs a setting: -password, -set-password, -server, -server-key or -name")
+	trustSaved := false
+	if tc.any() {
+		if !*machine {
+			fatal(nil, "-trusted, -untrust, -untrust-all, -trust and -trust-remember(-days) are for the installed service: add -machine (as administrator)")
 		}
-		fmt.Fprintln(out, "Service settings saved; the service applies them within a few seconds.")
+		var text string
+		_, err := updateConfigFile(dir, func(c *Config) (bool, error) {
+			t, changed, err := applyTrustCLI(c, tc, time.Now())
+			text, trustSaved = t, changed
+			return changed, err
+		})
+		if err != nil {
+			fatal(nil, "%v", err)
+		}
+		fmt.Fprint(out, text)
+	}
+	if *machine {
+		if !settings && !tc.any() {
+			fatal(nil, "-machine needs a setting: -password, -set-password, -server, -server-key, -name, "+
+				"-trusted, -untrust, -untrust-all, -trust, -trust-remember or -trust-remember-days")
+		}
+		if settings || trustSaved {
+			fmt.Fprintln(out, "Service settings saved; the service applies them within a few seconds.")
+		}
 		return
 	}
 
@@ -199,21 +232,23 @@ func main() {
 	}
 
 	// device identity: the server binds our ID to this key
-	var ident *identity
-	if len(cfg.IdentityKey) > 0 {
-		if ident, err = identityFromPKCS8(cfg.IdentityKey); err != nil {
-			fatal(logger, "identity key: %v", err)
+	cfg, err := updateConfigFile(dir, func(c *Config) (bool, error) {
+		if len(c.IdentityKey) > 0 {
+			return false, nil
 		}
-	} else {
-		if ident, err = newIdentity(); err != nil {
-			fatal(logger, "identity: %v", err)
+		id, err := newIdentity()
+		if err != nil {
+			return false, err
 		}
-		if cfg.IdentityKey, err = ident.pkcs8(); err != nil {
-			fatal(logger, "identity: %v", err)
-		}
-		if err := cfg.save(); err != nil {
-			fatal(logger, "save config: %v", err)
-		}
+		c.IdentityKey, err = id.pkcs8()
+		return err == nil, err
+	})
+	if err != nil {
+		fatal(logger, "identity: %v", err)
+	}
+	ident, err := identityFromPKCS8(cfg.IdentityKey)
+	if err != nil {
+		fatal(logger, "identity key: %v", err)
 	}
 
 	generated := ""
@@ -222,7 +257,7 @@ func main() {
 			fatal(logger, "no password set. Run once:  mydesk.exe -set-password")
 		}
 		generated = randomPassword(12)
-		mustSetPassword(logger, cfg, generated)
+		cfg = mustSetPassword(logger, dir, generated)
 	}
 
 	setDPIAware()
@@ -352,13 +387,14 @@ func printNetBanner(w io.Writer, cfg *Config, ident *identity) {
 	fmt.Fprintf(w, "  Fingerprint: %s\n", fingerprint(ident.spki))
 }
 
-func mustSetPassword(logger *log.Logger, cfg *Config, pw string) {
-	if err := cfg.setPassword(pw); err != nil {
+// mustSetPassword sets the password in the config file in dir (locked
+// load -> modify -> save, see updateConfigFile).
+func mustSetPassword(logger *log.Logger, dir, pw string) *Config {
+	cfg, err := updateConfigFile(dir, func(c *Config) (bool, error) { return true, c.setPassword(pw) })
+	if err != nil {
 		fatal(logger, "%v", err)
 	}
-	if err := cfg.save(); err != nil {
-		fatal(logger, "save config: %v", err)
-	}
+	return cfg
 }
 
 func printBanner(w io.Writer, scheme, bind string, port int, generated string, viewOnly bool) []string {
