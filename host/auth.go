@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -57,7 +58,14 @@ type authManager struct {
 	// onTrustChange runs, outside the config locks, after the trusted-device
 	// list or switch changed, so live sessions learn their new trust.
 	onTrustChange func()
+
+	// readOnly: this process never writes the config (the Windows desktop
+	// helper; the service is the only writer of the machine config).
+	readOnly bool
 }
+
+// errReadOnlyConfig refuses a config write in the desktop helper.
+var errReadOnlyConfig = errors.New("settings are changed by the MyDesk service on this PC")
 
 func newAuthManager(cfg *Config) *authManager {
 	a := &authManager{
@@ -83,18 +91,29 @@ func (a *authManager) configMTime() time.Time {
 	return st.ModTime()
 }
 
+// fileLock takes the cross-process config lock (configlock_windows.go) for
+// a load -> modify -> save. The desktop helper never writes, so it needs none.
+func (a *authManager) fileLock() (unlock func(), err error) {
+	if a.cfgPath == "" || a.readOnly {
+		return func() {}, nil
+	}
+	return lockConfigDir(filepath.Dir(a.cfgPath))
+}
+
 // reloadIfChanged picks up a password changed by `mydesk -set-password`
 // while the server is running, and ends all existing sessions if it did.
-func (a *authManager) reloadIfChanged() {
+// Call with loginMu and the file lock held. A failed read is retried on the
+// next call (the time stamp is only taken after a good load).
+func (a *authManager) reloadIfChanged() error {
 	mt := a.configMTime()
 	if mt.IsZero() || mt.Equal(a.cfgMTime) {
-		return
+		return nil
 	}
-	a.cfgMTime = mt
 	c, err := loadConfig(filepath.Dir(a.cfgPath))
 	if err != nil {
-		return
+		return err
 	}
+	a.cfgMTime = mt
 	cur := a.config()
 	if !c.hasPassword() { // a file without a password never removes the current one
 		c.PassHash, c.Salt, c.Iter = cur.PassHash, cur.Salt, cur.Iter
@@ -103,8 +122,10 @@ func (a *authManager) reloadIfChanged() {
 		// `mydesk -set-password` already drops these; a hand-edited file may not.
 		if kept := dropPasswordTrust(c.Trusted); len(kept) != len(c.Trusted) {
 			c.Trusted = kept
-			if err := c.save(); err == nil {
-				a.cfgMTime = a.configMTime()
+			if !a.readOnly { // the desktop helper: the service drops them in the file
+				if err := c.save(); err == nil {
+					a.cfgMTime = a.configMTime()
+				}
 			}
 		}
 	}
@@ -120,6 +141,20 @@ func (a *authManager) reloadIfChanged() {
 	if a.onTrustChange != nil && trustChanged(cur, *c) {
 		go a.onTrustChange() // callers hold loginMu; telling viewers may take a while
 	}
+	return nil
+}
+
+// refresh reloads the config now if another process changed it (the
+// service, before it decides a trusted-device sign-in).
+func (a *authManager) refresh() {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+	unlock, err := a.fileLock()
+	if err != nil {
+		return
+	}
+	defer unlock()
+	_ = a.reloadIfChanged()
 }
 
 // notifySecurityChange fires onSecurityChange if the password was set,
@@ -157,10 +192,25 @@ func (a *authManager) update(fn func(c *Config) error) error {
 func (a *authManager) apply(fn func(c *Config) error) (old, cur Config, err error) {
 	a.loginMu.Lock()
 	defer a.loginMu.Unlock()
+	if a.readOnly {
+		old = a.config()
+		return old, old, errReadOnlyConfig
+	}
+	// The file lock keeps other processes (`mydesk -machine ...`) out from
+	// this reload until the time stamp of our own save is taken.
+	unlock, err := a.fileLock()
+	if err != nil {
+		old = a.config()
+		return old, old, err
+	}
+	defer unlock()
 	// Pick up a change another process made (`mydesk -set-password`) before
 	// saving over it; the 3 s watch could otherwise lose a password change
 	// to a background write (history, last_used, an expiry purge).
-	a.reloadIfChanged()
+	if err := a.reloadRetry(); err != nil {
+		old = a.config()
+		return old, old, err // never save over a file we could not read
+	}
 	old = a.config()
 	c := old
 	if err := fn(&c); err != nil {
@@ -185,6 +235,33 @@ func (a *authManager) apply(fn func(c *Config) error) (old, cur Config, err erro
 	return old, c, nil
 }
 
+// reloadNow re-reads the config file even if its time stamp looks unchanged
+// (the desktop helper, right after the service changed it).
+func (a *authManager) reloadNow() {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+	unlock, err := a.fileLock()
+	if err != nil {
+		return // the 3 s watch tries again
+	}
+	defer unlock()
+	a.cfgMTime = time.Time{}
+	_ = a.reloadRetry() // on failure the 3 s watch tries again
+}
+
+// reloadRetry is reloadIfChanged, tried a few times: a reader (antivirus)
+// can briefly keep the file from being read.
+func (a *authManager) reloadRetry() error {
+	var err error
+	for i := 0; i < 5; i++ {
+		if err = a.reloadIfChanged(); err == nil {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return err
+}
+
 // watchConfig applies password changes made while the server runs
 // (`mydesk -set-password` in another window) within a few seconds.
 func (a *authManager) watchConfig(ctx context.Context) {
@@ -195,9 +272,7 @@ func (a *authManager) watchConfig(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			a.loginMu.Lock()
-			a.reloadIfChanged()
-			a.loginMu.Unlock()
+			a.refresh()
 		}
 	}
 }

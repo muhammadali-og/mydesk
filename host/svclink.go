@@ -7,23 +7,42 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 )
 
 // ctrlMsg is a control message on stream 0.
 //
-//	service -> helper: ask {rid,name,ip}, status {connected,error}
-//	helper -> service: answer {rid,action}, sas
+//	service -> helper: ask {rid,name,ip,device_id,trust}, status {connected,error},
+//	                   reply {rid,ok,found,error}
+//	helper -> service: answer {rid,action,trust_days}, sas,
+//	                   untrust {rid,key}, untrust_all {rid}, history_clear {rid}
+//
+// The service is the only writer of the machine config (B3b): the helper's
+// control window may only reduce access, and does so through the service.
 type ctrlMsg struct {
 	T         string `json:"t"`
 	Rid       string `json:"rid,omitempty"`
 	Name      string `json:"name,omitempty"`
 	IP        string `json:"ip,omitempty"`
-	Action    string `json:"action,omitempty"`
+	DeviceID  string `json:"device_id,omitempty"`  // ask: the verified device of the request
+	Trust     bool   `json:"trust,omitempty"`      // ask: offer trust durations
+	Action    string `json:"action,omitempty"`     // answer
+	TrustDays int    `json:"trust_days,omitempty"` // answer: 0, 1, 7, 30, 90 or -1 (no expiry)
+	Key       string `json:"key,omitempty"`        // untrust: trustKey of the entry
+	OK        bool   `json:"ok,omitempty"`         // reply
+	Found     bool   `json:"found,omitempty"`      // reply to untrust: the entry existed
 	Connected bool   `json:"connected,omitempty"`
 	Error     string `json:"error,omitempty"`
+	Brokers   int    `json:"brokers,omitempty"` // status: P2P brokers the service is connected to
+	Total     int    `json:"total,omitempty"`   // status: P2P brokers it tries
 }
+
+// serviceOpTimeout bounds a helper -> service config change.
+const serviceOpTimeout = 5 * time.Second
+
+var errServiceUnreachable = errors.New("The MyDesk service is not reachable right now. Try again in a moment.")
 
 // rawChannel is the client side of a forwarded session (*secureChannel).
 type rawChannel interface {
@@ -48,17 +67,17 @@ type svcLink struct {
 
 	mu      sync.Mutex
 	pc      *pipeConn
-	asks    map[string]chan string
+	asks    map[string]chan ctrlMsg
 	lastSAS time.Time
 }
 
 func newSvcLink(srv *server, sas func() error) *svcLink {
-	return &svcLink{srv: srv, sas: sas, asks: map[string]chan string{}}
+	return &svcLink{srv: srv, sas: sas, asks: map[string]chan ctrlMsg{}}
 }
 
 // attach makes pc the current helper connection. Call before pc.run.
 func (l *svcLink) attach(pc *pipeConn) {
-	pc.onCtrl = l.handleCtrl
+	pc.onCtrl = func(b []byte) { l.handleCtrl(pc, b) }
 	l.mu.Lock()
 	l.pc = pc
 	l.mu.Unlock()
@@ -79,7 +98,7 @@ func (l *svcLink) current() *pipeConn {
 }
 
 // handleCtrl runs on the pipe reader and must not block.
-func (l *svcLink) handleCtrl(b []byte) {
+func (l *svcLink) handleCtrl(pc *pipeConn, b []byte) {
 	var m ctrlMsg
 	if json.Unmarshal(b, &m) != nil {
 		return
@@ -91,9 +110,13 @@ func (l *svcLink) handleCtrl(b []byte) {
 		l.mu.Unlock()
 		if ch != nil {
 			select {
-			case ch <- m.Action:
+			case ch <- m:
 			default:
 			}
+		}
+	case "untrust", "untrust_all", "history_clear":
+		if m.Rid != "" {
+			go l.configOp(pc, m)
 		}
 	case "sas":
 		l.mu.Lock()
@@ -114,14 +137,64 @@ func (l *svcLink) handleCtrl(b []byte) {
 	}
 }
 
+// configOp performs a config change the helper's control window asked for.
+// Only reductions exist here: removing trust, clearing the history.
+func (l *svcLink) configOp(pc *pipeConn, m ctrlMsg) {
+	r := ctrlMsg{T: "reply", Rid: m.Rid}
+	var err error
+	switch m.T {
+	case "untrust":
+		if !trustKeyRe.MatchString(m.Key) {
+			err = errors.New("bad key")
+			break
+		}
+		r.Found, err = l.srv.removeTrusted(m.Key)
+	case "untrust_all":
+		err = l.srv.clearTrusted()
+	case "history_clear":
+		if err = l.srv.clearHistory(); err == nil {
+			l.srv.logf("connection history cleared from the control window")
+		}
+	}
+	if err != nil {
+		r.Error = err.Error()
+	} else {
+		r.OK = true
+	}
+	_ = pc.sendCtrl(r)
+}
+
+// validTrustDays: the durations the PC user can pick (0 = don't trust).
+func validTrustDays(d int) bool {
+	if d == 0 {
+		return true
+	}
+	_, err := trustUntil(d, time.Time{})
+	return err == nil
+}
+
 // ask lets the helper show the "incoming connection" prompt to the PC user.
-func (l *svcLink) ask(ctx context.Context, name, ip string) string {
+// The service applies its own ask limits first and only then derives the
+// device ID (a slow KDF); with a verified device and trust switched on the
+// prompt also offers to trust it. The returned trust_days is validated
+// here; authAndServe does the grant (B3b).
+func (l *svcLink) ask(ctx context.Context, name, ip string, dev *deviceKey) askAnswer {
+	reject := askAnswer{action: "reject"}
 	pc := l.current()
 	if pc == nil {
-		return "reject"
+		return reject
+	}
+	if !l.srv.asks.admit(ip) {
+		return reject
+	}
+	defer l.srv.asks.release()
+	deviceID, offer := "", false
+	if dev != nil {
+		dev.ensureID()
+		deviceID, offer = dev.id, !l.srv.auth.config().TrustOff
 	}
 	rid := newSID()
-	ch := make(chan string, 1)
+	ch := make(chan ctrlMsg, 1)
 	l.mu.Lock()
 	l.asks[rid] = ch
 	l.mu.Unlock()
@@ -130,21 +203,30 @@ func (l *svcLink) ask(ctx context.Context, name, ip string) string {
 		delete(l.asks, rid)
 		l.mu.Unlock()
 	}()
-	if pc.sendCtrl(ctrlMsg{T: "ask", Rid: rid, Name: name, IP: ip}) != nil {
-		return "reject"
+	if pc.sendCtrl(ctrlMsg{T: "ask", Rid: rid, Name: name, IP: ip, DeviceID: deviceID, Trust: offer}) != nil {
+		return reject
 	}
 	t := time.NewTimer(approvalTimeout + 5*time.Second)
 	defer t.Stop()
 	select {
-	case a := <-ch:
-		if a == "accept" || a == "view" {
-			return a
+	case m := <-ch:
+		if m.Action != "accept" && m.Action != "view" {
+			return reject
 		}
+		ans := askAnswer{action: m.Action}
+		switch {
+		case m.TrustDays == 0:
+		case !offer || !validTrustDays(m.TrustDays):
+			l.srv.logf("ignored trust_days %d from the desktop helper for %s (%s)", m.TrustDays, name, ip)
+		default:
+			ans.trustDays = m.TrustDays
+		}
+		return ans
 	case <-t.C:
 	case <-ctx.Done():
 	case <-pc.closed:
 	}
-	return "reject"
+	return reject
 }
 
 // forward carries an authenticated session between the client's encrypted
@@ -154,7 +236,7 @@ func (l *svcLink) forward(ctx context.Context, ch rawChannel, info sessionInfo) 
 	var st *pipeStream
 	var err error
 	if pc != nil {
-		st, err = pc.open(info)
+		st, err = pc.open(info.toWire())
 	}
 	if pc == nil || err != nil {
 		b, _ := json.Marshal(map[string]string{"t": "error", "msg": "The desktop of this PC is not available right now. Try again in a moment."})
@@ -204,18 +286,106 @@ func (l *svcLink) statusLoop(ctx context.Context, rv *rendezvous) {
 		}
 		if pc := l.current(); pc != nil {
 			ok, e := rv.status()
-			_ = pc.sendCtrl(ctrlMsg{T: "status", Connected: ok, Error: e})
+			m := ctrlMsg{T: "status", Connected: ok, Error: e}
+			if l.srv.p2p != nil { // serverless reachability, which only the service has
+				m.Brokers, m.Total, _ = l.srv.p2p.status()
+			}
+			_ = pc.sendCtrl(m)
 		}
 	}
 }
 
 // ---------- helper side ----------
 
+// toWire fills the fields the pipe's session-open message carries for a
+// verified device: its ID, key and what the viewer was told in auth_ok.
+func (info sessionInfo) toWire() sessionInfo {
+	info.DeviceID, info.DevicePub, info.TrustSent = "", "", nil
+	if d := info.device; d != nil {
+		ts := info.trustSent
+		info.DeviceID, info.DevicePub, info.TrustSent = d.id, d.pub, &ts
+	}
+	return info
+}
+
+// fromWire rebuilds the device key from a session-open message (helper), so
+// the session card shows its trust and trust changes reach the viewer.
+func (info sessionInfo) fromWire() sessionInfo {
+	info.device, info.trustSent = nil, -1
+	if info.DevicePub == "" {
+		return info
+	}
+	spki, err := b64.DecodeString(info.DevicePub)
+	if err != nil || len(spki) == 0 || len(spki) > maxDevicePubLen {
+		return info
+	}
+	info.device = &deviceKey{pub: b64.EncodeToString(spki), spki: spki, id: info.DeviceID}
+	if info.TrustSent != nil {
+		info.trustSent = *info.TrustSent
+	}
+	return info
+}
+
+// helperOps sends the control window's config changes to the service and
+// waits for its replies.
+type helperOps struct {
+	pc      *pipeConn
+	mu      sync.Mutex
+	pending map[string]chan ctrlMsg
+}
+
+func (h *helperOps) deliver(m ctrlMsg) {
+	h.mu.Lock()
+	ch := h.pending[m.Rid]
+	h.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- m:
+		default:
+		}
+	}
+}
+
+// do runs op ("untrust" with key, "untrust_all", "history_clear") in the
+// service; found reports whether an untrusted entry existed.
+func (h *helperOps) do(op, key string) (found bool, err error) {
+	rid := newSID()
+	ch := make(chan ctrlMsg, 1)
+	h.mu.Lock()
+	h.pending[rid] = ch
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.pending, rid)
+		h.mu.Unlock()
+	}()
+	if h.pc.sendCtrl(ctrlMsg{T: op, Rid: rid, Key: key}) != nil {
+		return false, errServiceUnreachable
+	}
+	t := time.NewTimer(serviceOpTimeout)
+	defer t.Stop()
+	select {
+	case m := <-ch:
+		if !m.OK {
+			if m.Error == "" {
+				m.Error = "the service refused the change"
+			}
+			return false, errors.New(m.Error)
+		}
+		return m.Found, nil
+	case <-t.C:
+	case <-h.pc.closed:
+	}
+	return false, errServiceUnreachable
+}
+
 // serveHelperConn runs sessions handed over by the service until the pipe
 // closes.
 func serveHelperConn(ctx context.Context, srv *server, pc *pipeConn) error {
+	ops := &helperOps{pc: pc, pending: map[string]chan ctrlMsg{}}
 	pc.onOpen = func(st *pipeStream, info sessionInfo) {
 		defer st.Close()
+		info = info.fromWire()
 		info.Name, info.Relay = cleanName(info.Name), true
 		srv.runSession(ctx, st, info)
 	}
@@ -227,15 +397,23 @@ func serveHelperConn(ctx context.Context, srv *server, pc *pipeConn) error {
 		switch m.T {
 		case "ask":
 			go func() {
-				ans := srv.askUser(ctx, cleanName(m.Name), m.IP)
-				_ = pc.sendCtrl(ctrlMsg{T: "answer", Rid: m.Rid, Action: ans})
+				ans := srv.askRemote(ctx, cleanName(m.Name), cleanAddr(m.IP), m.DeviceID, m.Trust)
+				r := ctrlMsg{T: "answer", Rid: m.Rid, Action: ans.action}
+				if ans.action != "reject" {
+					r.TrustDays = ans.trustDays
+				}
+				_ = pc.sendCtrl(r)
 			}()
+		case "reply":
+			ops.deliver(m)
 		case "status":
 			if srv.rv != nil {
 				srv.rv.setStatus(m.Connected, m.Error)
 			}
+			srv.p2pMirror.Store(int64(max(m.Brokers, 0))<<32 | int64(max(m.Total, 0)))
 		}
 	}
 	srv.sas = func() error { return pc.sendCtrl(ctrlMsg{T: "sas"}) }
+	srv.setServiceOp(ops.do)
 	return pc.run()
 }

@@ -111,6 +111,7 @@ Afterwards:
 | Open the control window | `mydesk.exe -ui` (or just `mydesk.exe`: it notices the service and opens its window) |
 | Set the unattended password | elevated: `mydesk.exe -machine -set-password` |
 | Change the name (or the optional relay server) | elevated: `mydesk.exe -machine -name "Home PC"` (`-server …`, `-server-key …`) |
+| Trusted devices | Trust a device in the MyDesk prompt on the PC when you allow it (pick 1, 7 or 30 days, or Always). Elevated: `mydesk.exe -machine -trusted` lists them, `-untrust <device ID or key>`, `-untrust-all`, `-trust on\|off`, `-trust-remember on\|off` (`-trust-remember-days 7\|30\|90\|0`) |
 | Remove | elevated: `mydesk.exe -service uninstall` (settings stay in `C:\ProgramData\MyDesk`; delete that folder to forget the ID) |
 | Logs | `C:\ProgramData\MyDesk\service.log`, `helper.log` |
 
@@ -119,6 +120,7 @@ How it works: the service (SYSTEM, session 0) holds the device key and does the 
 Notes:
 * The control window can't change the password or other settings in service mode; they're machine-wide and need `-machine`.
 * Incoming requests are **allowed only in the MyDesk prompt box**. It belongs to SYSTEM, so other programs on the PC can't click it. The control window can reject requests, chat, disconnect and reduce a session's permissions, but not grant them.
+* **Trusted devices** reconnect with no prompt and no password, even at the sign-in screen. Only the MyDesk prompt on the PC or an administrator can grant trust. The control window can remove trusted devices (and Disconnect removes that device's trust), but can't add any.
 * Remote **file access runs as the signed-in Windows user**, never as SYSTEM, so it's unavailable while nobody is signed in.
 * The viewer's **Ctrl+Alt+Del** button (or pressing Ctrl+Alt+Del in the viewer) sends the real secure attention sequence.
 * If you used the user-mode autostart, remove it: `.\scripts\uninstall-autostart.ps1`. A user-mode copy started while the service runs just opens the service's window.

@@ -4,7 +4,7 @@ import { $, el, toast } from './util.js';
 import {
   viewModel, fmtDuration, countdownLeft, countdownFraction, permSummary, validatePassword, fmtHostId,
   TRUST_REQUEST_CHOICES, TRUST_SESSION_CHOICES, REMEMBER_DAYS_CHOICES, TRUST_ALWAYS_WARNING, normTrustDays, fmtExpiry, fmtLastUsed,
-  trustOffer, TRUST_OFF_HINT, disconnectPrompt,
+  trustOffer, TRUST_OFF_HINT, TRUST_PROMPT_HINT, disconnectPrompt,
 } from './hostbridge.js';
 
 const POLL_MS = 1000;
@@ -251,8 +251,9 @@ export function initHost(bridge, hooks) {
       }
       return box;
     }
-    const offer = trustOffer(vm.trust, x.deviceId);
+    const offer = trustOffer(vm.trust, x.deviceId, vm.managed);
     if (offer === 'off') return el('p', { class: 'note', text: TRUST_OFF_HINT });   // hosts refuse grants while switched off
+    if (offer === 'prompt') return el('p', { class: 'note', text: TRUST_PROMPT_HINT }); // service mode: no card trust
     if (offer !== 'offer' || !can('trustSession')) return null;
     const open = el('button', { type: 'button', class: 'btn small', text: 'Trust this device…', 'aria-expanded': 'false' });
     const sel = el('select', { 'aria-label': 'Trust ' + x.name + ' for' });
@@ -284,6 +285,10 @@ export function initHost(bridge, hooks) {
     $('trustCard').hidden = !t.supported;
     if (!t.supported) return;
     const locked = lockedSettings();
+    $('tdManaged').hidden = !vm.managed;
+    $('tdEmpty').textContent = vm.managed
+      ? 'No trusted devices. A device can be trusted in the MyDesk prompt on this PC when you allow its request.'
+      : 'No trusted devices. You can trust a device when you accept its request, or from its card under Sessions.';
     const en = $('tdEnabled'), rem = $('tdRemember'), days = $('tdRememberDays');
     if (!trustBusy) {
       if (document.activeElement !== en) en.checked = t.enabled;
@@ -497,12 +502,12 @@ export function initHost(bridge, hooks) {
       $('reqReject').focus();
     }
     // re-checked on every poll: "Allow trusted devices" can be switched while the request is up
-    const offer = trustOffer(vm.trust, p.deviceId);
+    const offer = trustOffer(vm.trust, p.deviceId, vm.managed);
     const row = $('reqTrustRow');
     if (offer !== 'offer' && !row.hidden) { $('reqTrust').value = '0'; $('reqTrust').dataset.prev = '0'; }
     row.hidden = offer !== 'offer';
-    $('reqTrustOff').hidden = offer !== 'off';
-    $('reqTrustOff').textContent = offer === 'off' ? TRUST_OFF_HINT : '';
+    $('reqTrustOff').hidden = offer !== 'off' && offer !== 'prompt';
+    $('reqTrustOff').textContent = offer === 'off' ? TRUST_OFF_HINT : offer === 'prompt' ? TRUST_PROMPT_HINT : '';
     updateCountdown();
   }
   function closeModal() {

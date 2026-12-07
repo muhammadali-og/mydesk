@@ -137,7 +137,13 @@ type sessionInfo struct {
 	Perm  perms
 	link  *resumeLink // resume ticket issued for this session; nil when not offered
 
-	// trusted devices (trust.go); unexported, so never sent to the desktop helper
+	// Service mode: the verified device as the pipe's session-open message
+	// carries it to the desktop helper (toWire/fromWire in svclink.go).
+	DeviceID  string `json:"device_id,omitempty"`
+	DevicePub string `json:"device_pub,omitempty"` // base64 SPKI DER
+	TrustSent *int64 `json:"trust_sent,omitempty"` // trust in auth_ok; nil = not trusted
+
+	// trusted devices (trust.go); unexported, so sent to the helper only as above
 	device    *deviceKey // verified device key of the viewer; nil if none
 	trustSent int64      // trust the viewer was told in auth_ok (-1 = not trusted)
 	pwLineage bool       // approved through the password (see grant.password): card trust is via "password"
@@ -479,6 +485,9 @@ func (ss *session) handleClipboard(m *clientMsg) {
 }
 
 func (ss *session) handleInput(m *clientMsg) {
+	if promptDesktopActive() {
+		return // the PC user is answering a MyDesk prompt: no remote input, no Ctrl+Alt+Del
+	}
 	if m.T == "action" && m.A == "cad" {
 		ss.ctrlAltDel()
 		return
@@ -582,12 +591,13 @@ func (ss *session) waitForSlot() bool {
 
 func (ss *session) captureLoop() {
 	var (
-		capt     *capturer
-		enc      *encoder
-		seq      uint32
-		secure   bool
-		lastSec  time.Time
-		failures int
+		capt      *capturer
+		enc       *encoder
+		seq       uint32
+		secure    bool
+		prompting bool
+		lastSec   time.Time
+		failures  int
 	)
 	// Service mode: capture from whichever desktop has the input. The thread
 	// stays locked so the desktop it is attached to stays with this loop.
@@ -666,6 +676,21 @@ func (ss *session) captureLoop() {
 		ss.mu.Unlock()
 		frameGap := time.Second / time.Duration(st.FPS)
 		start := time.Now()
+
+		// The trust prompt's private desktop is never captured (nor followed).
+		if p := promptDesktopActive(); p != prompting {
+			prompting = p
+			msg := ""
+			if p {
+				msg = promptPausedMsg
+			}
+			ss.sendJSON(map[string]string{"t": "status", "msg": msg})
+			ss.forceKey.Store(true)
+		}
+		if prompting {
+			sleepCtx(ss.ctx, 300*time.Millisecond)
+			continue
+		}
 
 		if desk != nil {
 			// follow the input desktop (Default <-> Winlogon) instead of pausing

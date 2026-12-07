@@ -65,7 +65,8 @@ func (d *deskFollower) sync() (name string, changed bool) {
 		return d.name, false
 	}
 	n := desktopName(h)
-	if n != "" && n == d.name {
+	if (n != "" && n == d.name) || isPromptDesktop(n) {
+		// never attach to the trust prompt's private desktop (securedesk_windows.go)
 		pCloseDesktop.Call(h)
 		return n, false
 	}
@@ -97,31 +98,36 @@ func (d *deskFollower) release() bool {
 
 var (
 	inputOnce sync.Once
-	inputJobs chan func()
+	inputJobs chan func(blocked bool)
 )
 
 // onInputDesktop runs f (input injection) on a dedicated thread attached to
 // the current input desktop. In user mode f simply runs on the caller.
+// Input is dropped while the input desktop is a trust prompt's.
 func onInputDesktop(f func()) {
 	if !followInputDesktop {
-		f()
+		if !promptDesktopActive() {
+			f()
+		}
 		return
 	}
 	inputOnce.Do(func() {
-		inputJobs = make(chan func())
+		inputJobs = make(chan func(bool))
 		go func() {
 			runtime.LockOSThread() // for the life of the process
 			d := newDeskFollower()
 			for job := range inputJobs {
-				d.sync()
-				job()
+				name, _ := d.sync()
+				job(isPromptDesktop(name) || promptDesktopActive())
 			}
 		}()
 	})
 	done := make(chan struct{})
-	inputJobs <- func() {
+	inputJobs <- func(blocked bool) {
 		defer close(done)
-		f()
+		if !blocked {
+			f()
+		}
 	}
 	<-done
 }

@@ -550,9 +550,9 @@ func TestTrustInteractiveThenDeviceE2E(t *testing.T) {
 	cp.Close()
 	waitNoSessions(t, s)
 
-	s.askHook = func(context.Context, string, string) string {
+	s.askHook = func(context.Context, string, string, *deviceKey) askAnswer {
 		t.Error("a trusted device must not be prompted for")
-		return "reject"
+		return askAnswer{action: "reject"}
 	}
 	r, _, cp = dialAuth(ctx, t, s, "Evil Name", authMsgFor(t, "device", dev, nil))
 	defer cp.Close()
@@ -957,23 +957,35 @@ func TestTrustResumeKeepsDeviceE2E(t *testing.T) {
 	}
 }
 
-// Service mode forwards sessions to the desktop helper, whose control
-// window may never grant: device auth is not offered there.
-func TestTrustNotOfferedInForwardMode(t *testing.T) {
+// Service mode forwards sessions to the desktop helper. Device auth is
+// offered there (the service runs it and does every grant, B3b); session
+// resume is not.
+func TestTrustForwardModeOffersDeviceNotResume(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	s, _ := newTrustServer(t, options{})
-	s.forwardSession = func(context.Context, rawChannel, sessionInfo) {}
+	forwarded := make(chan sessionInfo, 1)
+	s.forwardSession = func(_ context.Context, _ rawChannel, info sessionInfo) { forwarded <- info }
 	dev := newDevice(t)
 	s.grantTrust(keyOf(dev), "Phone", fullPerms, 0, viaSession, nil)
-	s.auth.update(func(c *Config) error { c.TrustRemember = true; return nil })
-	if ai := s.helloAuth(s.auth.config()); ai.Device || ai.Remember {
+	if ai := s.helloAuth(s.auth.config()); !ai.Device || ai.Remember || ai.Resume {
 		t.Fatalf("forward mode hello: %+v", ai)
 	}
-	r, _, cp := dialAuth(ctx, t, s, "Phone", authMsgFor(t, "device", dev, nil))
-	cp.Close()
-	if r.T != "auth_fail" || r.Reason != "unavailable" {
+	s.auth.update(func(c *Config) error { c.TrustRemember = true; return nil })
+	if ai := s.helloAuth(s.auth.config()); !ai.Device || !ai.Remember || ai.Resume {
+		t.Fatalf("forward mode hello with remember: %+v", ai)
+	}
+	r, _, cp := dialAuth(ctx, t, s, "Evil", authMsgFor(t, "device", dev, nil))
+	defer cp.Close()
+	if r.T != "auth_ok" || r.Trusted == nil || r.Trusted.Until != 0 || r.Resume != "" {
 		t.Fatalf("forward-mode device auth: %+v", r)
+	}
+	info := <-forwarded
+	if info.Name != "Phone" || info.device == nil || info.device.id != deriveID(dev.spki) || info.trustSent != 0 {
+		t.Fatalf("forwarded info: %+v", info)
+	}
+	if w := info.toWire(); w.DeviceID != info.device.id || w.DevicePub != info.device.pub || w.TrustSent == nil || *w.TrustSent != 0 {
+		t.Fatalf("wire info: %+v", w)
 	}
 }
 
@@ -981,11 +993,11 @@ func TestTrustManagedControlWindowCannotGrant(t *testing.T) {
 	s, _ := newTrustServer(t, options{})
 	s.managed = true
 	ui := trustUI(s)
+	// Remove / Remove all are allowed there (they only reduce access; see
+	// TestServiceTrustE2E, where the service performs them).
 	for p, body := range map[string]string{
-		"/ui/api/sessions/x/trust":                `{"days":7}`,
-		"/ui/api/trusted/0123456789abcdef/remove": ``,
-		"/ui/api/trusted/clear":                   ``,
-		"/ui/api/settings":                        `{"trust_remember":true}`,
+		"/ui/api/sessions/x/trust": `{"days":7}`,
+		"/ui/api/settings":         `{"trust_remember":true}`,
 	} {
 		if c, _ := uiCall(t, ui, http.MethodPost, p, body); c != http.StatusForbidden {
 			t.Errorf("%s: %d, want 403", p, c)

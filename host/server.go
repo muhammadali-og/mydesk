@@ -38,6 +38,8 @@ type server struct {
 	logger   *log.Logger
 	active   atomic.Int32 // open LAN WebSocket sessions
 	incoming atomic.Int32 // relay connections being handled
+	// service-mode helper: the service's P2P broker counts (connected<<32 | total), for the control window
+	p2pMirror atomic.Int64
 
 	ident   *identity   // device key (ID is bound to it on the server)
 	p2pID   string      // serverless 10-digit ID derived from ident
@@ -50,11 +52,14 @@ type server struct {
 
 	// Service mode (service_windows.go, helper_windows.go). All nil/false in
 	// the normal user-mode run.
-	managed        bool                                                       // settings change only via an elevated `mydesk -machine ...`
-	forwardSession func(ctx context.Context, ch rawChannel, info sessionInfo) // service: run sessions in the desktop helper
-	askHook        func(ctx context.Context, name, ip string) string          // service: the helper asks the PC user
-	sas            func() error                                               // helper: Ctrl+Alt+Del through the service
-	userFS         func() (fsWorker, error)                                   // helper: file access as the signed-in user
+	managed        bool                                                                 // settings change only via an elevated `mydesk -machine ...`
+	forwardSession func(ctx context.Context, ch rawChannel, info sessionInfo)           // service: run sessions in the desktop helper
+	askHook        func(ctx context.Context, name, ip string, dev *deviceKey) askAnswer // service: the helper asks the PC user
+	sas            func() error                                                         // helper: Ctrl+Alt+Del through the service
+	userFS         func() (fsWorker, error)                                             // helper: file access as the signed-in user
+
+	opMu      sync.Mutex
+	serviceOp func(op, key string) (found bool, err error) // helper: config changes go to the service (svclink.go)
 
 	resume  *resumeStore    // session-resume tickets (resume.go)
 	devFail *failLogLimiter // failed device auths are logged once a minute per address (trust.go)
@@ -76,18 +81,33 @@ func newServer(auth *authManager, opts options, logger *log.Logger) *server {
 	return s
 }
 
-// helloAuth is what the host hello advertises. Session resume and trusted
-// devices are not offered where sessions are forwarded to the desktop
-// helper (Windows service mode): there the only grant paths would be the
-// user-run control window, which may never grant (see askUser).
+// helloAuth is what the host hello advertises. Session resume is not offered
+// where sessions are forwarded to the desktop helper (Windows service mode);
+// trusted devices are, with the service doing device auth and every grant
+// itself (B3b "Trusted devices in service mode").
 func (s *server) helloAuth(cfg Config) authInfo {
 	local := s.forwardSession == nil
-	ai := authInfo{Password: cfg.hasPassword(), Interactive: !cfg.NoInteractive, Resume: local, Device: local}
+	ai := authInfo{Password: cfg.hasPassword(), Interactive: !cfg.NoInteractive, Resume: local, Device: true}
 	if ai.Password {
 		ai.Salt, ai.Iter = b64.EncodeToString(cfg.Salt), cfg.Iter
 	}
 	ai.Remember = ai.Device && cfg.TrustRemember && !cfg.TrustOff
 	return ai
+}
+
+// setServiceOp makes config changes of the control window go through the
+// service (desktop helper; the service is the only writer of the machine
+// config).
+func (s *server) setServiceOp(op func(op, key string) (bool, error)) {
+	s.opMu.Lock()
+	s.serviceOp = op
+	s.opMu.Unlock()
+}
+
+func (s *server) getServiceOp() func(op, key string) (bool, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	return s.serviceOp
 }
 
 func (s *server) deviceName() string {

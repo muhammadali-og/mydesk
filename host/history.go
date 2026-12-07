@@ -48,6 +48,20 @@ func addHistory(h []historyEntry, e historyEntry) []historyEntry {
 	return out
 }
 
+// clearHistory empties the incoming connection history (in the desktop
+// helper through the service).
+func (s *server) clearHistory() error {
+	if op := s.getServiceOp(); op != nil {
+		_, err := op("history_clear", "")
+		s.auth.reloadNow()
+		return err
+	}
+	return s.auth.update(func(c *Config) error {
+		c.History = nil
+		return nil
+	})
+}
+
 // recordHistory persists a successful incoming connection.
 func (s *server) recordHistory(from, name, mode string, viewOnly bool) {
 	e := historyEntry{ID: parseFromID(from), Name: name, TS: time.Now().Unix(), Mode: mode, ViewOnly: viewOnly}

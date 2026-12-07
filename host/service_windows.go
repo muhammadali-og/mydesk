@@ -159,19 +159,25 @@ func openLogFile(path string) (*log.Logger, io.Closer, error) {
 	return log.New(f, "", log.LstdFlags), f, nil
 }
 
-// ensureIdentity loads the device key or creates and saves a new one.
-func ensureIdentity(cfg *Config) (*identity, error) {
-	if len(cfg.IdentityKey) > 0 {
-		return identityFromPKCS8(cfg.IdentityKey)
-	}
-	ident, err := newIdentity()
+// loadWithIdentity loads the config in dir, creating and saving the device
+// key first if there is none (locked, see updateConfigFile).
+func loadWithIdentity(dir string) (*Config, *identity, error) {
+	cfg, err := updateConfigFile(dir, func(c *Config) (bool, error) {
+		if len(c.IdentityKey) > 0 {
+			return false, nil
+		}
+		ident, err := newIdentity()
+		if err != nil {
+			return false, err
+		}
+		c.IdentityKey, err = ident.pkcs8()
+		return err == nil, err
+	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if cfg.IdentityKey, err = ident.pkcs8(); err != nil {
-		return nil, err
-	}
-	return ident, cfg.save()
+	ident, err := identityFromPKCS8(cfg.IdentityKey)
+	return cfg, ident, err
 }
 
 // ---------- service control manager ----------
@@ -232,11 +238,7 @@ func runServiceHost(ctx context.Context) error {
 }
 
 func hostService(ctx context.Context, dir string, logger *log.Logger) error {
-	cfg, err := loadConfig(dir)
-	if err != nil {
-		return err
-	}
-	ident, err := ensureIdentity(cfg)
+	cfg, ident, err := loadWithIdentity(dir)
 	if err != nil {
 		return fmt.Errorf("identity: %w", err)
 	}
@@ -641,9 +643,18 @@ func importUserConfig(dir string) (string, error) {
 	// password must not travel from there into the SYSTEM service: it is set
 	// again with an elevated `mydesk -machine -set-password`.
 	c.PassHash, c.Salt, c.Iter = nil, nil, 0
-	// The same goes for trusted devices: none may come from a user-writable file.
-	c.Trusted, c.TrustRemember = nil, false
+	// The same goes for trusted devices and their settings: none may come
+	// from a user-writable file (an admin sets them with -machine -trust...).
+	c.Trusted, c.TrustRemember, c.TrustRememberDays, c.TrustOff = nil, false, nil, false
 	c.path = dst
+	unlock, err := lockConfigDir(dir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if _, err := os.Stat(dst); err == nil {
+		return "", nil // created meanwhile
+	}
 	if err := c.save(); err != nil {
 		return "", err
 	}

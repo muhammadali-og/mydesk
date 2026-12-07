@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
 	"runtime"
 	"strings"
@@ -19,7 +20,8 @@ const (
 	maxPendingAsks    = 3
 	askLimitPerMinute = 3
 	askGlobalPerMin   = 8
-	maxIncoming       = 8 // concurrent relay handshakes/sessions being set up
+	maxIncoming       = 8           // concurrent relay handshakes/sessions being set up
+	minPromptTime     = time.Second // a native box is not shown with less time left
 )
 
 // pendingAsk is an interactive "request access" waiting for the PC user.
@@ -28,6 +30,7 @@ type pendingAsk struct {
 	name     string
 	ip       string
 	deviceID string // verified device key of the request ("" if none)
+	offer    bool   // the PC user may also trust that device (native prompt shows durations)
 	expires  time.Time
 	answer   chan askAnswer
 }
@@ -82,9 +85,12 @@ func (a *approvals) get(rid string) *pendingAsk {
 	return a.pending[rid]
 }
 
+// cleanName makes a name safe to show (prompts, control window, history):
+// no control or format characters (bidi overrides, zero-width), no line or
+// paragraph separators, at most 64 characters.
 func cleanName(s string) string {
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return -1
 		}
 		return r
@@ -119,10 +125,46 @@ func (s *server) askUserDevice(ctx context.Context, name, ip string, dev *device
 		dev.ensureID()
 		deviceID = dev.id
 	}
+	return s.askAdmitted(ctx, name, ip, deviceID, deviceID != "" && !s.auth.config().TrustOff)
+}
+
+// promptAddr is the address to show in a prompt: only a real IP address
+// ("p2p" is a transport marker; the text comes from the server).
+func promptAddr(ip string) string {
+	if net.ParseIP(ip) == nil {
+		return ""
+	}
+	return ip
+}
+
+// cleanAddr keeps an address from the service for the control window: an
+// IP address, "p2p", or "unknown".
+func cleanAddr(ip string) string {
+	if ip == "p2p" || net.ParseIP(ip) != nil {
+		return ip
+	}
+	return "unknown"
+}
+
+// askRemote is the desktop helper's side of a service ask (svclink.go): the
+// service already applied its own limits and derived the device ID; the
+// helper's limits apply too, as for any prompt it shows.
+func (s *server) askRemote(ctx context.Context, name, ip, deviceID string, offer bool) askAnswer {
+	if !s.asks.admit(ip) {
+		return askAnswer{action: "reject"}
+	}
+	return s.askAdmitted(ctx, name, ip, deviceID, offer && deviceID != "")
+}
+
+// askAdmitted turns a slot reserved by admit into a pending request and
+// waits for the PC user.
+func (s *server) askAdmitted(ctx context.Context, name, ip, deviceID string, offer bool) askAnswer {
+	a := &s.asks
 	a.mu.Lock()
 	a.reserved--
 	now := time.Now()
-	p := &pendingAsk{rid: newSID(), name: name, ip: ip, deviceID: deviceID, expires: now.Add(approvalTimeout), answer: make(chan askAnswer, 1)}
+	p := &pendingAsk{rid: newSID(), name: name, ip: ip, deviceID: deviceID, offer: offer,
+		expires: now.Add(approvalTimeout), answer: make(chan askAnswer, 1)}
 	a.pending[p.rid] = p
 	a.mu.Unlock()
 	defer func() {
@@ -167,33 +209,24 @@ func (a *approvals) admit(ip string) bool {
 	return true
 }
 
+// release gives back a slot reserved by admit that never became a pending
+// request (the service side of a forwarded ask, svclink.go).
+func (a *approvals) release() {
+	a.mu.Lock()
+	a.reserved--
+	a.mu.Unlock()
+}
+
 // waitAnswer shows the pending request p and waits for the PC user.
 func (s *server) waitAnswer(ctx context.Context, p *pendingAsk, name, ip string) askAnswer {
 	reject := askAnswer{action: "reject"}
-	a := &s.asks
 	s.logf("access request from %s (%s)", name, ip)
 	// Service mode: an approved session can reach the sign-in screen and UAC
 	// prompts, so only the prompt owned by the SYSTEM helper may grant it
 	// (UIPI stops the user's own programs from clicking it). The control
 	// window runs as the user and may only reject.
 	if !s.opts.noPrompt && (s.managed || s.ui == nil || !s.ui.ensureVisible(4*time.Second)) {
-		go func() {
-			runtime.LockOSThread() // never unlocked: the thread that owned the box ends with it
-			who := name
-			if ip != "" && ip != "p2p" { // "p2p" is a transport marker, not an address
-				who += " (" + ip + ")"
-			}
-			text := who + " wants to connect to this PC.\n\n" +
-				"Yes  = allow full control\nNo   = allow view only\nCancel = reject"
-			switch messageBoxAsk("MyDesk - incoming connection", text, approvalTimeout) {
-			case askYes:
-				a.resolve(p.rid, "accept")
-			case askNo:
-				a.resolve(p.rid, "view")
-			default:
-				a.resolve(p.rid, "reject")
-			}
-		}()
+		go s.nativePrompt(p, name, ip)
 	}
 	t := time.NewTimer(time.Until(p.expires))
 	defer t.Stop()
@@ -204,6 +237,54 @@ func (s *server) waitAnswer(ctx context.Context, p *pendingAsk, name, ip string)
 		return reject
 	case <-ctx.Done():
 		return reject
+	}
+}
+
+// nativePrompt shows the request in a topmost box on its own locked thread
+// (the thread that owned the box ends with it). With a trust offer it is the
+// task dialog with trust durations (trustprompt_windows.go) on a private
+// desktop (securedesk_windows.go); without one, or if that can't be shown
+// (sign-in/lock screen, errors), the Yes/No/Cancel box, which never trusts.
+func (s *server) nativePrompt(p *pendingAsk, name, ip string) {
+	runtime.LockOSThread() // never unlocked
+	a := &s.asks
+	if time.Until(p.expires) < minPromptTime {
+		return // too late to show a box; the request times out as rejected
+	}
+	if p.offer {
+		// Trust is only offered on the private prompt desktop, out of reach
+		// of remote input and of the user's other programs.
+		var ans askAnswer
+		var perr error
+		err := onPromptDesktop(time.Until(p.expires), func() {
+			ans, perr = trustPrompt(name, ip, p.deviceID, time.Until(p.expires))
+		})
+		if err == nil {
+			err = perr
+		}
+		if err == nil {
+			a.resolveTrust(p.rid, ans.action, ans.trustDays)
+			return
+		}
+		s.logf("trust prompt unavailable (%v); asking without the trust choice", err)
+	}
+	who := name
+	if addr := promptAddr(ip); addr != "" {
+		who += " (" + addr + ")"
+	}
+	text := who + " wants to connect to this PC.\n\n" +
+		"Yes  = allow full control\nNo   = allow view only\nCancel = reject"
+	left := time.Until(p.expires)
+	if left < minPromptTime {
+		return
+	}
+	switch messageBoxAsk("MyDesk - incoming connection", text, left) {
+	case askYes:
+		a.resolve(p.rid, "accept")
+	case askNo:
+		a.resolve(p.rid, "view")
+	default:
+		a.resolve(p.rid, "reject")
 	}
 }
 
@@ -349,7 +430,7 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 		}
 		var ans askAnswer
 		if s.askHook != nil {
-			ans.action = s.askHook(ctx, name, ip)
+			ans = s.askHook(ctx, name, ip, dev) // service: validated there (svclink.go)
 		} else {
 			ans = s.askUserDevice(ctx, name, ip, dev)
 		}
@@ -380,6 +461,7 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			fail("unavailable", 0)
 			return
 		}
+		s.auth.refresh() // a revoke by `mydesk -machine -untrust` must count now, not in 3 s
 		cur := s.auth.config()
 		tag := passwordTag(&cur) // before the lookup: a rotation after it then shows as a change
 		td, ok := s.lookupTrusted(dev)

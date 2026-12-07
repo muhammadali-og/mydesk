@@ -171,6 +171,7 @@
             <button id="tdClear" type="button" class="btn small danger" hidden>Remove all</button>
           </div>
           <p class="note">Trusted devices connect without anyone accepting and without the password. Only trust devices you own.</p>
+          <p id="tdManaged" class="note" hidden>Service mode: an administrator changes these settings with <code>mydesk -machine -trust on|off</code> and <code>-trust-remember on|off</code>. Removing devices always works here.</p>
           <label class="switch-row">
             <span class="switch-text"><b>Allow trusted devices to connect without asking</b><small>Off keeps the list but refuses every trusted device.</small></span>
             <input id="tdEnabled" type="checkbox" role="switch">

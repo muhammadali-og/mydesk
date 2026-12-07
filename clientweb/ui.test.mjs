@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   fmtHostId, fmtDuration, countdownLeft, countdownFraction, onlineStatus, permSummary,
   validatePassword, viewModel, visibleTabs, desktopBridge, androidBridge, detectBridge, MIN_PASSWORD,
-  normTrustDays, fmtExpiry, fmtLastUsed, trustOffer, TRUST_OFF_HINT, disconnectPrompt, TRUST_REQUEST_CHOICES, TRUST_SESSION_CHOICES, REMEMBER_DAYS_CHOICES, TRUST_ALWAYS_WARNING,
+  normTrustDays, fmtExpiry, fmtLastUsed, trustOffer, TRUST_OFF_HINT, TRUST_PROMPT_HINT, disconnectPrompt, TRUST_REQUEST_CHOICES, TRUST_SESSION_CHOICES, REMEMBER_DAYS_CHOICES, TRUST_ALWAYS_WARNING,
 } from './hostbridge.js';
 import { readFileSync } from 'node:fs';
 import { b64decode, mdpDeriveID } from './mdp.js';
@@ -201,6 +201,11 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   const on = viewModel({ trust: { enabled: true } }).trust, off = viewModel({ trust: { enabled: false } }).trust;
   const legacy = viewModel({}).trust;
   assert.equal(trustOffer(on, '1234567890'), 'offer');
+  // service mode: never offered in this window (only the PC's SYSTEM prompt grants trust)
+  assert.equal(trustOffer(on, '1234567890', true), 'prompt');
+  assert.equal(trustOffer(off, '1234567890', true), 'off');
+  assert.equal(trustOffer(on, '', true), 'none');
+  assert.match(TRUST_PROMPT_HINT, /prompt on this PC/);
   assert.equal(trustOffer(off, '1234567890'), 'off');
   assert.equal(trustOffer(on, ''), 'none');
   assert.equal(trustOffer(off, ''), 'none');
