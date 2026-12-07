@@ -25,6 +25,7 @@ var (
 	pSetCursorPos                  = user32.NewProc("SetCursorPos")
 	pGetCursorPos                  = user32.NewProc("GetCursorPos")
 	pSendInput                     = user32.NewProc("SendInput")
+	pGetSystemMetrics              = user32.NewProc("GetSystemMetrics")
 	pSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	pSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
 	pOpenClipboard                 = user32.NewProc("OpenClipboard")
@@ -69,18 +70,26 @@ const (
 	inputMouse    = 0
 	inputKeyboard = 1
 
-	mouseLeftDown   = 0x0002
-	mouseLeftUp     = 0x0004
-	mouseRightDown  = 0x0008
-	mouseRightUp    = 0x0010
-	mouseMiddleDown = 0x0020
-	mouseMiddleUp   = 0x0040
-	mouseWheel      = 0x0800
-	mouseHWheel     = 0x1000
+	mouseMove        = 0x0001
+	mouseVirtualDesk = 0x4000
+	mouseAbsolute    = 0x8000
+	mouseLeftDown    = 0x0002
+	mouseLeftUp      = 0x0004
+	mouseRightDown   = 0x0008
+	mouseRightUp     = 0x0010
+	mouseMiddleDown  = 0x0020
+	mouseMiddleUp    = 0x0040
+	mouseWheel       = 0x0800
+	mouseHWheel      = 0x1000
 
 	keyExtended = 0x0001
 	keyUp       = 0x0002
 	keyUnicode  = 0x0004
+
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCXVirtualScreen = 78
+	smCYVirtualScreen = 79
 
 	cfUnicodeText = 13
 	gmemMoveable  = 0x0002
