@@ -51,6 +51,9 @@ const (
 	wmTrayBalloon = 0x8000 + 2
 	wmTrayClose   = 0x8000 + 3
 
+	// notify icon callbacks for the balloon (on Windows 10/11 a toast)
+	ninBalloonHide, ninBalloonTimeout, ninBalloonUserClick = 0x403, 0x404, 0x405
+
 	nimAdd, nimModify, nimDelete = 0, 1, 2
 	nifMessage, nifIcon, nifTip  = 0x1, 0x2, 0x4
 	nifInfo                      = 0x10
@@ -115,6 +118,9 @@ type trayConfig struct {
 	// "Start with Windows" toggle; Get reports the current state
 	AutostartGet func() bool
 	AutostartSet func(on bool) error
+	// BalloonClosed reports that the notification went away: clicked (Open
+	// was called too), timed out or dismissed. Optional.
+	BalloonClosed func(clicked bool)
 }
 
 type tray struct {
@@ -332,8 +338,19 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 				t.cfg.Open()
 			}
 		case wmRButtonUp, wmContextMenu:
-			if t != nil {
+			if t != nil && t.cfg.Quit != nil { // no menu on a notification-only icon
 				t.showMenu()
+			}
+		case ninBalloonUserClick:
+			if t != nil && t.cfg.Open != nil {
+				t.cfg.Open()
+			}
+			if t != nil && t.cfg.BalloonClosed != nil {
+				t.cfg.BalloonClosed(true)
+			}
+		case ninBalloonTimeout, ninBalloonHide:
+			if t != nil && t.cfg.BalloonClosed != nil {
+				t.cfg.BalloonClosed(false)
 			}
 		}
 		return 0

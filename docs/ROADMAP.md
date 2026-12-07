@@ -19,12 +19,12 @@ Trusted devices (now being built) remove the Accept click. But **the desktop app
 ## Tier 1: next (high value, fits serverless)
 | # | Feature | Why | Notes |
 |---|---|---|---|
-| 1 | **Trusted devices** (in progress) | Connect to your own PC with no one present, and survive the phone app being closed or killed | Device-bound keys per host, chosen expiry, one-click revoke (PROTOCOL_V2 B3b) |
-| 2 | **Service mode, verified and promoted** | Reach the PC at the sign-in screen, after a reboot, and through UAC prompts | Already coded. Needs a real test, a Settings switch, and clearer installer text |
+| 1 | ~~**Trusted devices**~~ ✅ 2026-12-07 | Connect to your own PC with no one present, and survive the phone app being closed or killed | Device-bound keys per host, chosen expiry, one-click revoke (PROTOCOL_V2 B3b) |
+| 2 | ~~**Service mode, verified and promoted**~~ ✅ 2026-12-07 | Reach the PC at the sign-in screen, after a reboot, and through UAC prompts | Verified on the real PC (reboot, sign-in, Ctrl+Alt+Del, UAC). Settings switch on/off (UAC), and the service's window shows the full app |
 | 3 | **Remote restart, then auto-reconnect** | Fix a stuck PC from far away. Pairs with resume and trusted devices | Service mode survives the restart. The viewer waits for presence and reconnects with its device key |
 | 4 | **Privacy mode (black screen) + block local input** | Work on your PC at home without someone watching or touching it. Top request across all tools | Windows: a full-screen black window with `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`, so the local screen is black while the capture still sees the desktop (check with our capture path; Windows 10 2004+). `BlockInput` needs the elevated service helper |
 | 5 | **Video as a WebRTC video track (H.264/VP8)** | Far less data and smoother motion on mobile networks than per-frame images. Noticed in every session | Largest effort here. Keep the current path as a fallback. Android can use MediaCodec, Windows Media Foundation, or WebRTC's own encoder |
-| 6 | **Windows toast when someone connects** | Visibility is the main defence against scams and misuse, now that trusted devices skip the prompt | Name, "trusted device", and a Disconnect action |
+| 6 | ~~**Windows toast when someone connects**~~ ✅ 2026-12-07 | Visibility is the main defence against scams and misuse, now that trusted devices skip the prompt | Name, "trusted device", and a Disconnect action |
 | 7 | **Protect the identity key at rest** | `identity_key` sits in plain JSON. Anyone who copies config.json becomes this PC | Windows DPAPI (user or machine scope); Android Keystore-wrapped |
 | 8 | **Update check from GitHub Releases** | Users run old builds forever otherwise | Serverless: GitHub's public API. Show "update available" with the changelog. Never install silently without a signature check |
 
@@ -73,7 +73,7 @@ These exist but have never had a real-user test:
 7. Phone-viewer typing (IME), special keys and a hardware keyboard → PC.
 8. Clipboard with the phone, both ways.
 9. Recording, in the browser and in the Android WebView (is the file playable?).
-10. Presence dots after a host goes offline or restarts.
+10. Presence dots after a host goes offline or restarts. (Windows host now corrects a stale "offline" for itself, 2026-12-07; the Android host does not yet. Still needs a real-user test.)
 11. Tray menu items (Open, Copy ID, Start with Windows, Quit with sessions open).
 12. Battery-exemption prompt and the Accessibility help text on Android.
 13. Multi-monitor switching (needs 2 screens).

@@ -94,6 +94,12 @@ Android limits: no file transfer yet, and after a reboot you must tap **Tap to r
 ## Service mode (UAC / lock / login screen)
 A normal program can't see or control the **lock screen, the sign-in screen or UAC prompts**: Windows puts them on a separate *secure desktop*. Installed as a service, MyDesk works like an installed AnyDesk, and the PC is reachable from boot, before anyone signs in.
 
+**Easiest way:** Settings → *Service mode* → **Turn on service mode** (Windows asks for administrator approval; the PC keeps its ID). In service mode the same place has **Turn off service mode**. The desktop app's password and trusted devices are not carried over and are removed when you turn it on: approve your devices once more, and set a password with `mydesk.exe -machine -set-password`.
+
+**When someone connects** without anyone clicking Accept (a trusted device or the password), Windows shows a notification ("MyDesk: a device connected"). Click it to open MyDesk and see or end the session.
+
+By hand:
+
 From an **elevated** PowerShell (*Run as administrator*):
 ```powershell
 .\dist\mydesk.exe -service install

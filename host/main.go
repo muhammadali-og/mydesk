@@ -38,6 +38,7 @@ func main() {
 		noUI        = flag.Bool("noui", false, "don't open the control window at start")
 		lanMode     = flag.Bool("lan", true, "also serve the v1 LAN web app on -port")
 		svcCmd      = flag.String("service", "", "Windows service mode: install | uninstall (run as administrator); run = started by Windows")
+		importFrom  = flag.String("import-from", "", "with -service install: take the ID from this desktop-app settings folder (full path)")
 		machine     = flag.Bool("machine", false, "with -password/-set-password/-server/-server-key/-name or the trust flags: change the installed service's settings (as administrator)")
 		trustedList = flag.Bool("trusted", false, "with -machine: list the service's trusted devices")
 		untrust     = flag.String("untrust", "", "with -machine: remove a trusted device (its key from -trusted, or its device ID)")
@@ -53,6 +54,8 @@ func main() {
 		minimized   = flag.Bool("minimized", false, "desktop app: start hidden in the tray (used by Start with Windows)")
 		profile     = flag.String("profile", "", "run an isolated instance (own config, window and UI port; no autostart) for testing; letters, digits, _ -")
 		autostart   = flag.String("autostart", "", "Start with Windows for the current user: on | off (used by the installer), then exit")
+		notifyMsg   = flag.String("notify", "", "internal: show a notification (title, newline, text) for the service, then exit")
+		svcSwitch   = flag.String("service-switch", "", "internal: turn service mode off from its control window (asks for administrator approval)")
 	)
 	if len(os.Args) > 1 {
 		attachParentConsole() // the GUI exe still prints to the console it was started from
@@ -76,13 +79,26 @@ func main() {
 		}
 		return
 	case *svcCmd != "":
-		if err := serviceCommand(*svcCmd); err != nil {
+		if err := serviceCommand(*svcCmd, *importFrom); err != nil {
 			fatal(nil, "%v", err)
 		}
 		return
 	case *openUI:
 		if err := openServiceUI(); err != nil {
 			fatal(nil, "%v", err)
+		}
+		return
+	case *notifyMsg != "":
+		if err := runNotify(*notifyMsg); err != nil {
+			fatal(nil, "%v", err)
+		}
+		return
+	case *svcSwitch != "":
+		if *svcSwitch != "off" {
+			fatal(nil, "-service-switch takes off (turn it on from the desktop app's Settings)")
+		}
+		if err := serviceModeOff(); err != nil {
+			os.Exit(1) // serviceModeOff showed the error: this process has no console
 		}
 		return
 	case *autostart != "":

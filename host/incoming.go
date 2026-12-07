@@ -548,7 +548,7 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 		return
 	}
 	s.recordHistory(am.From, name, histMode, !granted.Input)
-	info := sessionInfo{Name: name, IP: ip, Relay: ip != "p2p", Perm: granted, link: link, // P2P sessions run over a direct WebRTC link
+	info := sessionInfo{Name: name, IP: ip, Relay: ip != "p2p", Perm: granted, Mode: histMode, link: link, // P2P sessions run over a direct WebRTC link
 		device: dev, trustSent: trustSent, pwLineage: pwLineage, pwTag: pwTag}
 	if s.forwardSession != nil {
 		s.forwardSession(ctx, ch, info)

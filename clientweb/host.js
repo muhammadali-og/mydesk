@@ -9,6 +9,13 @@ import {
 
 const POLL_MS = 1000;
 const CHAT_KEEP = 200;
+const SERVICE_OFF_TEXT = 'Off. Turn it on to reach this PC at the Windows sign-in screen, after a restart and in administrator (UAC) prompts.';
+const SERVICE_ON_TEXT = 'On. MyDesk runs as a Windows service and works at the sign-in screen, after a restart and in UAC prompts.';
+const SERVICE_ON_CONFIRM = 'Turn on service mode?\n\nWindows asks for administrator approval. MyDesk then restarts as a service with the same ID; open sessions end.\n\n'
+  + 'Your trusted devices and unattended password are not carried over, and they are removed here too: approve your devices once more '
+  + '(an administrator sets a password with  mydesk.exe -machine -set-password).';
+const SERVICE_OFF_CONFIRM = 'Turn off service mode?\n\nWindows asks for administrator approval. Open sessions end, '
+  + 'and MyDesk restarts as a normal app (it no longer works at the sign-in screen).';
 
 /**
  * @param {object} bridge HostBridge (see PLAN_NATIVE.md)
@@ -433,7 +440,33 @@ export function initHost(bridge, hooks) {
       ? 'A password is set. Setting a new one replaces it.'
       : 'No password set. Every connection needs someone here to accept it.';
     $('pwSave').textContent = vm.passwordSet ? 'Change password' : 'Set password';
+    renderServiceMode();
   }
+
+  // Service mode on/off (Windows). Both ways Windows asks for administrator approval.
+  let smAskedAt = 0; // turning off: the prompt belongs to another process, so remember the click for a while
+  function renderServiceMode() {
+    const sw = vm.serviceSwitch;
+    $('smRow').hidden = !(isDesktop && sw.available && typeof bridge.setServiceMode === 'function');
+    if ($('smRow').hidden) return;
+    const waiting = sw.busy || (vm.managed && Date.now() - smAskedAt < 60000);
+    $('smText').textContent = waiting
+      ? 'Waiting for administrator approval: answer the Windows prompt on this PC (it may be flashing in the taskbar).'
+      : vm.managed ? SERVICE_ON_TEXT : SERVICE_OFF_TEXT;
+    $('smBtn').textContent = vm.managed ? 'Turn off service mode' : 'Turn on service mode';
+    $('smBtn').disabled = waiting;
+    if (!waiting && sw.error) $('smErr').textContent = sw.error;
+  }
+  $('smBtn').addEventListener('click', async () => {
+    const on = !vm.managed;
+    if (!confirm(on ? SERVICE_ON_CONFIRM : SERVICE_OFF_CONFIRM)) return;
+    $('smErr').textContent = '';
+    try {
+      await bridge.setServiceMode(on);
+      if (!on) smAskedAt = Date.now(); // "on" reports its progress in the state (busy, error)
+      renderServiceMode();
+    } catch (e) { $('smErr').textContent = e.message || String(e); }
+  });
   for (const id of ['hsName', 'hsInteractive']) $(id).addEventListener('input', () => { dirty.settings = true; });
   $('hsSave').addEventListener('click', async () => {
     $('hsErr').textContent = '';

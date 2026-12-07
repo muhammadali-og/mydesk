@@ -143,6 +143,7 @@ export function viewModel(raw) {
   const srv = s.server && typeof s.server === 'object' ? s.server : {};
   const lan = s.lan && typeof s.lan === 'object' ? s.lan : {};
   const plat = s.platform && typeof s.platform === 'object' ? s.platform : {};
+  const sw = s.service_switch && typeof s.service_switch === 'object' ? s.service_switch : {};
   const str = (v) => (typeof v === 'string' ? v : '');
   const pending = (Array.isArray(s.pending) ? s.pending : [])
     .filter((p) => p && typeof p === 'object' && p.rid)
@@ -198,6 +199,8 @@ export function viewModel(raw) {
     lanUrls: lan.enabled && Array.isArray(lan.urls) ? lan.urls.filter((u) => typeof u === 'string') : [],
     pending, sessions, history, trust, trusted,
     chatSeq: Number(s.chat_seq) || 0,
+    // Windows: turn service mode on (desktop app) or off (service control window)
+    serviceSwitch: { available: !!sw.available, busy: !!sw.busy, error: str(sw.error).slice(0, 300) },
     platform: {
       capture: !!plat.capture, accessibility: !!plat.accessibility, hosting: !!plat.hosting,
       batteryExempt: !!plat.batteryExempt, autostart: !!plat.autostart, service: !!plat.service,
@@ -244,6 +247,7 @@ export function desktopBridge(fetchFn) {
     untrust: (key) => api('POST', '/trusted/' + encodeURIComponent(key) + '/remove', {}),
     clearTrusted: () => api('POST', '/trusted/clear', {}),
     setAutostart: (on) => api('POST', '/autostart', { on: !!on }),
+    setServiceMode: (on) => api('POST', '/service', { on: !!on }),
     clearHistory: () => api('POST', '/history/clear', {}),
   };
 }

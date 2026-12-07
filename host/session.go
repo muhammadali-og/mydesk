@@ -135,6 +135,7 @@ type sessionInfo struct {
 	IP    string
 	Relay bool
 	Perm  perms
+	Mode  string      `json:"mode,omitempty"` // how it signed in: password, interactive, trusted, resume ("" on the LAN page)
 	link  *resumeLink // resume ticket issued for this session; nil when not offered
 
 	// Service mode: the verified device as the pipe's session-open message
@@ -270,6 +271,11 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 	}
 	s.addSession(ss)
 	defer s.removeSession(ss)
+	if f := s.onConnect.Load(); f != nil {
+		if title, text, ok := connectNotice(info); ok {
+			go (*f)(title, text)
+		}
+	}
 	if info.device != nil {
 		s.pushTrust(ss) // a change between auth_ok and now reached no session list yet
 	}

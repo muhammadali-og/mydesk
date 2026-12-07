@@ -196,7 +196,7 @@ func TestImportUserConfigDropsTrustSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine := t.TempDir()
-	src, err := importUserConfig(machine)
+	src, err := importUserConfig(machine, "")
 	if err != nil || src == "" {
 		t.Fatalf("import: %q %v", src, err)
 	}
