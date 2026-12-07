@@ -15,6 +15,7 @@ function load() {
       pub: typeof e.pub === 'string' ? e.pub : '',
       fp: typeof e.fp === 'string' ? e.fp : '',
       lastConnected: Number(e.lastConnected) || 0,
+      trustedUntil: parseTrustedUntil(e.trustedUntil),
     }));
   } catch { return []; }
 }
@@ -26,7 +27,7 @@ export function findEntry(id) { return load().find((e) => e.id === id) || null; 
 export function upsert(id, patch) {
   const list = load();
   let e = list.find((x) => x.id === id);
-  if (!e) { e = { id, alias: '', pub: '', fp: '', lastConnected: 0 }; list.push(e); }
+  if (!e) { e = { id, alias: '', pub: '', fp: '', lastConnected: 0, trustedUntil: null }; list.push(e); }
   Object.assign(e, patch);
   save(list);
   return e;
@@ -35,7 +36,30 @@ export function removeEntry(id) { save(load().filter((e) => e.id !== id)); }
 export function clearPin(id) {
   const list = load();
   const e = list.find((x) => x.id === id);
-  if (e) { e.pub = ''; e.fp = ''; save(list); }
+  if (e) { e.pub = ''; e.fp = ''; e.trustedUntil = null; save(list); }   // trust was tied to the old key
+}
+
+// ---------------------------------------------------------------- trusted-device flag (PROTOCOL_V2 B3b)
+// trustedUntil: unix seconds, 0 = no expiry, null = not trusted.
+
+/** A host-sent `until` (or stored value) -> unix seconds >= 0, or null when not trusted / malformed. */
+export function parseTrustedUntil(v) {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 1e11 ? v : null;
+}
+
+/** True while a stored trustedUntil still lets this device connect without approval. */
+export function trustActive(until, nowSec = Date.now() / 1000) {
+  const u = parseTrustedUntil(until);
+  return u !== null && (u === 0 || u > nowSec);
+}
+
+/** Set (until >= 0) or clear (anything else, e.g. -1 or null) the trusted flag of an existing entry. */
+export function setTrusted(id, until) {
+  const list = load();
+  const e = list.find((x) => x.id === id);
+  if (!e) return;
+  e.trustedUntil = parseTrustedUntil(until);
+  save(list);
 }
 export function recent(n = 5) {
   return load().filter((e) => e.lastConnected > 0).sort((a, b) => b.lastConnected - a.lastConnected).slice(0, n);

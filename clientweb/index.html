@@ -165,6 +165,30 @@
           </form>
         </section>
 
+        <section id="trustCard" class="card" hidden aria-labelledby="tdTitle">
+          <div class="card-top">
+            <h2 id="tdTitle">Trusted devices</h2>
+            <button id="tdClear" type="button" class="btn small danger" hidden>Remove all</button>
+          </div>
+          <p class="note">Trusted devices connect without anyone accepting and without the password. Only trust devices you own.</p>
+          <label class="switch-row">
+            <span class="switch-text"><b>Allow trusted devices to connect without asking</b><small>Off keeps the list but refuses every trusted device.</small></span>
+            <input id="tdEnabled" type="checkbox" role="switch">
+            <span class="switch" aria-hidden="true"></span>
+          </label>
+          <label class="switch-row">
+            <span class="switch-text"><b>Devices that sign in with the password may remember themselves</b><small>Off is safer: a leaked password alone then gives no lasting access.</small></span>
+            <input id="tdRemember" type="checkbox" role="switch">
+            <span class="switch" aria-hidden="true"></span>
+          </label>
+          <label class="lbl" for="tdRememberDays">Remember a password sign-in for</label>
+          <select id="tdRememberDays"></select>
+          <p id="tdErr" class="err" role="alert"></p>
+          <h3 id="tdListTitle">Devices</h3>
+          <div id="tdList" class="booklist" role="list" aria-labelledby="tdListTitle"></div>
+          <p id="tdEmpty" class="empty">No trusted devices. You can trust a device when you accept its request, or from its card under Sessions.</p>
+        </section>
+
         <section class="card" aria-labelledby="netTitle">
           <h2 id="netTitle">This app</h2>
           <label class="lbl" for="setName">Your display name</label>
@@ -193,6 +217,13 @@
     <h2 id="reqTitle">Connection request</h2>
     <p id="reqWho" class="req-who"></p>
     <p id="reqSub" class="note"></p>
+    <p id="reqDev" class="req-dev" hidden></p>
+    <div id="reqTrustRow" class="req-trust" hidden>
+      <label class="lbl" for="reqTrust">Trust this device</label>
+      <select id="reqTrust" aria-describedby="reqTrustNote"></select>
+      <p id="reqTrustNote" class="note">A trusted device connects later without anyone accepting. Only trust your own devices.</p>
+    </div>
+    <p id="reqTrustOff" class="note" hidden></p>
     <div class="countdown" aria-hidden="true"><span id="reqBar" class="countdown-bar"></span></div>
     <p id="reqLeft" class="note"></p>
     <p id="reqQueue" class="note" hidden></p>
@@ -224,7 +255,12 @@
 
     <form id="authForm" class="authbox">
       <div id="pwBox" class="authbox" hidden>
-        <input id="authPw" type="password" autocomplete="off" placeholder="Password" spellcheck="false">
+        <input id="authPw" type="password" autocomplete="off" placeholder="Password" spellcheck="false" aria-label="Password">
+        <label id="rememberRow" class="check-row" hidden>
+          <input id="authRemember" type="checkbox" aria-describedby="rememberNote">
+          <span>Remember this device</span>
+        </label>
+        <p id="rememberNote" class="note" hidden>Connect next time without the password, until the other device removes it.</p>
         <button id="authPwBtn" type="submit" class="btn primary big">Connect</button>
       </div>
       <div id="orSep" class="sep-or" hidden>or</div>
@@ -234,6 +270,7 @@
     <div id="authWait" class="authbox" hidden>
       <div class="spinner"></div>
       <p id="authWaitTxt"></p>
+      <p id="authDev" class="note" hidden></p>
     </div>
     <p id="authErr" class="err" role="alert"></p>
     <div class="row center">

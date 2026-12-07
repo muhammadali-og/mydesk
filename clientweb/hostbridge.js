@@ -62,6 +62,77 @@ export function validatePassword(pw, confirm) {
   return '';
 }
 
+// ---------------------------------------------------------------- trusted devices (PROTOCOL_V2 B3b)
+/** Accept-dialog choices. trust_days: 0 = don't trust, -1 = no expiry. */
+export const TRUST_REQUEST_CHOICES = [
+  { days: 0, label: "Don't trust" }, { days: 1, label: '1 day' }, { days: 7, label: '7 days' },
+  { days: 30, label: '30 days' }, { days: -1, label: 'Always' },
+];
+/** Session-card choices ("Trust this device…"): 0 is not allowed there. */
+export const TRUST_SESSION_CHOICES = [
+  { days: 1, label: '1 day' }, { days: 7, label: '7 days' }, { days: 30, label: '30 days' },
+  { days: 90, label: '90 days' }, { days: -1, label: 'Always' },
+];
+/** Settings: how long a password sign-in may remember itself (trust_remember_days; 0 = no expiry). */
+export const REMEMBER_DAYS_CHOICES = [
+  { days: 7, label: '7 days' }, { days: 30, label: '30 days' }, { days: 90, label: '90 days' }, { days: 0, label: 'No expiry' },
+];
+const TRUST_DAYS = [0, 1, 7, 30, 90, -1];
+/** Any value -> an allowed trust_days (0, 1, 7, 30, 90, -1); unknown values mean "don't trust". */
+export function normTrustDays(v) {
+  const n = Number(v);
+  return TRUST_DAYS.includes(n) ? n : 0;
+}
+export const TRUST_ALWAYS_WARNING =
+  'Anyone with that device can then connect and control this computer without asking, until you remove it in Settings → Trusted devices.';
+
+export const TRUST_OFF_HINT = 'Trusted devices are off (Settings)';
+
+/**
+ * Confirmation text for the host user's Disconnect. Hosts also stop trusting the session's device then
+ * (PROTOCOL_V2 B3b): someone at this computer ending a session must not leave that device able to come back unasked.
+ */
+export function disconnectPrompt(name, trusted) {
+  const q = 'Disconnect ' + (name || 'this device') + '?';
+  return trusted ? q + '\n\nThis also stops trusting that device: next time someone here has to accept it again.' : q;
+}
+/**
+ * What trust control a pending request or session card may show (vm.trust, verified device ID):
+ * 'offer' = duration choice, 'off' = "switched off" hint (hosts refuse grants then), 'none' = nothing.
+ */
+export function trustOffer(trust, deviceId) {
+  if (!deviceId || !trust || !trust.supported) return 'none';
+  return trust.enabled ? 'offer' : 'off';
+}
+
+/** A trust expiry (unix s, 0 = never) -> "Never expires" / "Expires in 3 days" / "Expired". */
+export function fmtExpiry(until, nowSec) {
+  if (typeof until !== 'number' || !Number.isFinite(until) || until < 0) return 'Expiry unknown';
+  const u = until;
+  if (u === 0) return 'Never expires';
+  const left = u - (nowSec === undefined ? Date.now() / 1000 : nowSec);
+  if (!(left > 0)) return 'Expired';
+  if (left >= 86400 * 2) return 'Expires in ' + Math.floor(left / 86400) + ' days';
+  if (left >= 7200) return 'Expires in ' + Math.floor(left / 3600) + ' hours';
+  if (left >= 120) return 'Expires in ' + Math.floor(left / 60) + ' minutes';
+  return 'Expires in a minute';
+}
+
+/** Last use (unix s, 0 = never) -> "Never used" / "Last used 5 min ago". */
+export function fmtLastUsed(ts, nowSec) {
+  const t = Number(ts) || 0;
+  if (t <= 0) return 'Never used';
+  const s = Math.max(0, (nowSec === undefined ? Date.now() / 1000 : nowSec) - t);
+  if (s < 60) return 'Last used just now';
+  if (s < 3600) return 'Last used ' + Math.floor(s / 60) + ' min ago';
+  if (s < 86400) return 'Last used ' + Math.floor(s / 3600) + ' h ago';
+  return 'Last used ' + Math.floor(s / 86400) + ' d ago';
+}
+
+const deviceIdOf = (v) => { const d = typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\D/g, '') : ''; return /^[1-9]\d{9}$/.test(d) ? d : ''; };
+const unixOrNull = (v) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
+const permOf = (p) => { const o = p && typeof p === 'object' ? p : {}; return { input: !!o.input, clipboard: !!o.clipboard, files: !!o.files }; };
+
 /** Normalise any bridge's state JSON to a predictable shape the UI can render without guards. */
 export function viewModel(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
@@ -71,16 +142,34 @@ export function viewModel(raw) {
   const str = (v) => (typeof v === 'string' ? v : '');
   const pending = (Array.isArray(s.pending) ? s.pending : [])
     .filter((p) => p && typeof p === 'object' && p.rid)
-    .map((p) => ({ rid: String(p.rid), name: str(p.name) || 'Unknown device', ip: str(p.ip), expiresIn: Math.max(0, Number(p.expires_in) || 0) }));
+    .map((p) => ({
+      rid: String(p.rid), name: str(p.name) || 'Unknown device', ip: str(p.ip), expiresIn: Math.max(0, Number(p.expires_in) || 0),
+      deviceId: deviceIdOf(p.device_id),
+    }));
   const sessions = (Array.isArray(s.sessions) ? s.sessions : [])
     .filter((x) => x && typeof x === 'object' && x.sid)
-    .map((x) => {
-      const perm = x.perm && typeof x.perm === 'object' ? x.perm : {};
-      return {
-        sid: String(x.sid), name: str(x.name) || 'Unknown device', ip: str(x.ip), since: Number(x.since) || 0, relay: !!x.relay,
-        perm: { input: !!perm.input, clipboard: !!perm.clipboard, files: !!perm.files },
-      };
-    });
+    .map((x) => ({
+      sid: String(x.sid), name: str(x.name) || 'Unknown device', ip: str(x.ip), since: Number(x.since) || 0, relay: !!x.relay,
+      perm: permOf(x.perm),
+      deviceId: deviceIdOf(x.device_id),
+      trustedUntil: unixOrNull(x.trusted_until),          // null = not trusted, 0 = no expiry
+    }));
+  const tr = s.trust && typeof s.trust === 'object' ? s.trust : null;
+  const rd = Number(tr && tr.remember_days);
+  const trust = {
+    supported: !!tr,                                      // hosts without B3b report no "trust" object
+    enabled: !!(tr && tr.enabled),
+    remember: !!(tr && tr.remember),
+    rememberDays: REMEMBER_DAYS_CHOICES.some((c) => c.days === rd) && tr && tr.remember_days != null ? rd : 30,
+  };
+  const trusted = (Array.isArray(s.trusted) ? s.trusted : [])
+    .filter((t) => t && typeof t === 'object' && typeof t.key === 'string' && /^[0-9a-f]{16}$/i.test(t.key))
+    .slice(0, 50)
+    .map((t) => ({
+      key: t.key.toLowerCase(), id: deviceIdOf(t.id), name: str(t.name).slice(0, 64) || 'Unknown device', perm: permOf(t.perm),
+      added: unixOrNull(t.added) || 0, until: unixOrNull(t.until), lastUsed: unixOrNull(t.last_used) || 0,
+      via: ['interactive', 'password', 'session'].includes(t.via) ? t.via : '',
+    }));
   const history = (Array.isArray(s.history) ? s.history : [])
     .filter((h) => h && typeof h === 'object')
     .slice(0, 30)
@@ -103,7 +192,7 @@ export function viewModel(raw) {
     interactive: s.interactive !== false,
     managed: !!s.managed,
     lanUrls: lan.enabled && Array.isArray(lan.urls) ? lan.urls.filter((u) => typeof u === 'string') : [],
-    pending, sessions, history,
+    pending, sessions, history, trust, trusted,
     chatSeq: Number(s.chat_seq) || 0,
     platform: {
       capture: !!plat.capture, accessibility: !!plat.accessibility, hosting: !!plat.hosting,
@@ -144,16 +233,25 @@ export function desktopBridge(fetchFn) {
     sendChat: (sid, text) => api('POST', '/chat', { sid, text }),
     setPassword: (password) => api('POST', '/password', { password }),
     saveSettings: (obj) => api('POST', '/settings', obj),
-    respond: (rid, action) => api('POST', '/pending/' + encodeURIComponent(rid), { action }),
+    respond: (rid, action, trustDays) => api('POST', '/pending/' + encodeURIComponent(rid), { action, trust_days: normTrustDays(trustDays) }),
     setPerm: (sid, perm) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/perm', perm),
     disconnect: (sid) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/disconnect', {}),
+    trustSession: (sid, days) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/trust', { days: normTrustDays(days) }),
+    untrust: (key) => api('POST', '/trusted/' + encodeURIComponent(key) + '/remove', {}),
+    clearTrusted: () => api('POST', '/trusted/clear', {}),
     setAutostart: (on) => api('POST', '/autostart', { on: !!on }),
     clearHistory: () => api('POST', '/history/clear', {}),
   };
 }
 
 export function androidBridge(native) {
-  const call = async (method, args) => parseJSON(await native.call(method, JSON.stringify(args === undefined ? {} : args)));
+  // The native side answers {"error":"…"} on failure (MainActivity.err): reject like the desktop bridge does,
+  // so the UI shows the message instead of treating it as success.
+  const call = async (method, args) => {
+    const j = parseJSON(await native.call(method, JSON.stringify(args === undefined ? {} : args)));
+    if (j && typeof j === 'object' && typeof j.error === 'string' && j.error) throw new Error(j.error);
+    return j;
+  };
   const bridge = {
     kind: 'android',
     getState: async () => parseJSON(await native.getState()),
@@ -161,9 +259,12 @@ export function androidBridge(native) {
     sendChat: (sid, text) => call('sendChat', { sid, text }),
     setPassword: (password) => call('setPassword', { password }),
     saveSettings: (obj) => call('saveSettings', obj),
-    respond: (rid, action) => call('respond', { rid, action }),
+    respond: (rid, action, trustDays) => call('respond', { rid, action, trust_days: normTrustDays(trustDays) }),
     setPerm: (sid, perm) => call('setPerm', { sid, perm }),
     disconnect: (sid) => call('disconnect', { sid }),
+    trustSession: (sid, days) => call('trustSession', { sid, days: normTrustDays(days) }),
+    untrust: (key) => call('untrust', { key }),
+    clearTrusted: () => call('clearTrusted', {}),
     requestCapture: () => call('requestCapture', {}),
     openAccessibilitySettings: () => call('openAccessibilitySettings', {}),
     setHosting: (on) => call('setHosting', { on: !!on }),

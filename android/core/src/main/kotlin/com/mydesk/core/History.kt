@@ -43,7 +43,7 @@ object History {
                     id = parseFrom(o.optString("id")),
                     name = cleanName(o.optString("name")),
                     ts = o.optLong("ts"),
-                    mode = if (o.optString("mode") == "interactive") "interactive" else "password",
+                    mode = when (o.optString("mode")) { "interactive" -> "interactive"; "trusted" -> "trusted"; else -> "password" },
                     viewOnly = o.optBoolean("view_only"),
                 ))
             }

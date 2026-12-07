@@ -113,6 +113,9 @@ func (u *localUI) routes() http.Handler {
 	mux.HandleFunc("POST /ui/api/pending/{rid}", u.api(u.handlePending))
 	mux.HandleFunc("POST /ui/api/sessions/{sid}/perm", u.api(u.handleSessionPerm))
 	mux.HandleFunc("POST /ui/api/sessions/{sid}/disconnect", u.api(u.handleSessionDisconnect))
+	mux.HandleFunc("POST /ui/api/sessions/{sid}/trust", u.api(u.handleSessionTrust))
+	mux.HandleFunc("POST /ui/api/trusted/clear", u.api(u.handleTrustedClear))
+	mux.HandleFunc("POST /ui/api/trusted/{key}/remove", u.api(u.handleTrustedRemove))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != u.addr { // blocks DNS-rebinding attacks from web pages
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -249,15 +252,29 @@ type uiPending struct {
 	Name      string `json:"name"`
 	IP        string `json:"ip"`
 	ExpiresIn int    `json:"expires_in"`
+	DeviceID  string `json:"device_id"` // verified device key ("" if none)
 }
 
 type uiSession struct {
-	Sid   string `json:"sid"`
-	Name  string `json:"name"`
-	IP    string `json:"ip"`
-	Since int64  `json:"since"`
-	Relay bool   `json:"relay"`
-	Perm  perms  `json:"perm"`
+	Sid          string `json:"sid"`
+	Name         string `json:"name"`
+	IP           string `json:"ip"`
+	Since        int64  `json:"since"`
+	Relay        bool   `json:"relay"`
+	Perm         perms  `json:"perm"`
+	DeviceID     string `json:"device_id"`
+	TrustedUntil *int64 `json:"trusted_until,omitempty"` // absent = not trusted, 0 = no expiry
+}
+
+type uiTrusted struct {
+	Key      string `json:"key"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Perm     perms  `json:"perm"`
+	Added    int64  `json:"added"`
+	Until    int64  `json:"until"`
+	LastUsed int64  `json:"last_used"`
+	Via      string `json:"via"`
 }
 
 func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
@@ -280,12 +297,25 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 	pending := []uiPending{}
 	for _, p := range s.asks.list() {
-		pending = append(pending, uiPending{Rid: p.rid, Name: p.name, IP: p.ip, ExpiresIn: int(time.Until(p.expires).Seconds())})
+		pending = append(pending, uiPending{Rid: p.rid, Name: p.name, IP: p.ip, ExpiresIn: int(time.Until(p.expires).Seconds()),
+			DeviceID: p.deviceID})
 	}
 	sessions := []uiSession{}
 	for _, ss := range s.listSessions() {
-		sessions = append(sessions, uiSession{Sid: ss.sid, Name: ss.info.Name, IP: ss.info.IP,
-			Since: ss.since.Unix(), Relay: ss.info.Relay, Perm: ss.permissions()})
+		us := uiSession{Sid: ss.sid, Name: ss.info.Name, IP: ss.info.IP,
+			Since: ss.since.Unix(), Relay: ss.info.Relay, Perm: ss.permissions()}
+		if dev := ss.info.device; dev != nil {
+			us.DeviceID = dev.id
+			if until, ok := s.trustState(dev); ok {
+				us.TrustedUntil = &until
+			}
+		}
+		sessions = append(sessions, us)
+	}
+	trusted := []uiTrusted{}
+	for _, d := range liveTrusted(cfg.Trusted, s.auth.now().Unix()) {
+		trusted = append(trusted, uiTrusted{Key: trustKey(d.Pub), ID: d.ID, Name: d.Name, Perm: d.Perm,
+			Added: d.Added, Until: d.Until, LastUsed: d.LastUsed, Via: d.Via})
 	}
 	history := cfg.History
 	if history == nil {
@@ -297,6 +327,8 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 		"password_set": cfg.hasPassword(), "interactive": !cfg.NoInteractive, "managed": s.managed,
 		"lan":     map[string]any{"enabled": len(s.lanURLs) > 0, "urls": s.lanURLs},
 		"pending": pending, "sessions": sessions, "chat_seq": s.chat.last(), "history": history,
+		"trust":    map[string]any{"enabled": !cfg.TrustOff, "remember": cfg.TrustRemember, "remember_days": cfg.rememberDays()},
+		"trusted":  trusted,
 		"p2p":      map[string]int{"brokers": p2pOn, "total": p2pTotal},
 		"platform": map[string]bool{"autostart": autostartEnabled(), "service": u.serviceActive()},
 	})
@@ -396,13 +428,31 @@ func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
 		Interactive *bool   `json:"interactive"`
 		ServerURL   *string `json:"server_url"`
 		ServerKey   *string `json:"server_key"`
+
+		TrustEnabled      *bool `json:"trust_enabled"`
+		TrustRemember     *bool `json:"trust_remember"`
+		TrustRememberDays *int  `json:"trust_remember_days"`
 	}
 	if decodeBody(r, &body) != nil {
 		writeErr(w, http.StatusBadRequest, "bad request")
 		return
 	}
+	if body.TrustRememberDays != nil && !validRememberDays(*body.TrustRememberDays) {
+		writeErr(w, http.StatusBadRequest, "trust_remember_days must be 7, 30, 90 or 0 (no expiry)")
+		return
+	}
 	reconnect := false
 	err := u.srv.auth.update(func(c *Config) error {
+		if body.TrustEnabled != nil {
+			c.TrustOff = !*body.TrustEnabled
+		}
+		if body.TrustRemember != nil {
+			c.TrustRemember = *body.TrustRemember
+		}
+		if body.TrustRememberDays != nil {
+			d := *body.TrustRememberDays // a new pointer: configs are shared copies
+			c.TrustRememberDays = &d
+		}
 		if body.Name != nil {
 			c.DeviceName = cleanName(*body.Name)
 		}
@@ -469,7 +519,10 @@ func (u *localUI) handleOpen(w http.ResponseWriter, r *http.Request) {
 }
 
 func (u *localUI) handlePending(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Action string }
+	var body struct {
+		Action    string `json:"action"`
+		TrustDays *int   `json:"trust_days"`
+	}
 	if decodeBody(r, &body) != nil {
 		writeErr(w, http.StatusBadRequest, "bad request")
 		return
@@ -484,8 +537,110 @@ func (u *localUI) handlePending(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "Allow access in the MyDesk prompt window on this PC (this window can only reject).")
 		return
 	}
-	if !u.srv.asks.resolve(r.PathValue("rid"), body.Action) {
+	rid := r.PathValue("rid")
+	trustDays := 0
+	if body.TrustDays != nil && body.Action != "reject" { // ignored for reject
+		if *body.TrustDays != 0 {
+			if _, err := trustUntil(*body.TrustDays, time.Now()); err != nil {
+				writeErr(w, http.StatusBadRequest, "trust_days must be 0, 1, 7, 30, 90 or -1 (no expiry)")
+				return
+			}
+		}
+		if p := u.srv.asks.get(rid); p != nil && p.deviceID != "" { // ignored without a verified device
+			trustDays = *body.TrustDays
+		}
+	}
+	if trustDays != 0 {
+		cfg := u.srv.auth.config()
+		if cfg.TrustOff {
+			writeErr(w, http.StatusConflict, errTrustOff.Error())
+			return
+		}
+		// Say so now, while the PC user can still choose; the grant itself
+		// happens when the connection continues.
+		if len(liveTrusted(cfg.Trusted, u.srv.auth.now().Unix())) >= maxTrusted {
+			writeErr(w, http.StatusConflict, errTrustFull.Error())
+			return
+		}
+	}
+	if !u.srv.asks.resolveTrust(rid, body.Action, trustDays) {
 		writeErr(w, http.StatusNotFound, "request expired")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleSessionTrust is "Trust this device" on a running session: its
+// verified device key is trusted with the session's current permissions.
+func (u *localUI) handleSessionTrust(w http.ResponseWriter, r *http.Request) {
+	if u.srv.managed {
+		writeErr(w, http.StatusForbidden, errManaged)
+		return
+	}
+	var body struct {
+		Days *int `json:"days"`
+	}
+	if decodeBody(r, &body) != nil || body.Days == nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	until, err := trustUntil(*body.Days, u.srv.auth.now())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ss := u.srv.findSession(r.PathValue("sid"))
+	if ss == nil {
+		writeErr(w, http.StatusNotFound, "session not found")
+		return
+	}
+	if ss.info.device == nil {
+		writeErr(w, http.StatusBadRequest, "This viewer did not prove a device key, so it can't be trusted.")
+		return
+	}
+	switch err := u.srv.grantTrust(ss.info.device, ss.info.Name, ss.permissions(), until, sessionTrustVia(ss), sessionTrustGuard(ss)); {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	case errors.Is(err, errTrustFull), errors.Is(err, errTrustOff), errors.Is(err, errPasswordChanged):
+		writeErr(w, http.StatusConflict, err.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+var trustKeyRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+// handleTrustedRemove removes one trusted device. Its live sessions are
+// told (trusted -1) but stay connected.
+func (u *localUI) handleTrustedRemove(w http.ResponseWriter, r *http.Request) {
+	if u.srv.managed {
+		writeErr(w, http.StatusForbidden, errManaged)
+		return
+	}
+	key := r.PathValue("key")
+	if !trustKeyRe.MatchString(key) {
+		writeErr(w, http.StatusBadRequest, "bad key")
+		return
+	}
+	found, err := u.srv.removeTrusted(key)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, "trusted device not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (u *localUI) handleTrustedClear(w http.ResponseWriter, r *http.Request) {
+	if u.srv.managed {
+		writeErr(w, http.StatusForbidden, errManaged)
+		return
+	}
+	if err := u.srv.clearTrusted(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -517,8 +672,23 @@ func (u *localUI) handleSessionDisconnect(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusNotFound, "session not found")
 		return
 	}
+	// The PC user throwing a viewer out also ends that device's trust (any
+	// via), or it could just come back. Its resume lineage dies first, as
+	// before; then the trust (the viewer is told -1 before the bye); then
+	// the bye. A viewer's own bye never untrusts.
+	ss.revokeGrant()
+	untrusted, err := u.srv.untrustDevice(ss.info.device)
+	if err != nil {
+		u.srv.logf("disconnect: removing trust: %v", err)
+	} else if untrusted {
+		u.srv.logf("trusted device %s (%s) removed: disconnected by the PC user", ss.info.Name, ss.info.device.id)
+	}
 	ss.disconnectByHost()
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "Disconnected, but the device is still trusted: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "untrusted": untrusted})
 }
 
 // openApp opens the built-in web client in its own app window (as the PC

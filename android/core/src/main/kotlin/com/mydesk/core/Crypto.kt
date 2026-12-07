@@ -175,6 +175,38 @@ object Mdp {
         } catch (e: Exception) { false }
     }
 
+    /** DER prefix of a named-curve P-256 SubjectPublicKeyInfo (the form WebCrypto exports), before the 65-byte point. */
+    private val P256_SPKI_PREFIX = byteArrayOf(
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+    )
+    const val P256_SPKI_LEN = 91
+
+    /**
+     * Parses a canonical P-256 SPKI (named curve, uncompressed, on-curve point) or returns null. Other curves,
+     * algorithms and encodings are rejected so one key has exactly one byte form (device IDs and keys hash it).
+     */
+    fun p256FromSpki(spki: ByteArray): ECPublicKey? {
+        if (spki.size != P256_SPKI_LEN) return null
+        for (i in P256_SPKI_PREFIX.indices) if (spki[i] != P256_SPKI_PREFIX[i]) return null
+        return try { decodePoint(spki.copyOfRange(P256_SPKI_PREFIX.size, spki.size)) } catch (e: Exception) { null }
+    }
+
+    /** Message a viewer device key signs (PROTOCOL_V2 B3b): ascii("MDP1 device") || TH. */
+    fun deviceProofMessage(th: ByteArray): ByteArray = "MDP1 device".toByteArray(Charsets.US_ASCII) + th
+
+    /** Verifies a B3b device proof: [dsig] is raw r||s ECDSA-P256-SHA256 over [deviceProofMessage] by the P-256 key [spki]. */
+    fun verifyDeviceProof(spki: ByteArray, th: ByteArray, dsig: ByteArray): Boolean {
+        if (dsig.size != 64) return false
+        val pk = p256FromSpki(spki) ?: return false
+        return try {
+            val v = Signature.getInstance("SHA256withECDSA")
+            v.initVerify(pk)
+            v.update(deviceProofMessage(th))
+            v.verify(rawToDer(dsig))
+        } catch (e: Exception) { false }
+    }
+
     fun encodePoint(pub: ECPublicKey): ByteArray = byteArrayOf(4) + fixed32(pub.w.affineX) + fixed32(pub.w.affineY)
 
     /** Decode and validate (on-curve) an uncompressed P-256 point. */

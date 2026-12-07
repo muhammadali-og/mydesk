@@ -136,6 +136,12 @@ type sessionInfo struct {
 	Relay bool
 	Perm  perms
 	link  *resumeLink // resume ticket issued for this session; nil when not offered
+
+	// trusted devices (trust.go); unexported, so never sent to the desktop helper
+	device    *deviceKey // verified device key of the viewer; nil if none
+	trustSent int64      // trust the viewer was told in auth_ok (-1 = not trusted)
+	pwLineage bool       // approved through the password (see grant.password): card trust is via "password"
+	pwTag     [32]byte   // with pwLineage: passwordTag at that sign-in (see grant.pwTag)
 }
 
 type session struct {
@@ -158,6 +164,9 @@ type session struct {
 	reconfig chan struct{}
 	forceKey atomic.Bool
 	normal   atomic.Bool // ended on purpose (bye, host user): the resume ticket dies with it
+
+	trustMu   sync.Mutex // serializes trust updates to the viewer (pushTrust)
+	trustSent int64      // last trust state the viewer was told; -1 = not trusted
 
 	fs       fsState
 	fsMu     sync.Mutex
@@ -240,10 +249,14 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 	defer cancel()
 	ss := &session{
 		srv: s, tr: tr, sid: newSID(), info: info, since: time.Now(), ctx: ctx, stop: cancel,
-		settings: streamSettings{Quality: 60, FPS: 15, Scale: 1},
-		perm:     info.Perm,
-		ackCh:    make(chan struct{}, 1),
-		reconfig: make(chan struct{}, 1),
+		settings:  streamSettings{Quality: 60, FPS: 15, Scale: 1},
+		perm:      info.Perm,
+		ackCh:     make(chan struct{}, 1),
+		reconfig:  make(chan struct{}, 1),
+		trustSent: -1,
+	}
+	if info.device != nil {
+		ss.trustSent = info.trustSent
 	}
 	if !s.resume.attach(info.link, ss) {
 		s.logf("resume: session for %s (%s) not started (ticket used or grant revoked)", info.Name, info.IP)
@@ -251,6 +264,9 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 	}
 	s.addSession(ss)
 	defer s.removeSession(ss)
+	if info.device != nil {
+		s.pushTrust(ss) // a change between auth_ok and now reached no session list yet
+	}
 	// Any end that was not a bye or a host-user disconnect (transport error,
 	// timeout, resume takeover) leaves the ticket usable for a while.
 	defer func() { s.resume.ended(info.link, ss.normal.Load(), ss.permissions()) }()
@@ -305,12 +321,17 @@ func (ss *session) currentMon() Monitor {
 
 func (ss *session) permissions() perms {
 	ss.mu.Lock()
-	defer ss.mu.Unlock()
 	p := ss.perm
-	if ss.srv.opts.viewOnly {
+	ss.mu.Unlock()
+	return ss.srv.hostLimits(p)
+}
+
+// hostLimits applies the host-wide restrictions (-viewonly, -no-files).
+func (s *server) hostLimits(p perms) perms {
+	if s.opts.viewOnly {
 		p.Input = false
 	}
-	if ss.srv.opts.noFiles {
+	if s.opts.noFiles {
 		p.Files = false
 	}
 	return p

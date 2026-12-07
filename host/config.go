@@ -37,6 +37,12 @@ type Config struct {
 	STUNServers []string     `json:"stun_servers,omitempty"`
 	TURNServers []turnServer `json:"turn_servers,omitempty"`
 
+	// trusted devices (trust.go, PROTOCOL_V2 B3b). Never mutated in place.
+	TrustOff          bool            `json:"trust_off,omitempty"`           // "Allow trusted devices" switched off (default on)
+	TrustRemember     bool            `json:"trust_remember,omitempty"`      // password sign-ins may remember the device (default off)
+	TrustRememberDays *int            `json:"trust_remember_days,omitempty"` // nil = 30; 0 = no expiry
+	Trusted           []trustedDevice `json:"trusted,omitempty"`
+
 	path string
 }
 
@@ -67,6 +73,7 @@ func loadConfig(dir string) (*Config, error) {
 	if err := json.Unmarshal(data, c); err != nil {
 		return nil, errors.New("config.json is corrupt: " + err.Error())
 	}
+	c.Trusted = liveTrusted(c.Trusted, time.Now().Unix()) // expiry is wall clock: drop what ran out while we were off
 	return c, nil
 }
 
@@ -105,6 +112,7 @@ func (c *Config) setPassword(pw string) error {
 		return err
 	}
 	c.PassHash, c.Salt, c.Iter = h, salt, pbkdf2Iterations
+	c.Trusted = dropPasswordTrust(c.Trusted) // devices remembered with the old password lose their trust
 	return nil
 }
 

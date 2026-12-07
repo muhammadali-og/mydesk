@@ -34,6 +34,11 @@ class Session internal constructor(
     @Volatile var endedNormally = false
         private set
 
+    /** Trust value last told to this viewer (auth_ok.trusted or a "trusted" push; -1 = not trusted). Host push lock. */
+    internal var trustTold = -1L
+    /** auth_ok has been sent, so "trusted" pushes may go out. Host push lock. */
+    internal var trustReady = false
+
     /** Marks a polite end (no resume). */
     fun markNormalEnd() { endedNormally = true }
 

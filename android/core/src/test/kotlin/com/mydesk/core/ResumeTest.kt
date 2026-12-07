@@ -187,6 +187,33 @@ class ResumeTest {
         assertNotNull(store.redeem(t4))
     }
 
+    @Test fun redeemAcceptCheckRevokesRefusedGrant() {
+        val g = Grant("Phone", lineage = Lineage.DEVICE)
+        val t1 = store.issue(Fake("s1", grant = g))!!
+        val t2 = store.issue(Fake("s2", grant = g))!!
+        val f = Fake("s3")
+        val t3 = store.issue(f)!!
+        assertNull(store.redeem(t1) { false })
+        assertTrue(g.isRevoked)
+        assertNull(store.redeem(t2)) // the whole grant is gone
+        assertSame(f, store.redeem(t3) { it.lineage == Lineage.INTERACTIVE }?.handle)
+    }
+
+    @Test fun revokeWhereCoversLiveAndStoredGrants() {
+        val dev = Grant("A", lineage = Lineage.DEVICE)
+        val devPw = Grant("B", lineage = Lineage.DEVICE_PASSWORD)
+        val inter = Grant("C")
+        val liveOnly = Grant("D", lineage = Lineage.DEVICE) // a live session that holds no ticket
+        val t1 = store.issue(Fake("s1", grant = dev))!!
+        val t2 = store.issue(Fake("s2", grant = devPw))!!
+        val t3 = store.issue(Fake("s3", grant = inter))!!
+        assertEquals(3, store.revokeWhere(listOf(liveOnly, inter)) { it.lineage.deviceSignIn })
+        assertTrue(liveOnly.isRevoked); assertFalse(inter.isRevoked)
+        assertNull(store.redeem(t1)); assertNull(store.redeem(t2)); assertNotNull(store.redeem(t3))
+        assertTrue(Lineage.DEVICE_PASSWORD.passwordBased && Lineage.PASSWORD.passwordBased)
+        assertFalse(Lineage.DEVICE.passwordBased || Lineage.INTERACTIVE.passwordBased)
+    }
+
     // ---- epoch ----
 
     @Test fun clearBumpsEpochAndStaleAuthGetsNoTicket() {

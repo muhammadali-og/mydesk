@@ -23,5 +23,12 @@
   "sealed_record": "100000000000000005cd22b85373406883af6d4c9ea6da739dfd4579acddafc2c5b11e4edaa347",
   "shared": "be678b7151dc2f7e3f1e95bc9b96eaad4de863ab10572bd14ef7fbdf00dc7e49",
   "spki_b64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkxEuDxg3Z2Z8u0dp2vAJv/WorSBfwQyBIIcL5QHVv0IWv1F2//rqgl9B+fPHxcCz+S++GwAfjSslhmcfYBUEtA==",
-  "transcript": "0cbc12d5a70dc764cb416156a8d3d90d25e28841d4691e9ffaf6b33a03bc6072"
+  "transcript": "0cbc12d5a70dc764cb416156a8d3d90d25e28841d4691e9ffaf6b33a03bc6072",
+  "device_proof": {
+    "note": "B3b device proof: dsig = ECDSA-P256-SHA256(key, ascii(\"MDP1 device\") || th), raw r||s; dsig_bad must fail",
+    "th": "AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09o=",
+    "dpub": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/TU34aLeHfvnJfDd06q8eOlSP39noGWPei5lPaqYsE2R9qNK79mWJi4hTNDbhVMDm+hpUq7coeMWa9raf1CJwQ==",
+    "dsig": "iCnsh3IPnCGN0Zw5HIaTpUwzCx6InmqQG4tysOXYmZAufCYOTwnOaL5YiOhXGVCv+OYIpfe23/ye51lZvKh/Qg==",
+    "dsig_bad": "iCnsh3IOnCGN0Zw5HIaTpUwzCx6InmqQG4tysOXYmZAufCYOTwnOaL5YiOhXGVCv+OYIpfe23/ye51lZvKh/Qg=="
+  }
 }

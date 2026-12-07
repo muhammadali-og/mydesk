@@ -8,6 +8,7 @@ import { connectP2P } from './p2p.js';
 import { createPresence } from './presence.js';
 import { $, el, LS, clamp, toast, fmtId, timeAgo, saveBlob } from './util.js';
 import * as book from './book.js';
+import * as devicekey from './devicekey.js';
 import * as viewer from './viewer.js';
 import * as files from './files.js';
 import { detectBridge, visibleTabs } from './hostbridge.js';
@@ -79,7 +80,12 @@ function showConnecting(text) {
   if (currentScreen !== 'connecting') show('connecting');
 }
 
-async function connectTo(id) {
+/**
+ * @param {string} id
+ * @param {{noTrust?:boolean, notice?:string}} [opts] noTrust: skip the trusted-device sign-in (used for the
+ *   one automatic retry after not_trusted); notice: message shown above the sign-in form.
+ */
+async function connectTo(id, opts = {}) {
   if (!hasCrypto) { setHomeMsg('MyDesk needs HTTPS (or localhost).', ''); return; }
   dropConnection();
   const my = ++attempt;
@@ -88,7 +94,7 @@ async function connectTo(id) {
   showConnecting('Finding device…');
 
   const abort = new AbortController();
-  const c = { id, abort, channel: null, hello: null, th: null, fp: '', phase: 'connecting', perm: { input: false, clipboard: false, files: false }, host: 'the remote device', ending: false };
+  const c = { id, abort, channel: null, hello: null, th: null, fp: '', phase: 'connecting', perm: { input: false, clipboard: false, files: false }, host: 'the remote device', ending: false, authMode: '', sentDevice: false, deviceId: '', noTrust: !!opts.noTrust };
   conn = c;
   const entry = book.findEntry(id);
   try {
@@ -117,7 +123,43 @@ async function connectTo(id) {
     goHome(e && e.message ? e.message : 'Connection failed.');
     return;
   }
-  showAuth();
+  // Trusted device (PROTOCOL_V2 B3b): no form, no Accept. A trusted entry always has a pinned key,
+  // and connectP2P already checked the host key against it.
+  const au = c.hello.auth || {};
+  if (entry && entry.trustedUntil !== null && !book.trustActive(entry.trustedUntil)) book.setTrusted(id, null);   // expired
+  else if (!c.noTrust && au.device === true && entry && entry.pub && book.trustActive(entry.trustedUntil)) { trustedAuth(c); return; }
+  showAuth(opts.notice || '');
+}
+
+async function trustedAuth(c) {
+  c.phase = 'authwait';
+  c.authMode = 'device';
+  fillAuthHeader(c);
+  showConnecting('Connecting as a trusted device…');
+  const dp = await devicekey.proof(c.id, c.th, false);     // never create a key here: a new key can't be trusted
+  if (conn !== c || c.phase !== 'authwait') return;
+  if (!dp) {
+    // The key is gone (browser data cleared, or no storage): the host can no longer recognise this device.
+    book.setTrusted(c.id, null);
+    c.phase = 'auth';
+    c.authMode = '';
+    showAuth('This device lost its trusted-device key. Sign in again.');
+    return;
+  }
+  c.sentDevice = true;
+  c.deviceId = dp.deviceId;
+  c.channel.sendJSON(authMsg({ mode: 'device', dpub: dp.dpub, dsig: dp.dsig })).catch(() => { /* reported by onclose */ });
+}
+
+/** dpub/dsig for a password or interactive auth when the host accepts device proofs, else {}. */
+async function deviceFields(c) {
+  const au = c.hello && c.hello.auth || {};
+  if (au.device !== true) return {};
+  const dp = await devicekey.proof(c.id, c.th, true);
+  if (!dp) return {};
+  c.sentDevice = true;
+  c.deviceId = dp.deviceId;
+  return { dpub: dp.dpub, dsig: dp.dsig };
 }
 
 $('connectingCancel').addEventListener('click', () => { attempt++; goHome(''); });
@@ -140,7 +182,8 @@ $('kwTrust').addEventListener('click', () => {
     'If you are not sure, someone on the network could be pretending to be this device and could see everything on your screen and everything you type.\n\n' +
     'Compare the new fingerprint with the one shown on the PC. Trust the new key?');
   if (!ok) return;
-  book.clearPin(id);
+  book.clearPin(id);                       // also drops the trusted flag: trust belonged to the old key
+  devicekey.forget(id);
   connectTo(id);
 });
 
@@ -151,6 +194,12 @@ const AUTH_FAIL = {
   unavailable: 'The remote device cannot accept connections right now.',
 };
 
+/** "for good" / "until 12 Dec 2026, 18:40" for a trustedUntil value (0 = no expiry). */
+function fmtTrust(until) {
+  if (until === 0) return 'for good';
+  try { return 'until ' + new Date(until * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); } catch { return 'until ' + new Date(until * 1000).toLocaleString(); }
+}
+
 function authView(state, text) {
   const form = state === 'form';
   const au = conn && conn.hello && conn.hello.auth || {};
@@ -158,21 +207,35 @@ function authView(state, text) {
   $('pwBox').hidden = !(form && au.password);
   $('authReq').hidden = !(form && au.interactive);
   $('orSep').hidden = !(form && au.password && au.interactive);
+  // "Remember this device" only when the host allows it and this browser can keep a device key
+  const canRemember = !!(form && au.password && au.device === true && au.remember === true && devicekey.available());
+  $('rememberRow').hidden = !canRemember;
+  $('rememberNote').hidden = !canRemember;
   $('authWait').hidden = state !== 'wait';
   $('authRetry').hidden = state !== 'fail';
   $('authErr').textContent = state === 'fail' || (form && text) ? text : '';
   if (state === 'wait') $('authWaitTxt').textContent = text;
+  // the host user sees this device's ID in the request: let the viewer read it out to them
+  const devId = state === 'wait' && conn && conn.authMode === 'interactive' ? conn.deviceId : '';
+  $('authDev').hidden = !devId;
+  $('authDev').textContent = devId ? 'This device appears there as ' + fmtId(devId) : '';
 }
 
-function showAuth() {
-  const c = conn;
+/** Fill the auth screen's header (also before a trusted-device sign-in, whose failure lands there). */
+function fillAuthHeader(c) {
   $('authHost').textContent = c.hello.name || c.host || 'Remote device';
   $('authId').textContent = 'ID ' + fmtId(c.id);
   $('authFp').textContent = c.fp;
+}
+
+function showAuth(notice) {
+  const c = conn;
+  fillAuthHeader(c);
   $('authPw').value = '';
+  $('authRemember').checked = false;               // remembering is never the default
   const au = c.hello.auth || {};
-  if (!au.password && !au.interactive) authView('fail', 'This device does not accept any sign-in method.');
-  else authView('form', '');
+  if (!au.password && !au.interactive) authView('fail', (notice ? notice + ' ' : '') + 'This device does not accept any sign-in method.');
+  else authView('form', notice || '');
   show('auth');
   if (au.password) setTimeout(() => { try { $('authPw').focus(); } catch { /* ignore */ } }, 50);
 }
@@ -188,13 +251,17 @@ $('authForm').addEventListener('submit', async (e) => {
   // A low iteration count would let an impostor crack the proof offline.
   if (!(iter >= 100000 && iter <= 2000000)) { authView('fail', 'The device sent unsafe password settings. Not sending your password.'); return; }
   if (!confirmFirstContact(c)) return;
+  const wantRemember = !$('rememberRow').hidden && $('authRemember').checked;
   c.phase = 'authwait';
   c.authMode = 'password';
   authView('wait', 'Verifying…');
   try {
     const proof = await mdpPasswordProof(pw, au.salt, iter, c.th);
+    const dev = await deviceFields(c);
     if (conn !== c) return;
-    c.channel.sendJSON(authMsg({ mode: 'password', proof }));
+    // remember is only meaningful with a device proof (the host stores that key)
+    const extra = wantRemember && dev.dpub && au.remember === true ? { remember: true } : {};
+    c.channel.sendJSON(authMsg(Object.assign({ mode: 'password', proof }, dev, extra)));
   } catch {
     if (conn === c) { c.phase = 'auth'; authView('form', 'Could not verify the password.'); }
   }
@@ -210,14 +277,18 @@ function confirmFirstContact(c) {
     c.fp + '\n\nContinue only if it matches.');
 }
 
-$('authReq').addEventListener('click', () => {
+$('authReq').addEventListener('click', async () => {
   const c = conn;
   if (!c || c.phase !== 'auth') return;
   if (!confirmFirstContact(c)) return;
   c.phase = 'authwait';
   c.authMode = 'interactive';
-  authView('wait', 'Waiting for someone at ' + (c.hello.name || 'the PC') + ' to accept…');
-  c.channel.sendJSON(authMsg({ mode: 'interactive' }));
+  const waitTxt = 'Waiting for someone at ' + (c.hello.name || 'the PC') + ' to accept…';
+  authView('wait', waitTxt);
+  const dev = await deviceFields(c);
+  if (conn !== c || c.phase !== 'authwait') return;
+  authView('wait', waitTxt);                       // now with this device's ID
+  c.channel.sendJSON(authMsg(Object.assign({ mode: 'interactive' }, dev))).catch(() => { /* reported by onclose */ });
 });
 $('authCancel').addEventListener('click', () => { attempt++; disconnect(''); });
 $('authRetry').addEventListener('click', () => { if (lastId) connectTo(lastId); });
@@ -230,25 +301,69 @@ function onAuthMessage(m) {
     const p = m.perm && typeof m.perm === 'object' ? m.perm : {};
     c.perm = { input: !!p.input, clipboard: !!p.clipboard, files: !!p.files };
     if (typeof m.host === 'string' && m.host) c.host = m.host; else c.host = c.hello.name || c.host;
+    const trusted = trustedOf(m);
     const old = book.findEntry(c.id);
-    book.upsert(c.id, {
+    const patch = {
       alias: old && old.alias ? old.alias : c.host,
       pub: c.hello.pub, fp: c.fp, lastConnected: Date.now(),
-    });
+    };
+    // With a device proof the host tells us whether this key is trusted now (absent = not trusted).
+    if (c.sentDevice) patch.trustedUntil = trusted;
+    book.upsert(c.id, patch);
     startSession();
     const granted = ['input', 'clipboard', 'files'].filter((k) => c.perm[k]).map((k) => ({ input: 'control', clipboard: 'clipboard', files: 'files' }[k]));
-    toast(c.perm.input ? 'Connected. Allowed: ' + granted.join(', ') : 'Connected in view-only mode', true);
+    if (c.authMode === 'device') toast('Connected as a trusted device. ' + (c.perm.input ? 'Allowed: ' + granted.join(', ') : 'View only.'), true);
+    else if (trusted !== null && c.sentDevice) toast('Connected. ' + c.host + ' now trusts this device ' + fmtTrust(trusted) + '.', true);
+    else toast(c.perm.input ? 'Connected. Allowed: ' + granted.join(', ') : 'Connected in view-only mode', true);
   } else if (m.t === 'auth_fail') {
-    c.phase = 'authfail';
     const r = m.reason;
+    if (r === 'not_trusted') { onNotTrusted(c); return; }
+    c.phase = 'authfail';
     let msg = r === 'rejected' ? 'Nobody accepted on ' + (c.host || 'the remote device') + '. The request was declined or not answered in time.' : AUTH_FAIL[r] || 'Authentication failed.';
     if (r === 'locked') {
       const s = Number(m.retry_after) || 0;
       msg = 'Too many failed attempts. Try again' + (s > 0 ? ' in ' + (s >= 120 ? Math.ceil(s / 60) + ' min' : Math.ceil(s) + ' s') : ' later') + '.';
     }
+    if (r === 'bad_device') {
+      msg = (c.host || 'The remote device') + " rejected this device's identity key. If this keeps happening, remove it from the address book and connect again.";
+    }
     authView('fail', msg);
     if (currentScreen !== 'auth') show('auth');
   }
+}
+
+/** auth_ok.trusted -> unix s (0 = no expiry) or null. */
+function trustedOf(m) {
+  return m.trusted && typeof m.trusted === 'object' ? book.parseTrustedUntil(m.trusted.until) : null;
+}
+
+// The host no longer trusts this device's key (expired, removed, or trusted devices switched off).
+// Forget the flag and reconnect once, straight into the normal sign-in form.
+function onNotTrusted(c) {
+  book.setTrusted(c.id, null);
+  const msg = (c.host || 'The remote device') + ' no longer trusts this device. Sign in again.';
+  if (c.authMode === 'device' && !c.noTrust) {
+    c.ending = true;                                   // the host closes next; not a drop
+    connectTo(c.id, { noTrust: true, notice: msg });
+    return;
+  }
+  c.phase = 'authfail';
+  authView('fail', msg);
+  if (currentScreen !== 'auth') show('auth');
+}
+
+/** In-session {"t":"trusted","until":N}: trust granted (>= 0) or removed (-1) by the host user. */
+function onTrustedMessage(m) {
+  const c = conn;
+  if (m.until === -1) {
+    book.setTrusted(c.id, null);
+    toast((c.host || 'The remote device') + ' no longer trusts this device', true);
+    return;
+  }
+  const until = book.parseTrustedUntil(m.until);
+  if (until === null) return;
+  book.setTrusted(c.id, until);
+  toast((c.host || 'The remote device') + ' now trusts this device ' + fmtTrust(until), true);
 }
 
 // ---------------------------------------------------------------- channel dispatch
@@ -285,7 +400,9 @@ function onChannelClose(err) {
     // the host closes right after auth_fail; the close can win the race against the sealed auth_fail record
     c.phase = 'authfail';
     c.channel = null;
-    authView('fail', c.authMode === 'interactive' ? 'The request was declined or timed out.' : 'Wrong password, or the device closed the connection.');
+    authView('fail', c.authMode === 'interactive' ? 'The request was declined or timed out.'
+      : c.authMode === 'device' ? 'Could not connect as a trusted device: the device closed the connection.'
+        : 'Wrong password, or the device closed the connection.');
     if (currentScreen !== 'auth') show('auth');
   } else if (currentScreen === 'auth' || currentScreen === 'connecting') {
     goHome('The remote device closed the connection.', c.id);
@@ -370,6 +487,8 @@ function onResumeAuth(c, m) {
   if (m.t === 'auth_ok') {
     c.ticket = ticketOf(m);
     if (typeof m.host === 'string' && m.host) c.host = m.host;
+    const tr = trustedOf(m);
+    if (tr !== null) book.setTrusted(c.id, tr);        // a resumed trusted session keeps its device identity
     const p = m.perm && typeof m.perm === 'object' ? m.perm : {};
     resumeSession(p);
   } else if (m.t === 'auth_fail') {
@@ -480,6 +599,7 @@ function onSessionMessage(m) {
     case 'error': toast(typeof m.msg === 'string' ? m.msg : 'Error'); break;
     case 'chat': if (typeof m.text === 'string') addChat(m.text.slice(0, 4000), false); break;
     case 'perm': if (m.perm && typeof m.perm === 'object') applyPerm(m.perm, false); break;
+    case 'trusted': onTrustedMessage(m); break;
     case 'bye': {
       const why = typeof m.reason === 'string' && m.reason ? ' (' + m.reason.slice(0, 100) + ')' : '';
       const id = conn.id, host = conn.host;
@@ -729,9 +849,12 @@ function renderHome() {
   for (const e of entries) {
     const dot = el('span', { class: 'dot' + (online[e.id] ? ' on' : ''), title: online[e.id] ? 'Online' : 'Offline' });
     dot.dataset.id = e.id;
+    const trusted = book.trustActive(e.trustedUntil);
+    const nameLine = el('span', { class: 'bline' }, [el('span', { class: 'bname', text: e.alias || fmtId(e.id) })]);
+    if (trusted) nameLine.appendChild(el('span', { class: 'tbadge', text: 'Trusted', title: 'Connects without approval ' + fmtTrust(e.trustedUntil) }));
     const meta = el('span', { class: 'bmeta' }, [
-      el('span', { class: 'bname', text: e.alias || fmtId(e.id) }),
-      el('span', { class: 'bsub', text: fmtId(e.id) + ' · ' + (e.lastConnected ? timeAgo(e.lastConnected) : 'never connected') }),
+      nameLine,
+      el('span', { class: 'bsub', text: fmtId(e.id) + ' · ' + (e.lastConnected ? timeAgo(e.lastConnected) : 'never connected') + (trusted ? ' · trusted ' + fmtTrust(e.trustedUntil) : '') }),
     ]);
     const main = el('button', { type: 'button', class: 'bmain' }, [dot, meta]);
     main.addEventListener('click', () => connectTo(e.id));
@@ -742,7 +865,11 @@ function renderHome() {
     });
     const del = el('button', { type: 'button', class: 'bact del', text: 'Remove' });
     del.addEventListener('click', () => {
-      if (confirm('Remove ' + (e.alias || fmtId(e.id)) + ' from the address book? Its saved key is forgotten too.')) { book.removeEntry(e.id); renderHome(); }
+      if (confirm('Remove ' + (e.alias || fmtId(e.id)) + ' from the address book? Its saved key and this device\'s trusted-device key for it are forgotten too.')) {
+        book.removeEntry(e.id);
+        devicekey.forget(e.id);
+        renderHome();
+      }
     });
     list.appendChild(el('div', { class: 'brow' }, [main, ren, del]));
   }
@@ -766,7 +893,7 @@ function renderIncoming() {
   const list = $('inList');
   list.textContent = '';
   for (const h of hist) {
-    const sub = (h.id ? fmtId(h.id) + ' · ' : 'web browser · ') + (h.ts ? timeAgo(h.ts * 1000) : '') + (h.viewOnly ? ' · view only' : '');
+    const sub = (h.id ? fmtId(h.id) + ' · ' : 'web browser · ') + (h.ts ? timeAgo(h.ts * 1000) : '') + (h.viewOnly ? ' · view only' : '') + (h.mode === 'trusted' ? ' · trusted device' : '');
     const meta = el('span', { class: 'bmeta' }, [el('span', { class: 'bname', text: h.name }), el('span', { class: 'bsub', text: sub })]);
     const main = el('button', { type: 'button', class: 'bmain', title: h.id ? 'Connect to ' + h.name : 'Browsers have no ID to connect back to' }, [meta]);
     if (h.id) main.addEventListener('click', () => { setTab('home'); connectTo(h.id); });

@@ -84,7 +84,11 @@ class SecureChannel(@Volatile var pipe: RecordPipe, private val sendKey: ByteArr
 
 class ClientHello(val eph: ByteArray, val nonce: ByteArray, val name: String)
 
-class AuthInfo(val password: Boolean, val interactive: Boolean, val salt: ByteArray?, val iter: Int, val resume: Boolean = false)
+/** What hello.auth advertises. [device]: accepts B3b device proofs; [remember]: password sign-ins may be remembered. */
+class AuthInfo(
+    val password: Boolean, val interactive: Boolean, val salt: ByteArray?, val iter: Int, val resume: Boolean = false,
+    val device: Boolean = false, val remember: Boolean = false,
+)
 
 /** Host side of the handshake (PROTOCOL_V2 B1). Returns channel, transcript hash and client hello. */
 fun hostHandshake(
@@ -108,6 +112,7 @@ fun hostHandshake(
     val sig = id.signRaw(th)
     val a = JSONObject().put("password", auth.password).put("interactive", auth.interactive)
     if (auth.resume) a.put("resume", true)
+    if (auth.device) a.put("device", true).put("remember", auth.remember)
     if (auth.password && auth.salt != null) a.put("salt", Mdp.b64(auth.salt)).put("iter", auth.iter)
     val hh = JSONObject().put("v", 1).put("eph", Mdp.b64(ephH)).put("nonce", Mdp.b64(nonceH))
         .put("pub", Mdp.b64(id.spki)).put("name", hostName).put("id", hostId).put("sig", Mdp.b64(sig)).put("auth", a)

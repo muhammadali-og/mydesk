@@ -60,6 +60,17 @@ func TestWriteVectors(t *testing.T) {
 		"pw_key": h(pwKey), "pw_proof": h(proof),
 		"dc_fragment_max": dcFragment,
 	}
+	// The B3b device proof was made with a random key and can't be
+	// regenerated here: keep whatever the file already has.
+	if old, err := os.ReadFile("../docs/test-vectors.json"); err == nil {
+		var prev map[string]json.RawMessage
+		if err := json.Unmarshal(old, &prev); err != nil {
+			t.Fatalf("existing test-vectors.json: %v", err)
+		}
+		if dp, ok := prev["device_proof"]; ok {
+			v["device_proof"] = dp
+		}
+	}
 	b, _ := json.MarshalIndent(v, "", "  ")
 	if err := os.WriteFile("../docs/test-vectors.json", b, 0o644); err != nil {
 		t.Fatal(err)

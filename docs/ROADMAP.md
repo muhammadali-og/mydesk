@@ -52,6 +52,11 @@ Trusted devices (now being built) remove the Accept click. But **the desktop app
 * **Remote printing**: high effort, rare need.
 * **Multiple viewers in one session** (view-only spectators).
 
+## Security follow-ups (from the trusted-devices review, 2026-12-06)
+* **Trusted devices in service mode**, so the "mom switches on the PC" case works when Windows has a password. Needs a safe way to grant trust from the signed-in user's helper UI into the machine config.
+* **Dedicated web origin** for the hosted client (its own GitHub account or domain). Until then, no other Pages site may be published on `muhammadali-og.github.io` (any script there can use the device keys).
+* **Longer device fingerprint** next to the 10-digit device ID in the Accept dialog and the Trusted list (the ID is about 33 bits and can be ground).
+
 ## Considered and rejected
 * **A MyDesk account, cloud address book or relay service:** each one breaks "free and serverless".
 * **Silent Android hosting after a reboot:** Android requires a consent tap for screen capture (MediaProjection) each time capture starts. No app can bypass it, AnyDesk included. Document it instead.
