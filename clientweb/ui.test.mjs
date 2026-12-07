@@ -340,4 +340,19 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   devicekey._setStore(null);
 }
 
+// service mode switch (Windows): available only where the host can do it, error text bounded
+{
+  const off = viewModel({});
+  assert.deepEqual(off.serviceSwitch, { available: false, busy: false, error: '' });
+  const on = viewModel({ service_switch: { available: true, busy: true, error: 'x'.repeat(500) } });
+  assert.equal(on.serviceSwitch.available, true);
+  assert.equal(on.serviceSwitch.busy, true);
+  assert.equal(on.serviceSwitch.error.length, 300);
+  assert.equal(viewModel({ service_switch: { error: 42 } }).serviceSwitch.error, '');
+  const calls = [];
+  const fetchStub = async (url, init) => { calls.push([url, init.method, init.body]); return { ok: true, status: 202, json: async () => ({ ok: true }) }; };
+  await desktopBridge(fetchStub).setServiceMode(1);
+  assert.deepEqual(calls.at(-1), ['/ui/api/service', 'POST', '{"on":true}']);
+}
+
 console.log('ui.test.mjs: all passed');

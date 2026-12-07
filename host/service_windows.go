@@ -59,10 +59,13 @@ const (
 var errSessionChanged = errors.New("console session changed")
 
 // serviceCommand handles `-service install|uninstall|run`.
-func serviceCommand(cmd string) error {
+func serviceCommand(cmd, importFrom string) error {
+	if importFrom != "" && cmd != "install" {
+		return errors.New("-import-from goes with -service install")
+	}
 	switch cmd {
 	case "install":
-		return installService()
+		return installService(importFrom)
 	case "uninstall":
 		return uninstallService()
 	case "run":
@@ -497,7 +500,11 @@ func installDir() (string, error) {
 	return filepath.Join(pf, "MyDesk"), nil
 }
 
-func installService() error {
+// installService installs or updates the service. importFrom is the desktop
+// app's settings folder to take the ID from (Settings → service mode passes
+// it: the elevated process may run as another account, whose own folder
+// holds a different ID); "" = the current account's.
+func installService(importFrom string) error {
 	if !isElevated() {
 		return errors.New("run this from an elevated (Run as administrator) prompt")
 	}
@@ -540,7 +547,7 @@ func installService() error {
 	if err := prepareMachineDir(dir); err != nil {
 		return err
 	}
-	imported, err := importUserConfig(dir)
+	imported, err := importUserConfig(dir, importFrom)
 	if err != nil {
 		return err
 	}
@@ -620,18 +627,24 @@ func copyExe(src, dst string) error {
 	return os.Rename(tmp, dst)
 }
 
-// importUserConfig copies the current user's settings (identity, password,
-// server) into the machine settings, once, so the PC keeps its ID.
-func importUserConfig(dir string) (string, error) {
+// importUserConfig copies the desktop app's settings (identity, name,
+// server) into the machine settings, once, so the PC keeps its ID. from is
+// that app's settings folder; "" = the current account's.
+func importUserConfig(dir, from string) (string, error) {
 	dst := filepath.Join(dir, "config.json")
 	if _, err := os.Stat(dst); err == nil {
 		return "", nil
 	}
-	base, err := os.UserConfigDir()
-	if err != nil {
-		return "", nil
+	if from == "" {
+		base, err := os.UserConfigDir()
+		if err != nil {
+			return "", nil
+		}
+		from = filepath.Join(base, "MyDesk")
+	} else if !filepath.IsAbs(from) {
+		return "", errors.New("-import-from needs a full path")
 	}
-	src := filepath.Join(base, "MyDesk", "config.json")
+	src := filepath.Join(filepath.Clean(from), "config.json")
 	if _, err := os.Stat(src); err != nil {
 		return "", nil
 	}

@@ -143,6 +143,14 @@ func runGUI(ctx context.Context, srv *server, ui *localUI, startHidden bool,
 	cb := a.incoming
 	ui.onIncoming.Store(&cb)
 	defer ui.onIncoming.Store(nil)
+	if profileName == "" { // a -profile test instance must not hand this PC's ID to the service
+		quit := a.quit
+		ui.onServiceOn.Store(&quit)
+		defer ui.onServiceOn.Store(nil)
+	}
+	notify := func(title, text string) { a.tray.Notify(title, text) }
+	srv.onConnect.Store(&notify)
+	defer srv.onConnect.Store(nil)
 
 	dataDir, _ := configDir()
 	err := wails.Run(&wailsopts.App{

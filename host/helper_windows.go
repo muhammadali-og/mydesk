@@ -85,6 +85,18 @@ func runHelper(pipeName string, svcPID int) error {
 		srv.ui = ui
 		go publishUIURL(ctx, session, ui.url(), logger)
 	}
+	// SYSTEM has no tray of its own on the user's desktop: a short-lived
+	// `-notify` process, run as the signed-in user, shows the notification.
+	notify := func(title, text string) {
+		exe, err := os.Executable()
+		if err == nil {
+			err = startAsSessionUser(session, exe, "-notify", title+"\n"+text)
+		}
+		if err != nil {
+			logger.Printf("connect notification: %v", err) // e.g. nobody signed in
+		}
+	}
+	srv.onConnect.Store(&notify)
 
 	logger.Printf("desktop helper %s started in session %d", version, session)
 	err = serveHelperConn(ctx, srv, newPipeConn(f, false))

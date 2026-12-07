@@ -25,9 +25,6 @@ import (
 	"time"
 )
 
-//go:embed ui
-var uiFS embed.FS
-
 // The full web client (copied from ../clientweb by scripts/build.ps1), so
 // this PC can connect to other devices with no website at all.
 //
@@ -47,6 +44,9 @@ type localUI struct {
 
 	// desktop app: shows the window (and a notification) for a new request
 	onIncoming atomic.Pointer[func(name, ip string)]
+	// desktop app: quits once the service took over this PC (service mode on)
+	onServiceOn atomic.Pointer[func()]
+	svcSwitch   serviceSwitch
 
 	svcMu      sync.Mutex
 	svcAt      time.Time
@@ -74,6 +74,13 @@ func startLocalUI(s *server) (*localUI, error) {
 	var err error
 	if profileName == "" { // profiles always use a random port
 		ln, err = net.Listen("tcp", "127.0.0.1:"+localUIPort)
+		// The service helper waits a little: when service mode is turned on,
+		// the desktop app frees the port just after the service starts, and
+		// the same port keeps the web app's origin (address book, keys).
+		for i := 0; ln == nil && s.managed && i < 20; i++ {
+			time.Sleep(500 * time.Millisecond)
+			ln, err = net.Listen("tcp", "127.0.0.1:"+localUIPort)
+		}
 	}
 	if ln == nil { // taken (second instance?) or a profile: random port
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
@@ -93,8 +100,7 @@ func (u *localUI) url() string { return "http://" + u.addr + "/ui/?t=" + u.token
 
 func (u *localUI) routes() http.Handler {
 	mux := http.NewServeMux()
-	sub, _ := fs.Sub(uiFS, "ui")
-	mux.Handle("GET /ui/", http.StripPrefix("/ui/", http.FileServerFS(sub)))
+	mux.HandleFunc("GET /ui/{$}", u.handleEntry) // a browser window's way in; the old control page is gone
 	appSub, _ := fs.Sub(webappFS, "webapp")
 	appFiles := http.StripPrefix("/app/", http.FileServerFS(appSub))
 	mux.Handle("GET /app/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +114,7 @@ func (u *localUI) routes() http.Handler {
 	mux.HandleFunc("POST /ui/api/password", u.api(u.handlePassword))
 	mux.HandleFunc("POST /ui/api/settings", u.api(u.handleSettings))
 	mux.HandleFunc("POST /ui/api/autostart", u.api(u.handleAutostart))
+	mux.HandleFunc("POST /ui/api/service", u.api(u.handleServiceMode))
 	mux.HandleFunc("POST /ui/api/open", u.api(u.handleOpen))
 	mux.HandleFunc("POST /ui/api/history/clear", u.api(u.handleHistoryClear))
 	mux.HandleFunc("POST /ui/api/pending/{rid}", u.api(u.handlePending))
@@ -129,9 +136,48 @@ func (u *localUI) routes() http.Handler {
 	})
 }
 
+// cookieName carries the port: browsers share cookies between the ports of
+// one host, and two MyDesk windows (service, -profile) use different tokens.
+func (u *localUI) cookieName() string {
+	_, port, _ := net.SplitHostPort(u.addr)
+	return "mydesk_ui_" + port
+}
+
+// handleEntry is the address a browser window opens (url()): it trades the
+// token in the URL for a cookie and shows the full app under /app/. The
+// desktop app's own window gets the token in a header instead (wailsHandler).
+func (u *localUI) handleEntry(w http.ResponseWriter, r *http.Request) {
+	tok := r.URL.Query().Get("t")
+	if subtle.ConstantTimeCompare([]byte(tok), []byte(u.token)) != 1 {
+		http.Error(w, "This MyDesk window has expired. Open MyDesk again from the Start menu.", http.StatusUnauthorized)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: u.cookieName(), Value: u.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer") // the URL holds the token
+	http.Redirect(w, r, "/app/", http.StatusSeeOther)
+}
+
+// uiToken is the caller's token: the header (desktop app) or, from the app's
+// own pages only, the cookie. Browsers send Sec-Fetch-Site; a request that a
+// page on another port of 127.0.0.1 makes (same site, so SameSite lets the
+// cookie through) says "same-site", not "same-origin", and is refused.
+func (u *localUI) uiToken(r *http.Request) string {
+	if tok := r.Header.Get("X-MyDesk-UI"); tok != "" {
+		return tok
+	}
+	if r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+		return ""
+	}
+	if c, err := r.Cookie(u.cookieName()); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
 func (u *localUI) api(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		tok := r.Header.Get("X-MyDesk-UI")
+		tok := u.uiToken(r)
 		if subtle.ConstantTimeCompare([]byte(tok), []byte(u.token)) != 1 {
 			writeErr(w, http.StatusUnauthorized, "bad token")
 			return
@@ -324,6 +370,7 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 		trusted = append(trusted, uiTrusted{Key: trustKey(d.Pub), ID: d.ID, Name: d.Name, Perm: d.Perm,
 			Added: d.Added, Until: d.Until, LastUsed: d.LastUsed, Via: d.Via})
 	}
+	swBusy, swErr := u.svcSwitch.state()
 	history := cfg.History
 	if history == nil {
 		history = []historyEntry{}
@@ -334,10 +381,11 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 		"password_set": cfg.hasPassword(), "interactive": !cfg.NoInteractive, "managed": s.managed,
 		"lan":     map[string]any{"enabled": len(s.lanURLs) > 0, "urls": s.lanURLs},
 		"pending": pending, "sessions": sessions, "chat_seq": s.chat.last(), "history": history,
-		"trust":    map[string]any{"enabled": !cfg.TrustOff, "remember": cfg.TrustRemember, "remember_days": cfg.rememberDays()},
-		"trusted":  trusted,
-		"p2p":      map[string]int{"brokers": p2pOn, "total": p2pTotal},
-		"platform": map[string]bool{"autostart": autostartEnabled(), "service": u.serviceActive()},
+		"trust":          map[string]any{"enabled": !cfg.TrustOff, "remember": cfg.TrustRemember, "remember_days": cfg.rememberDays()},
+		"trusted":        trusted,
+		"p2p":            map[string]int{"brokers": p2pOn, "total": p2pTotal},
+		"platform":       map[string]bool{"autostart": autostartEnabled(), "service": u.serviceActive()},
+		"service_switch": map[string]any{"busy": swBusy, "error": swErr, "available": s.managed || u.onServiceOn.Load() != nil},
 	})
 }
 
@@ -358,6 +406,61 @@ func (u *localUI) serviceActive() bool {
 		u.svcRunning, u.svcAt = serviceRunning(), time.Now()
 	}
 	return u.svcRunning
+}
+
+// releasePort stops serving the control window over TCP (the desktop app's
+// own window does not use it), so the service's window can take the port.
+func (u *localUI) releasePort() { u.ln.Close() }
+
+// handleServiceMode turns service mode on (desktop app) or off (the
+// service's control window). Either way Windows asks for administrator
+// approval first (servicemode_windows.go): this only starts that prompt.
+func (u *localUI) handleServiceMode(w http.ResponseWriter, r *http.Request) {
+	var body struct{ On *bool }
+	if decodeBody(r, &body) != nil || body.On == nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !*body.On {
+		if !u.srv.managed {
+			writeErr(w, http.StatusConflict, "Service mode is already off.")
+			return
+		}
+		if !u.svcSwitch.claimOff() {
+			writeErr(w, http.StatusConflict, "Already waiting for administrator approval.")
+			return
+		}
+		exe, err := os.Executable()
+		if err == nil {
+			err = u.start(exe, "-service-switch", "off") // as the signed-in user, who gets the UAC prompt
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+		return
+	}
+	quit := u.onServiceOn.Load()
+	switch {
+	case u.srv.managed || u.serviceActive():
+		writeErr(w, http.StatusConflict, "Service mode is already on.")
+		return
+	case quit == nil:
+		writeErr(w, http.StatusConflict, "Only the desktop app can do this. Run  mydesk.exe -service install  as administrator.")
+		return
+	}
+	if !u.svcSwitch.start(func() error {
+		if err := serviceModeOn(findAppWindow(), u.releasePort); err != nil {
+			return err
+		}
+		(*quit)() // the service hosts this PC's ID now
+		return nil
+	}) {
+		writeErr(w, http.StatusConflict, "Already waiting for administrator approval.")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
 
 // handleAutostart turns "Start with Windows" (HKCU Run entry) on or off.

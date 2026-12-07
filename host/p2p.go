@@ -122,6 +122,9 @@ func (p *p2pService) brokerLoop(ctx context.Context, url string) {
 	}
 }
 
+// presenceFixGap limits how often a stale "offline" is corrected (brokerSession).
+const presenceFixGap = 5 * time.Second
+
 func (p *p2pService) brokerSession(ctx context.Context, url string) error {
 	will := &mqttWill{Topic: p.topicPresence(), Payload: []byte("0"), Retain: true}
 	c, err := mqttDial(ctx, url, will, 30*time.Second)
@@ -135,22 +138,49 @@ func (p *p2pService) brokerSession(ctx context.Context, url string) error {
 		cancel()
 		c.Close()
 	}()
-	if err := c.Subscribe(ctx, p.topicInbox()); err != nil {
+	// Our own presence too: a "0" that lands while we are connected (the
+	// goodbye of a MyDesk instance handing over to us, or the will of our own
+	// previous connection that the broker only now noticed was dead) would
+	// show this PC offline until the next reconnect. Answer it with "1".
+	if err := c.Subscribe(ctx, p.topicInbox(), p.topicPresence()); err != nil {
 		return err
 	}
 	if err := c.Publish(ctx, p.topicPresence(), []byte("1"), true); err != nil {
 		return err
 	}
 	p.setOnline(url, true, nil)
+	// At most one correction per presenceFixGap: anyone can publish to the
+	// topic of a public broker, and answering a flood would hit its limits.
+	var lastFix time.Time
+	var fixLater <-chan time.Time
+	fix := func() error {
+		lastFix, fixLater = time.Now(), nil
+		return c.Publish(ctx, p.topicPresence(), []byte("1"), true)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-c.Done():
 			return c.Err()
+		case <-fixLater:
+			if err := fix(); err != nil {
+				return err
+			}
 		case m := <-c.Messages():
-			if m.Topic == p.topicInbox() {
+			switch m.Topic {
+			case p.topicInbox():
 				p.onEnvelope(ctx, c, m.Payload)
+			case p.topicPresence():
+				switch {
+				case string(m.Payload) == "1" || fixLater != nil:
+				case time.Since(lastFix) >= presenceFixGap:
+					if err := fix(); err != nil {
+						return err
+					}
+				default:
+					fixLater = time.After(presenceFixGap - time.Since(lastFix))
+				}
 			}
 		}
 	}
