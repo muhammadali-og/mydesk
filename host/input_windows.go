@@ -18,8 +18,37 @@ func sendKey(vk, scan uint16, flags uint32) {
 	pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 }
 
+// mouseMoveTo moves the pointer as real mouse input (SendInput, absolute on
+// the virtual desktop). SetCursorPos alone is not mouse input to Windows: a
+// pointer hidden since a keyboard-only sign-in stays hidden (so it is missing
+// from the picture), and hover effects can be skipped. SetCursorPos remains
+// the fallback when the injected move did not land (UIPI, display change).
 func mouseMoveTo(x, y int) {
+	vx, _, _ := pGetSystemMetrics.Call(smXVirtualScreen)
+	vy, _, _ := pGetSystemMetrics.Call(smYVirtualScreen)
+	vw, _, _ := pGetSystemMetrics.Call(smCXVirtualScreen)
+	vh, _, _ := pGetSystemMetrics.Call(smCYVirtualScreen)
+	if w, h := int(int32(vw)), int(int32(vh)); w > 0 && h > 0 {
+		in := mouseINPUT{Type: inputMouse, Mi: mouseInputW{
+			Dx:    absMouseCoord(x, int(int32(vx)), w),
+			Dy:    absMouseCoord(y, int(int32(vy)), h),
+			Flags: mouseMove | mouseAbsolute | mouseVirtualDesk,
+		}}
+		pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+		if cx, cy := cursorPos(); cx == x && cy == y {
+			return
+		}
+	}
 	pSetCursorPos.Call(uintptr(x), uintptr(y))
+}
+
+// absMouseCoord converts a screen pixel to SendInput's 0..65535 scale over a
+// virtual desktop axis starting at origin with size pixels. Windows maps a
+// value v back to origin + v*size/65536 (rounded down), so round up here to
+// land on the exact pixel.
+func absMouseCoord(p, origin, size int) int32 {
+	v := ((p-origin)*65536 + size - 1) / size
+	return int32(clampInt(v, 0, 65535))
 }
 
 func cursorPos() (int, int) {
