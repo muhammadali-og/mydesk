@@ -64,7 +64,7 @@ Trusted devices (now being built) remove the Accept click. But **the desktop app
 
 ## Testing backlog (from the 2026-12-06 inventory; standing rule: test every feature like a real user)
 These exist but have never had a real-user test:
-1. Service mode on a real PC: ~~sign-in screen after a reboot~~ (passed 2026-12-07), UAC, Ctrl+Alt+Del.
+1. ~~Service mode on a real PC: sign-in screen after a reboot, UAC, Ctrl+Alt+Del~~: all passed from the phone on 2026-12-07.
 2. Android notification actions (Accept / View only / Reject).
 3. Phone-host permission toggles mid-session.
 4. Unattended password with Android capture mode "always".
