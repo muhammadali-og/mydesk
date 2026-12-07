@@ -13,7 +13,7 @@ type historyEntry struct {
 	ID       string `json:"id"` // UNVERIFIED claim by the client (see parseFromID); may be ""
 	Name     string `json:"name"`
 	TS       int64  `json:"ts"`
-	Mode     string `json:"mode"` // "password" | "interactive"
+	Mode     string `json:"mode"` // "password" | "interactive" | "resume" | "trusted"
 	ViewOnly bool   `json:"view_only"`
 }
 

@@ -34,6 +34,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import com.mydesk.core.MyDeskHost
 import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
@@ -267,6 +268,23 @@ class MainActivity : AppCompatActivity() {
         private fun ok() = """{"ok":true}"""
         private fun err(m: String) = JSONObject().put("error", m).toString()
         private fun bool(b: Boolean, m: String) = if (b) ok() else err(m)
+        /** null error message = success. */
+        private fun result(error: String?) = if (error == null) ok() else err(error)
+
+        /** Optional boolean argument; present but not a boolean is an error. */
+        private fun boolArg(a: JSONObject, k: String): Boolean? {
+            if (!a.has(k) || a.isNull(k)) return null
+            return a.get(k) as? Boolean ?: throw IllegalArgumentException("invalid $k")
+        }
+
+        /** Optional integer argument; present but not an integral number is an error. */
+        private fun intArg(a: JSONObject, k: String): Int? {
+            if (!a.has(k) || a.isNull(k)) return null
+            val v = a.get(k) as? Number ?: throw IllegalArgumentException("invalid $k")
+            val d = v.toDouble()
+            if (d != Math.floor(d) || d < Int.MIN_VALUE || d > Int.MAX_VALUE) throw IllegalArgumentException("invalid $k")
+            return d.toInt()
+        }
 
         private fun dispatch(method: String, a: JSONObject): String {
             val host = AppCore.host
@@ -274,14 +292,30 @@ class MainActivity : AppCompatActivity() {
                 "sendChat" -> bool(host.sendChat(a.getString("sid"), a.getString("text")), "no such session")
                 "setPassword" -> { host.setPassword(a.getString("password")); ok() }
                 "saveSettings" -> {
+                    // validate everything before applying anything
+                    val trustOn = boolArg(a, "trust_enabled")
+                    val remember = boolArg(a, "trust_remember")
+                    val rememberDays = intArg(a, "trust_remember_days")
+                    if (rememberDays != null && rememberDays !in MyDeskHost.REMEMBER_DAYS) return err("invalid trust_remember_days")
                     if (a.has("name")) AppCore.store.put("device_name", a.optString("name").trim().take(64).ifEmpty { null })
                     if (a.has("interactive")) host.setInteractive(a.optBoolean("interactive", true))
+                    if (trustOn != null || remember != null || rememberDays != null) host.setTrustSettings(trustOn, remember, rememberDays)
                     AppCore.fire("changed")
                     ok()
                 }
-                "respond" -> bool(host.respond(a.getString("rid"), a.getString("action")), "request expired")
+                "respond" -> result(host.respond(a.getString("rid"), a.getString("action"), intArg(a, "trust_days") ?: 0))
+                "trustSession" -> {
+                    val days = intArg(a, "days") ?: return err("invalid days")
+                    result(host.trustSession(a.getString("sid"), days))
+                }
+                "untrust" -> bool(host.untrust(a.getString("key")), "no such trusted device")
+                "clearTrusted" -> { host.clearTrusted(); ok() }
                 "setPerm" -> bool(host.setPerm(a.getString("sid"), a.getJSONObject("perm").toString()), "no such session")
-                "disconnect" -> bool(host.disconnect(a.getString("sid")), "no such session")
+                "disconnect" -> when (host.disconnect(a.getString("sid"))) {
+                    MyDeskHost.Disconnect.NO_SESSION -> err("no such session")
+                    MyDeskHost.Disconnect.UNTRUSTED -> """{"ok":true,"untrusted":true}"""
+                    MyDeskHost.Disconnect.DISCONNECTED -> ok()
+                }
                 "requestCapture" -> { runOnUiThread { requestCapture() }; ok() }
                 "openAccessibilitySettings" -> {
                     runOnUiThread { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }

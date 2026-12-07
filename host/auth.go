@@ -53,6 +53,10 @@ type authManager struct {
 	// onSecurityChange runs when the password or the interactive setting
 	// changed, so that resume tickets issued under the old rules die with them.
 	onSecurityChange func()
+
+	// onTrustChange runs, outside the config locks, after the trusted-device
+	// list or switch changed, so live sessions learn their new trust.
+	onTrustChange func()
 }
 
 func newAuthManager(cfg *Config) *authManager {
@@ -95,14 +99,26 @@ func (a *authManager) reloadIfChanged() {
 	if !c.hasPassword() { // a file without a password never removes the current one
 		c.PassHash, c.Salt, c.Iter = cur.PassHash, cur.Salt, cur.Iter
 	}
+	if passwordChanged(cur, *c) {
+		// `mydesk -set-password` already drops these; a hand-edited file may not.
+		if kept := dropPasswordTrust(c.Trusted); len(kept) != len(c.Trusted) {
+			c.Trusted = kept
+			if err := c.save(); err == nil {
+				a.cfgMTime = a.configMTime()
+			}
+		}
+	}
 	// Other settings (server, name, ID) are picked up too: in service mode
 	// they are changed by `mydesk -machine ...` or by the other process.
 	a.mu.Lock()
 	a.cfg = c
 	a.mu.Unlock()
 	a.notifySecurityChange(cur, *c)
-	if !bytes.Equal(c.PassHash, cur.PassHash) || !bytes.Equal(c.Salt, cur.Salt) {
+	if passwordChanged(cur, *c) {
 		a.revokeAll()
+	}
+	if a.onTrustChange != nil && trustChanged(cur, *c) {
+		go a.onTrustChange() // callers hold loginMu; telling viewers may take a while
 	}
 }
 
@@ -125,20 +141,39 @@ func (a *authManager) config() Config {
 }
 
 // update applies fn to a copy of the config, saves it and makes it current.
-// Changing the password ends all LAN browser sessions.
+// Changing the password ends all LAN browser sessions and removes the
+// devices that were remembered with it.
 func (a *authManager) update(fn func(c *Config) error) error {
+	old, cur, err := a.apply(fn)
+	if err != nil {
+		return err
+	}
+	if a.onTrustChange != nil && trustChanged(old, cur) {
+		a.onTrustChange()
+	}
+	return nil
+}
+
+func (a *authManager) apply(fn func(c *Config) error) (old, cur Config, err error) {
 	a.loginMu.Lock()
 	defer a.loginMu.Unlock()
-	c := a.config()
+	// Pick up a change another process made (`mydesk -set-password`) before
+	// saving over it; the 3 s watch could otherwise lose a password change
+	// to a background write (history, last_used, an expiry purge).
+	a.reloadIfChanged()
+	old = a.config()
+	c := old
 	if err := fn(&c); err != nil {
-		return err
+		return old, old, err
+	}
+	if passwordChanged(old, c) {
+		c.Trusted = dropPasswordTrust(c.Trusted)
 	}
 	if c.path != "" {
 		if err := c.save(); err != nil {
-			return err
+			return old, old, err
 		}
 	}
-	old := a.config()
 	a.mu.Lock()
 	a.cfg = &c
 	a.mu.Unlock()
@@ -147,7 +182,7 @@ func (a *authManager) update(fn func(c *Config) error) error {
 	if !bytes.Equal(old.PassHash, c.PassHash) {
 		a.revokeAll()
 	}
-	return nil
+	return old, c, nil
 }
 
 // watchConfig applies password changes made while the server runs

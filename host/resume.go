@@ -21,9 +21,14 @@ const (
 // revokes the grant) ends the whole lineage however fast the viewer resumes.
 // Fields are guarded by the owning resumeStore's mutex.
 type grant struct {
-	name    string // what the host user approved; a resumed session shows this, not the new hello's name
-	revoked bool
-	resumes []time.Time // recent successful resumes (rate limit)
+	name   string     // what the host user approved; a resumed session shows this, not the new hello's name
+	device *deviceKey // verified device key of the viewer (trusted devices), nil if none; immutable
+	// Lineage (immutable): how the approval was obtained.
+	password   bool              // via the password, directly or through a device entry a password minted
+	deviceAuth bool              // a trusted-device sign-in: dies with that trust (trustChangedHook)
+	pwTag      [sha256.Size]byte // with password: passwordTag when the lineage signed in
+	revoked    bool
+	resumes    []time.Time // recent successful resumes (rate limit)
 }
 
 // resumeLink ties one issued ticket to the session it was issued for. It
@@ -61,7 +66,36 @@ func (r *resumeStore) currentEpoch() uint64 {
 	return r.epoch
 }
 
-func (r *resumeStore) newGrant(name string) *grant { return &grant{name: name} }
+func (r *resumeStore) newGrant(name string) *grant { return r.newGrantFor(name, nil, false, false) }
+
+// newGrantFor is newGrant for a viewer with a verified device key, which
+// every session resumed from the grant keeps, and with its lineage.
+func (r *resumeStore) newGrantFor(name string, dev *deviceKey, password, deviceAuth bool) *grant {
+	return &grant{name: name, device: dev, password: password, deviceAuth: deviceAuth}
+}
+
+// newLineageGrant is newGrantFor that also records the password in force
+// at a password-lineage sign-in.
+func (r *resumeStore) newLineageGrant(name string, dev *deviceKey, password, deviceAuth bool, pwTag [sha256.Size]byte) *grant {
+	g := r.newGrantFor(name, dev, password, deviceAuth)
+	g.pwTag = pwTag
+	return g
+}
+
+// revokeWhere revokes every grant that has a ticket in the store and
+// matches: none of its tickets can be redeemed and no session of it can
+// start any more. Live sessions keep running (only attach checks the
+// grant), they just can't be resumed after they drop.
+func (r *resumeStore) revokeWhere(match func(g *grant) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, l := range r.m {
+		if g := l.grant; g != nil && (g.revoked || match(g)) {
+			g.revoked = true
+			delete(r.m, k)
+		}
+	}
+}
 
 // issue creates a fresh ticket (std base64) for a session of grant g that
 // starts with perm. epoch is the store epoch captured before the auth began;

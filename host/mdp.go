@@ -130,7 +130,9 @@ type authInfo struct {
 	Interactive bool   `json:"interactive"`
 	Salt        string `json:"salt,omitempty"`
 	Iter        int    `json:"iter,omitempty"`
-	Resume      bool   `json:"resume,omitempty"` // session resume offered (PROTOCOL_V2 B3a)
+	Resume      bool   `json:"resume,omitempty"`   // session resume offered (PROTOCOL_V2 B3a)
+	Device      bool   `json:"device,omitempty"`   // device proofs accepted (B3b)
+	Remember    bool   `json:"remember,omitempty"` // password sign-ins may ask to be remembered (B3b)
 }
 
 type helloH struct {

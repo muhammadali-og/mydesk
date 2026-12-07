@@ -56,7 +56,8 @@ type server struct {
 	sas            func() error                                               // helper: Ctrl+Alt+Del through the service
 	userFS         func() (fsWorker, error)                                   // helper: file access as the signed-in user
 
-	resume *resumeStore // session-resume tickets (resume.go)
+	resume  *resumeStore    // session-resume tickets (resume.go)
+	devFail *failLogLimiter // failed device auths are logged once a minute per address (trust.go)
 
 	sessMu   sync.Mutex
 	sessions map[string]*session
@@ -68,9 +69,25 @@ func newServer(auth *authManager, opts options, logger *log.Logger) *server {
 	if err != nil {
 		panic(err)
 	}
-	s := &server{auth: auth, opts: opts, hostname: h, logger: logger, ident: id, sessions: map[string]*session{}, resume: newResumeStore()}
+	s := &server{auth: auth, opts: opts, hostname: h, logger: logger, ident: id, sessions: map[string]*session{},
+		resume: newResumeStore(), devFail: newFailLogLimiter(deviceLogGap)}
 	auth.onSecurityChange = s.resume.clear
+	auth.onTrustChange = s.trustChangedHook
 	return s
+}
+
+// helloAuth is what the host hello advertises. Session resume and trusted
+// devices are not offered where sessions are forwarded to the desktop
+// helper (Windows service mode): there the only grant paths would be the
+// user-run control window, which may never grant (see askUser).
+func (s *server) helloAuth(cfg Config) authInfo {
+	local := s.forwardSession == nil
+	ai := authInfo{Password: cfg.hasPassword(), Interactive: !cfg.NoInteractive, Resume: local, Device: local}
+	if ai.Password {
+		ai.Salt, ai.Iter = b64.EncodeToString(cfg.Salt), cfg.Iter
+	}
+	ai.Remember = ai.Device && cfg.TrustRemember && !cfg.TrustOff
+	return ai
 }
 
 func (s *server) deviceName() string {

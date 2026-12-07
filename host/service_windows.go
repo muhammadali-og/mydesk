@@ -641,6 +641,8 @@ func importUserConfig(dir string) (string, error) {
 	// password must not travel from there into the SYSTEM service: it is set
 	// again with an elevated `mydesk -machine -set-password`.
 	c.PassHash, c.Salt, c.Iter = nil, nil, 0
+	// The same goes for trusted devices: none may come from a user-writable file.
+	c.Trusted, c.TrustRemember = nil, false
 	c.path = dst
 	if err := c.save(); err != nil {
 		return "", err

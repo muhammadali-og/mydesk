@@ -3,6 +3,8 @@
 import { $, el, toast } from './util.js';
 import {
   viewModel, fmtDuration, countdownLeft, countdownFraction, permSummary, validatePassword, fmtHostId,
+  TRUST_REQUEST_CHOICES, TRUST_SESSION_CHOICES, REMEMBER_DAYS_CHOICES, TRUST_ALWAYS_WARNING, normTrustDays, fmtExpiry, fmtLastUsed,
+  trustOffer, TRUST_OFF_HINT, disconnectPrompt,
 } from './hostbridge.js';
 
 const POLL_MS = 1000;
@@ -33,6 +35,15 @@ export function initHost(bridge, hooks) {
   // Android: when sharing is off the phone is only a client; "Offline"/"Connecting…" would be misleading
   const pillState = () => (isAndroid && !vm.platform.hosting ? { kind: 'warn', text: 'Not sharing' } : vm.online);
   function setPill(node, st) { node.className = 'pill ' + st.kind; node.textContent = st.text; }
+  const can = (name) => typeof bridge[name] === 'function';
+  function fillSelect(sel, choices, value) {
+    sel.textContent = '';
+    for (const c of choices) sel.appendChild(el('option', { value: String(c.days), text: c.label }));
+    sel.value = String(value);
+  }
+  /** "Always" trust needs a second, explicit yes (PROTOCOL_V2 B3b). */
+  const confirmAlways = (name) => confirm('Trust ' + name + ' with no expiry?\n\n' + TRUST_ALWAYS_WARNING);
+  const trustedToast = (days) => 'Device trusted ' + (days === -1 ? 'with no expiry' : 'for ' + days + (days === 1 ? ' day' : ' days'));
 
   // ------------------------------------------------------------ polling
   async function poll() {
@@ -62,6 +73,7 @@ export function initHost(bridge, hooks) {
     renderCard();
     renderSessions();
     renderSettings();
+    renderTrust();
     renderRequests();
     $('navStatus').hidden = false;
     setPill($('navPill'), pillState());
@@ -155,7 +167,8 @@ export function initHost(bridge, hooks) {
 
   // ------------------------------------------------------------ sessions + chat
   function renderSessions() {
-    const sig = vm.sessions.map((x) => [x.sid, x.name, x.ip, x.since, x.relay ? 1 : 0, +x.perm.input, +x.perm.clipboard, +x.perm.files].join('~')).join('|') + '#' + vm.managed;
+    const sig = vm.sessions.map((x) => [x.sid, x.name, x.ip, x.since, x.relay ? 1 : 0, +x.perm.input, +x.perm.clipboard, +x.perm.files,
+      x.deviceId, x.trustedUntil, trustKeyFor(x.deviceId)].join('~')).join('|') + '#' + vm.managed + '#' + vm.trust.supported + '#' + vm.trust.enabled;
     if (sig !== sessSig) {
       sessSig = sig;
       const box = $('sessList');
@@ -167,6 +180,7 @@ export function initHost(bridge, hooks) {
     for (const d of document.querySelectorAll('#sessList [data-since]')) {
       d.textContent = fmtDuration(Date.now() / 1000 - Number(d.dataset.since));
     }
+    for (const d of document.querySelectorAll('#sessList [data-until]')) d.textContent = fmtExpiry(Number(d.dataset.until));
     $('chatCard').hidden = vm.sessions.length === 0;
   }
 
@@ -186,7 +200,10 @@ export function initHost(bridge, hooks) {
     const how = x.ip === 'p2p' ? 'Direct peer-to-peer' : (x.ip || 'unknown address') + (x.relay ? ', relayed' : ', direct');
     sub.append(document.createTextNode(how + ', connected '), dur);
     const dc = el('button', { type: 'button', class: 'btn danger', text: 'Disconnect' });
-    dc.addEventListener('click', () => { if (confirm('Disconnect ' + x.name + '?')) run(() => bridge.disconnect(x.sid), 'Disconnected'); });
+    const wasTrusted = !!trustKeyFor(x.deviceId);
+    dc.addEventListener('click', () => {
+      if (confirm(disconnectPrompt(x.name, wasTrusted))) run(() => bridge.disconnect(x.sid), wasTrusted ? 'Disconnected. That device is no longer trusted.' : 'Disconnected');
+    });
     const head = el('div', { class: 'sess-head' }, [
       el('div', { class: 'sess-who' }, [el('span', { class: 'sess-name', text: x.name }), sub]),
       dc,
@@ -205,10 +222,137 @@ export function initHost(bridge, hooks) {
       const text = el('span', { class: 'switch-text' }, [el('b', { text: label })].concat(sm ? [sm] : []));
       perms.appendChild(el('label', { class: 'switch-row' }, [text, cb, el('span', { class: 'switch', 'aria-hidden': 'true' })]));
     }
-    const card = el('article', { class: 'sess', 'aria-label': 'Session with ' + x.name }, [head, perms]);
-    card.appendChild(el('p', { class: 'note', text: permSummary(x.perm).join(', ') }));
+    const card = el('article', { class: 'sess', 'aria-label': 'Session with ' + x.name }, [head]);
+    const trust = trustBlock(x);
+    if (trust) card.appendChild(trust);
+    card.appendChild(perms);
+    card.appendChild(el('p', { class: 'note', text: permSummary(x.perm).join(', ') + (x.deviceId ? ' · Device ID ' + fmtHostId(x.deviceId) : '') }));
     return card;
   }
+
+  // ------------------------------------------------------------ trusted devices (PROTOCOL_V2 B3b)
+  /** Removal key of the trusted entry for a verified device ID ('' if the host lists none). */
+  function trustKeyFor(deviceId) {
+    if (!deviceId) return '';
+    const t = vm.trusted.find((e) => e.id === deviceId);
+    return t ? t.key : '';
+  }
+
+  /** Session card: "Trusted device" badge + expiry + Remove trust, or "Trust this device…" when it has a verified key. */
+  function trustBlock(x) {
+    if (x.trustedUntil !== null) {
+      const exp = el('span', { 'data-until': String(x.trustedUntil), text: fmtExpiry(x.trustedUntil) });
+      const box = el('div', { class: 'trust-line' }, [el('span', { class: 'tbadge', text: 'Trusted device' }), exp]);
+      const key = trustKeyFor(x.deviceId);
+      if (key && can('untrust')) {
+        const rm = el('button', { type: 'button', class: 'btn small', text: 'Remove trust', 'aria-label': 'Remove trust for ' + x.name });
+        rm.addEventListener('click', () => run(() => bridge.untrust(key), x.name + ' is no longer trusted'));
+        box.appendChild(rm);
+      }
+      return box;
+    }
+    const offer = trustOffer(vm.trust, x.deviceId);
+    if (offer === 'off') return el('p', { class: 'note', text: TRUST_OFF_HINT });   // hosts refuse grants while switched off
+    if (offer !== 'offer' || !can('trustSession')) return null;
+    const open = el('button', { type: 'button', class: 'btn small', text: 'Trust this device…', 'aria-expanded': 'false' });
+    const sel = el('select', { 'aria-label': 'Trust ' + x.name + ' for' });
+    fillSelect(sel, TRUST_SESSION_CHOICES, 7);
+    const ok = el('button', { type: 'button', class: 'btn small primary', text: 'Trust' });
+    const cancel = el('button', { type: 'button', class: 'btn small', text: 'Cancel' });
+    const row = el('div', { class: 'trust-row' }, [sel, ok, cancel]);
+    row.hidden = true;
+    const toggle = (on) => {
+      row.hidden = !on; open.hidden = on; open.setAttribute('aria-expanded', String(on));
+      (on ? sel : open).focus();
+    };
+    open.addEventListener('click', () => toggle(true));
+    cancel.addEventListener('click', () => toggle(false));
+    ok.addEventListener('click', () => {
+      const days = normTrustDays(sel.value);
+      if (days === 0) return;
+      if (days === -1 && !confirmAlways(x.name)) return;
+      run(() => bridge.trustSession(x.sid, days), trustedToast(days));
+    });
+    return el('div', { class: 'trust-line' }, [open, row]);
+  }
+
+  // Settings → Trusted devices
+  let trustSig = '', trustBusy = 0;
+  fillSelect($('tdRememberDays'), REMEMBER_DAYS_CHOICES, 30);
+  function renderTrust() {
+    const t = vm.trust;
+    $('trustCard').hidden = !t.supported;
+    if (!t.supported) return;
+    const locked = lockedSettings();
+    const en = $('tdEnabled'), rem = $('tdRemember'), days = $('tdRememberDays');
+    if (!trustBusy) {
+      if (document.activeElement !== en) en.checked = t.enabled;
+      if (document.activeElement !== rem) rem.checked = t.remember;
+      if (document.activeElement !== days) days.value = String(t.rememberDays);
+    }
+    en.disabled = locked; rem.disabled = locked;
+    days.disabled = locked || !rem.checked;
+
+    // Revoking stays possible even when the other settings are locked: removing trust only takes access away.
+    const canRemove = can('untrust');
+    const rows = vm.trusted.map((d) => ({
+      key: d.key, name: d.name,
+      sub: [d.id ? 'Device ID ' + fmtHostId(d.id) : '', fmtExpiry(d.until), fmtLastUsed(d.lastUsed)].filter(Boolean).join(' · '),
+      via: d.via === 'password' ? 'Remembered after a password sign-in' : '',
+      chips: permSummary(d.perm),
+    }));
+    const sig = JSON.stringify(rows) + canRemove;
+    $('tdEmpty').hidden = rows.length > 0;
+    $('tdClear').hidden = !(rows.length > 0 && can('clearTrusted'));
+    if (sig === trustSig) return;
+    trustSig = sig;
+    const list = $('tdList');
+    list.textContent = '';
+    for (const r of rows) {
+      const main = el('div', { class: 'tdmain' }, [
+        el('span', { class: 'bname', text: r.name }),
+        el('span', { class: 'bsub', text: r.sub }),
+        el('div', { class: 'pchips', 'aria-label': 'Permissions' }, r.chips.map((c) => el('span', { class: 'pchip', text: c }))),
+      ]);
+      if (r.via) main.appendChild(el('span', { class: 'bsub', text: r.via }));
+      const row = el('div', { class: 'tdrow', role: 'listitem' }, [main]);
+      if (canRemove) {
+        const rm = el('button', { type: 'button', class: 'btn small danger', text: 'Remove', 'aria-label': 'Remove ' + r.name + ' from trusted devices' });
+        rm.addEventListener('click', () => run(() => bridge.untrust(r.key), r.name + ' is no longer trusted'));
+        row.appendChild(rm);
+      }
+      list.appendChild(row);
+    }
+  }
+  async function saveTrust(patch, okMsg) {
+    $('tdErr').textContent = '';
+    trustBusy++;
+    try { await bridge.saveSettings(patch); toast(okMsg, true); } catch (e) { $('tdErr').textContent = e && e.message ? e.message : String(e); }
+    trustBusy--;
+    poll();
+  }
+  $('tdEnabled').addEventListener('change', (e) => {
+    saveTrust({ trust_enabled: e.target.checked }, e.target.checked ? 'Trusted devices can connect without asking' : 'Trusted devices now need approval');
+  });
+  $('tdRemember').addEventListener('change', (e) => {
+    const on = e.target.checked;
+    $('tdRememberDays').disabled = !on || lockedSettings();
+    saveTrust({ trust_remember: on, trust_remember_days: rememberDaysValue() }, on ? 'Password sign-ins may remember themselves' : 'Password sign-ins are not remembered');
+  });
+  $('tdRememberDays').addEventListener('change', () => {
+    saveTrust({ trust_remember_days: rememberDaysValue() }, 'Saved');
+  });
+  function rememberDaysValue() {
+    const n = Number($('tdRememberDays').value);
+    return REMEMBER_DAYS_CHOICES.some((c) => c.days === n) ? n : 30;
+  }
+  $('tdClear').addEventListener('click', () => {
+    const n = vm.trusted.length;
+    if (!n) return;
+    if (!confirm('Remove all ' + n + ' trusted device' + (n === 1 ? '' : 's') + '?\n\nThey will need someone to accept, or the password, to connect again. ' +
+      'Devices connected now stay connected until you disconnect them.')) return;
+    run(() => bridge.clearTrusted(), 'All trusted devices removed');
+  });
 
   function renderChatTargets() {
     const sel = $('hostChatTo');
@@ -344,9 +488,21 @@ export function initHost(bridge, hooks) {
       $('reqErr').textContent = '';
       const readOnly = vm.managed && isDesktop;
       $('reqAccept').disabled = readOnly; $('reqView').disabled = readOnly;
+      // Only a request with a verified device key can be trusted (PROTOCOL_V2 B3b).
+      $('reqDev').hidden = !p.deviceId;
+      $('reqDev').textContent = p.deviceId ? 'Device ID ' + fmtHostId(p.deviceId) : '';
+      const ts = $('reqTrust');
+      ts.value = '0'; ts.dataset.prev = '0'; ts.disabled = readOnly;
       if (readOnly) $('reqErr').textContent = 'Service mode: accept in the MyDesk prompt on this PC. Here you can only reject.';
       $('reqReject').focus();
     }
+    // re-checked on every poll: "Allow trusted devices" can be switched while the request is up
+    const offer = trustOffer(vm.trust, p.deviceId);
+    const row = $('reqTrustRow');
+    if (offer !== 'offer' && !row.hidden) { $('reqTrust').value = '0'; $('reqTrust').dataset.prev = '0'; }
+    row.hidden = offer !== 'offer';
+    $('reqTrustOff').hidden = offer !== 'off';
+    $('reqTrustOff').textContent = offer === 'off' ? TRUST_OFF_HINT : '';
     updateCountdown();
   }
   function closeModal() {
@@ -368,22 +524,43 @@ export function initHost(bridge, hooks) {
     const rid = modalRid;
     if (!rid) return;
     $('reqErr').textContent = '';
+    const p = vm.pending.find((x) => x.rid === rid);
+    // trust_days only for Accept / View only, and only when the host verified a device key
+    const days = action !== 'reject' && p && p.deviceId && !$('reqTrustRow').hidden ? normTrustDays($('reqTrust').value) : 0;
     try {
-      await bridge.respond(rid, action);
+      await bridge.respond(rid, action, days);
+      if (days !== 0) toast(trustedToast(days), true);
       deadlines.delete(rid);
       vm.pending = vm.pending.filter((p) => p.rid !== rid);
       if (vm.pending.length) { modalRid = ''; renderRequests(); } else closeModal();
       poll();
-    } catch (e) { $('reqErr').textContent = e.message || String(e); poll(); }
+    } catch (e) {
+      // the request stays up and answerable (e.g. the host refused the trust part)
+      const msg = e && e.message ? e.message : String(e);
+      $('reqErr').textContent = msg;
+      toast(msg);
+      poll();
+    }
   }
+  fillSelect($('reqTrust'), TRUST_REQUEST_CHOICES, 0);
+  $('reqTrust').addEventListener('change', (e) => {
+    const sel = e.target;
+    if (sel.value === '-1') {
+      const p = vm.pending.find((x) => x.rid === modalRid);
+      if (!confirmAlways(p ? p.name : 'this device')) { sel.value = sel.dataset.prev || '0'; return; }
+    }
+    sel.dataset.prev = sel.value;
+  });
   $('reqAccept').addEventListener('click', () => answer('accept'));
   $('reqView').addEventListener('click', () => answer('view'));
   $('reqReject').addEventListener('click', () => answer('reject'));
   document.addEventListener('keydown', (e) => {
     if (modal.hidden) return;
+    // Escape on the trust list only closes that list; it must never reject the request by accident
+    if (e.key === 'Escape' && e.target && e.target.tagName === 'SELECT') return;
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); answer('reject'); return; }
     if (e.key === 'Tab') {                                      // focus trap
-      const items = [...modal.querySelectorAll('button')].filter((b) => !b.disabled);
+      const items = [...modal.querySelectorAll('button, select')].filter((b) => !b.disabled && !b.closest('[hidden]'));
       if (!items.length) { e.preventDefault(); return; }
       const first = items[0], last = items[items.length - 1];
       if (!modal.contains(document.activeElement)) { e.preventDefault(); first.focus(); }

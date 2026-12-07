@@ -201,6 +201,7 @@ input[type=text], input[type=url], input[type=password], select {
 }
 input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 select { appearance: none; -webkit-appearance: none; padding-right: 14px; }
+select:disabled { opacity: .5; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { min-height: 44px; padding: 4px 14px; border-radius: 22px; background: var(--panel2); border: 1px solid var(--line); cursor: pointer; display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
 .chip:hover { border-color: var(--line-strong); }
@@ -232,6 +233,23 @@ select { appearance: none; -webkit-appearance: none; padding-right: 14px; }
 .perms .switch-row { min-height: 46px; }
 .btn.danger { background: var(--danger-soft); border-color: var(--danger-line); color: var(--danger-ink); }
 .btn.danger:hover { border-color: var(--danger); }
+
+/* trusted devices (badges, session-card controls, settings list) */
+.tbadge { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 11px; font-size: 12px; font-weight: 600; background: var(--ok-soft); color: var(--ok); white-space: nowrap; flex: 0 0 auto; }
+.bline { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.trust-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
+.trust-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.trust-row select { flex: 1 1 140px; width: auto; min-width: 0; }
+.trust-row .btn { flex: 0 0 auto; }
+.tdrow { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.tdrow:last-child { border-bottom: 0; }
+.tdmain { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.pchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.pchip { padding: 1px 8px; border-radius: 10px; font-size: 12px; background: var(--panel3); color: var(--text); }
+.req-dev { font-family: var(--mono); font-size: 14px; color: var(--text); }
+.req-trust { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; }
+.check-row { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; text-align: left; }
+.check-row input { width: 20px; height: 20px; margin: 0; flex: 0 0 auto; accent-color: var(--accent); }
 
 .pw-form { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; margin-top: 4px; border-top: 1px solid var(--line); }
 .about { text-align: center; padding: 4px 0 8px; }

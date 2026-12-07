@@ -143,6 +143,93 @@ H→C         auth_ok (with a new ticket)  or  auth_fail {"reason":"resume_faile
 * **How to reconnect.** Retry with backoff of 1, 2, 4, 8 and then 8 s, for 90 s in total. On each attempt the host key must match the pinned one. A changed key stops the retries and shows the key warning. Retry at once on the browser's `online` event.
 * **What the user sees.** The last frame stays on screen under a "Reconnecting…" banner with a Cancel button. On `resume_failed` or a timeout, go home with "Connection lost" and the Reconnect button (the normal sign-in flow).
 
+### B3b. Trusted devices (connect without approval)
+Lets a viewer that the host user trusted connect later with **no Accept and no password**. Example: your phone connects to your PC at home that someone else just switched on. Trust is bound to a key that never leaves the viewer device, is granted only by the host user, expires, and can be revoked at any time.
+
+**Device key (viewer side).**
+* One ECDSA P-256 key pair **per host ID**, so hosts can't track a viewer across hosts.
+* Generated with WebCrypto as **non-extractable** and stored in IndexedDB (`mydesk-device` database, `keys` store, key = host ID). The Windows app and the Android app run the same web UI in a WebView, so this works the same everywhere.
+* `dpub` = base64 SPKI DER of the public key.
+* `device_id` = `deriveID(dpub)`, the same function as host IDs. It is shown to the host user to recognise the device.
+* Losing browser data loses the key. The device then simply has to be trusted again.
+* **Origin.** Non-extractable stops export, not use: any script running on the same web origin can sign with the key. The hosted web client is on `https://muhammadali-og.github.io`, an origin shared by every GitHub Pages site of that account. **No other Pages site may be published on that account** (checked 2026-12-06: `mydesk` is the only one). A dedicated origin (its own account or domain) would remove this constraint. The Windows and Android apps use their own origins.
+* **`device_id` is about 33 bits.** It helps the host user recognise a device; it is not proof. An attacker could grind a key with the same ID at real cost. A longer fingerprint in the UI is a possible later improvement.
+
+**Proof.** `dsig = ECDSA-P256-SHA256(device_key, ascii("MDP1 device") || TH)`, raw `r||s`, 64 bytes, base64.
+* It is bound to this handshake's TH, so it can't be replayed on another connection, and a relay or broker can't use it.
+* The domain prefix keeps it apart from every other MDP signature and HMAC.
+
+**Hello.**
+* `hello.auth.device: true`: the host accepts device proofs. It is advertised whenever the host implements this section, even with "Allow trusted devices" switched off.
+* `hello.auth.remember: true`: password sign-ins may ask to be remembered (see below).
+
+**Messages.**
+```
+C→H {"t":"auth","mode":"device","dpub":"<b64>","dsig":"<b64>"}               trusted device: no prompt
+C→H {"t":"auth","mode":"password","proof":"…","dpub":"…","dsig":"…","remember":true}
+C→H {"t":"auth","mode":"interactive","dpub":"…","dsig":"…"}
+H→C auth_ok {…,"trusted":{"until":<unix s>|0}}   present only if this device is trusted now (0 = no expiry)
+H→C auth_fail {"reason":"not_trusted"}            then close (unknown, expired or revoked key, trust switched off)
+H→C auth_fail {"reason":"bad_device"}             then close (dpub/dsig present but malformed or invalid)
+H→C {"t":"trusted","until":<unix s>|0|-1}         in a session: trust granted (≥0) or removed (-1) by the host user
+```
+* `dpub`/`dsig` are optional on password and interactive auth. A client sends them whenever `hello.auth.device` is true. A host that gets them verifies them first: invalid means `bad_device`. Valid means the host knows a **verified** `device_id` for this session and the request.
+* `remember` is honoured only on a successful password auth with a valid device proof, when the host's "remember" setting is on.
+
+**Host trust store** (persisted with the config; the machine config in service mode):
+```
+{"pub":"<b64 SPKI>","id":"<device_id>","name":"<name the host user approved>","perm":{"input":…,"clipboard":…,"files":…},
+ "added":<unix s>,"until":<unix s>|0,"last_used":<unix s>,"via":"interactive"|"password"|"session"}
+```
+**Host rules:**
+* **Granting trust** needs a verified device proof in the request or session, and can only happen in one of three ways:
+  1. **Accept dialog.** The host user picks a duration: *Don't trust* (the default), 1 day, 7 days, 30 days or Always. *Always* asks for a second confirmation. Stored permissions = what was granted (Accept = full, View only = none).
+  2. **Session card.** "Trust this device" on a running session. Stored permissions = the session's current permissions. **`via` follows the session's lineage** (kept in the resume grant): a session that began with a password sign-in, or with a device sign-in whose entry is `via:"password"`, or a resume of either, is stored as `via:"password"`; anything else is `via:"session"`. Re-trusting a `via:"password"` entry keeps `"password"`. Otherwise someone with a leaked password could trust their own session from the host's window and survive the password change. A password-lineage session can't grant trust at all once the password has changed since it signed in ("The password changed since this viewer signed in").
+  3. **Password + `remember`.** Allowed only if the host setting "Devices that sign in with the password may remember themselves" is on (default **off**: a leaked password alone should not mint lasting access). Duration = the host setting `remember_days` (default 30; one of 7, 30, 90, or 0 = no expiry). Stored permissions = full. `via:"password"`.
+* **Durations.** Allowed values are 1, 7, 30 and 90 days, or no expiry. Anything else is rejected.
+* **Re-trusting the same key** replaces the entry (new duration, new permissions).
+* **Device auth.** The device is accepted if its `dpub` is in the store, the trust has not expired, the signature verifies and "Allow trusted devices" is on. Then:
+  * `auth_ok` with the stored permissions, intersected with host-wide limits (view-only, no-files);
+  * the stored **name** (never the new hello's name);
+  * `last_used` is updated;
+  * a history entry with mode `"trusted"`.
+  * Otherwise `not_trusted`. That is not a password-lockout strike, because keys can't be guessed, but failures are logged at most once per minute per address.
+* **Expiry** uses the wall clock (it must survive restarts). Expired entries are dropped on load and on lookup.
+* **Revoking.**
+  * Remove one device, or "Remove all", from Settings → Trusted devices. "Remove trust" is also on the card of a running trusted session.
+  * Revoking sends `{"t":"trusted","until":-1}` to that device's live sessions. It does **not** disconnect them; the host user can do that. It **does** revoke the resume grants of sessions that began with a device sign-in by that key, so a dropped session can't come back through a resume ticket. "Remove all" and switching the feature off revoke every device-sign-in grant. A resume of a device-sign-in grant is also refused when trust is off or its entry is gone or expired.
+  * **The host user's Disconnect also removes trust** for that session's device (any `via`), in the same action, and the UI says so in its confirmation. Someone at the computer who ends a session must not leave that device able to come back unasked. A viewer's own disconnect (`bye`) does not untrust.
+  * Setting, changing or clearing the unattended password removes every entry with `via:"password"`. A remember grant that races a password change is refused (the host checks that the password did not change between the check and the grant).
+  * Switching "Allow trusted devices" off keeps the list, but nothing counts as trusted: device auth gets `not_trusted`, sessions lose `trusted_until`, live trusted sessions are told `until:-1`, and grants fail with "Trusted devices are switched off in Settings". Remove and Remove all still work. Switching on again tells live sessions their stored expiry.
+* **Lookup** compares the full SPKI, never only the 16-hex `key`.
+* **Cost limits.** `device_id` derivation (100k PBKDF2) runs lazily: device auth uses the stored ID of the matched entry; interactive derives it only after the ask rate limit; password only after the password succeeded.
+* **Service mode** (Windows, before sign-in) does not support device auth yet: the hello omits `auth.device`, `mode:"device"` gets `unavailable`, and the helper UI can't change trust (403).
+* **Cap:** 20 entries. Granting a 21st fails with "Remove a trusted device first".
+* **Visibility (anti-scam).**
+  * A trusted session shows a "Trusted device" badge, plus its expiry, on the host.
+  * The list in Settings shows name, device ID, permissions, expiry and last use.
+  * Trust is never granted by default and never requested by the viewer, except through `remember` after a correct password.
+* **A remote controller can grant trust.** A viewer with input control can click "Trust this device" in the host's own window. This adds no power, because such a viewer can already set an unattended password in Settings. Mitigations: visibility, a confirmation for *Always*, and one-click revoke. The real protection against scams is the first Accept.
+* **Resume.** A session resumed from a trusted session keeps its device identity (in the grant), so the trust shown and "Trust this device" keep working after a resume.
+
+**Viewer rules:**
+* **Address-book flag.** Store `trustedUntil` (unix s, 0 = no expiry) on the book entry when `auth_ok.trusted` or a `trusted` message arrives; delete it on `until:-1` or `not_trusted`.
+* **Connecting.** When the entry is trusted and not expired, and the hello has `auth.device`, send `mode:"device"` right after the handshake without showing the sign-in form. The screen says "Connecting as a trusted device…".
+* **Fallback.** On `not_trusted`, clear the flag, say "<PC> no longer trusts this device. Sign in again.", and reconnect once into the normal sign-in form.
+* **Password form.** Show a "Remember this device" checkbox when `hello.auth.device && hello.auth.remember`.
+* **Address book.** Trusted hosts show a "Trusted" badge. "Forget" also deletes the device key for that host.
+
+**Host UI bridge contract** (Windows `/ui/api`, Android `MyDeskAndroid.call`), additions:
+* state: `trust:{enabled:bool, remember:bool, remember_days:int}`, and `trusted:[{key, id, name, perm, added, until, last_used, via}]`. `key` = first 16 hex characters of SHA-256(SPKI), used for removal.
+* Every pending request and every session gains `device_id` (`""` if none was verified). Every session gains `trusted_until`: absent or null = not trusted, 0 = no expiry.
+* `respond(rid, action, trust_days)`: `trust_days` is 0 (don't), 1, 7, 30, 90, or -1 (no expiry). It is ignored for reject and when there is no verified device.
+  * Windows: `POST /pending/{rid}` `{action, trust_days}`. Android: `call('respond',{rid,action,trust_days})`.
+* `trustSession(sid, days)`: Windows `POST /sessions/{sid}/trust {days}`; Android `call('trustSession',{sid,days})`. Days use the same values; 0 is not allowed.
+* `untrust(key)`: Windows `POST /trusted/{key}/remove`; Android `call('untrust',{key})`. This is also how a session card's "Remove trust" works.
+* `clearTrusted()`: Windows `POST /trusted/clear`; Android `call('clearTrusted',{})`.
+* `disconnect(sid)` answers `{"ok":true,"untrusted":true}` when it also removed the device's trust.
+* `saveSettings` accepts `trust_enabled`, `trust_remember` and `trust_remember_days` (7, 30, 90 or 0).
+
 ### B4. Session messages (after `auth_ok`)
 Everything from PROTOCOL.md (`hello`, frames, `ack`, `mm`, `md`, `mu`, `click`, `wh`, `text`, `key`, `kd`, `ku`, `combo`, `mon`, `cfg`, `refresh`, `clipget`, `clipset`, `clip`, `action`, `status`, `error`). JSON travels as inner 0x01 and frames as inner 0x02. The host silently ignores messages the permissions don't allow, and replies `{"t":"error","msg":"…not permitted"}` for clipboard and file requests.
 

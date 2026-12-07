@@ -5,9 +5,32 @@ import java.security.MessageDigest
 /**
  * One successful password/interactive auth. Every ticket and session resumed from it shares the grant, which fixes
  * the name the host user approved, the resume rate limit and host-user revocation (PROTOCOL_V2 B3a).
- * Mutable state is guarded by the owning [ResumeStore] lock.
+ * Mutable state is guarded by the owning [ResumeStore] lock. [device] is the viewer device key verified at the
+ * original auth (PROTOCOL_V2 B3b), so resumed sessions keep their device identity and trust state.
  */
-class Grant(val name: String) {
+/** How a grant's original sign-in happened. Resumes inherit it. */
+enum class Lineage {
+    PASSWORD, INTERACTIVE,
+    /** Trusted-device sign-in whose entry was granted by the host user (Accept dialog or session card). */
+    DEVICE,
+    /** Trusted-device sign-in whose entry came from password + remember (or a card on a password session). */
+    DEVICE_PASSWORD;
+
+    /** Ultimately rests on the unattended password: anything it trusts must go when the password changes. */
+    val passwordBased: Boolean get() = this == PASSWORD || this == DEVICE_PASSWORD
+    val deviceSignIn: Boolean get() = this == DEVICE || this == DEVICE_PASSWORD
+}
+
+/**
+ * [lineage]: how the original sign-in happened. [passHash]: the stored password hash at that sign-in, for
+ * password-based lineages (a later password change makes it stale).
+ */
+class Grant(
+    val name: String,
+    val device: DeviceIdentity? = null,
+    val lineage: Lineage = Lineage.INTERACTIVE,
+    val passHash: String? = null,
+) {
     internal var revoked = false
     internal val resumes = ArrayDeque<Long>()
     val isRevoked: Boolean get() = revoked
@@ -73,13 +96,15 @@ class ResumeStore(
     /**
      * Single-use redeem. Rejects unknown/expired tickets, revoked grants and grants over the rate limit (3/min).
      * On success the ticket is deleted and the old session's permissions are frozen and returned; the caller
-     * must then stop the old session before sending auth_ok.
+     * must then stop the old session before sending auth_ok. [accept] is checked under the lock before anything is
+     * consumed; a grant it refuses is revoked (e.g. a device-lineage grant whose trust is gone).
      */
-    fun redeem(ticket: ByteArray): Redeemed? = synchronized(lock) {
+    fun redeem(ticket: ByteArray, accept: (Grant) -> Boolean = { true }): Redeemed? = synchronized(lock) {
         purgeLocked()
         val key = hashOf(ticket)
         val e = entries[key] ?: return@synchronized null
         val g = e.handle.grant
+        if (!g.revoked && !accept(g)) revokeLocked(g)
         if (g.revoked) { entries.remove(key); return@synchronized null }
         val now = clock()
         while (g.resumes.isNotEmpty() && now - g.resumes.first() >= 60_000L) g.resumes.removeFirst()
@@ -115,10 +140,22 @@ class ResumeStore(
 
     /** Host-user Disconnect: revokes the whole grant and all its tickets. Call before sending bye. */
     fun revokeGrant(grant: Grant) {
-        synchronized(lock) {
-            grant.revoked = true
-            entries.values.removeIf { it.handle.grant === grant }
-        }
+        synchronized(lock) { revokeLocked(grant) }
+    }
+
+    /**
+     * Revokes every grant matching [pred], among stored tickets and the grants of [live] sessions (which keep
+     * running but can no longer be resumed). Returns how many grants were revoked.
+     */
+    fun revokeWhere(live: Collection<Grant>, pred: (Grant) -> Boolean): Int = synchronized(lock) {
+        val hit = (live + entries.values.map { it.handle.grant }).filter { !it.revoked && pred(it) }.distinct()
+        hit.forEach { revokeLocked(it) }
+        hit.size
+    }
+
+    private fun revokeLocked(grant: Grant) {
+        grant.revoked = true
+        entries.values.removeIf { it.handle.grant === grant }
     }
 
     fun clear() = synchronized(lock) { entries.clear(); epoch++ }

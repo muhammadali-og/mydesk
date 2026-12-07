@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"runtime"
 	"strings"
@@ -23,18 +24,26 @@ const (
 
 // pendingAsk is an interactive "request access" waiting for the PC user.
 type pendingAsk struct {
-	rid     string
-	name    string
-	ip      string
-	expires time.Time
-	answer  chan string // "accept" | "view" | "reject"
+	rid      string
+	name     string
+	ip       string
+	deviceID string // verified device key of the request ("" if none)
+	expires  time.Time
+	answer   chan askAnswer
+}
+
+// askAnswer is the PC user's decision on a request.
+type askAnswer struct {
+	action    string // "accept" | "view" | "reject"
+	trustDays int    // 0 = don't trust; 1, 7, 30, 90; -1 = no expiry
 }
 
 type approvals struct {
-	mu      sync.Mutex
-	pending map[string]*pendingAsk
-	recent  map[string][]time.Time // ip -> ask times (spam limit)
-	global  []time.Time
+	mu       sync.Mutex
+	pending  map[string]*pendingAsk
+	reserved int                    // admitted requests not in pending yet (device ID being derived)
+	recent   map[string][]time.Time // ip -> ask times (spam limit)
+	global   []time.Time
 }
 
 func (a *approvals) list() []*pendingAsk {
@@ -48,7 +57,11 @@ func (a *approvals) list() []*pendingAsk {
 }
 
 // resolve answers a pending ask; returns false if it no longer exists.
-func (a *approvals) resolve(rid, action string) bool {
+func (a *approvals) resolve(rid, action string) bool { return a.resolveTrust(rid, action, 0) }
+
+// resolveTrust answers a pending ask and, with trustDays != 0, asks to
+// trust its device (ignored for reject and for a request without one).
+func (a *approvals) resolveTrust(rid, action string, trustDays int) bool {
 	a.mu.Lock()
 	p := a.pending[rid]
 	a.mu.Unlock()
@@ -56,10 +69,17 @@ func (a *approvals) resolve(rid, action string) bool {
 		return false
 	}
 	select {
-	case p.answer <- action:
+	case p.answer <- askAnswer{action: action, trustDays: trustDays}:
 	default:
 	}
 	return true
+}
+
+// get returns a pending ask, or nil.
+func (a *approvals) get(rid string) *pendingAsk {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pending[rid]
 }
 
 func cleanName(s string) string {
@@ -82,8 +102,42 @@ func cleanName(s string) string {
 // askUser shows the request in the control window (or a message box when the
 // window can't be shown) and waits for the decision.
 func (s *server) askUser(ctx context.Context, name, ip string) string {
+	return s.askUserDevice(ctx, name, ip, nil).action
+}
+
+// askUserDevice is askUser for a request that may carry a verified device
+// key, so the PC user can also choose to trust that device. The device ID
+// (a slow KDF) is derived only once the request passed the ask limits.
+func (s *server) askUserDevice(ctx context.Context, name, ip string, dev *deviceKey) askAnswer {
+	reject := askAnswer{action: "reject"}
 	a := &s.asks
+	if !a.admit(ip) {
+		return reject
+	}
+	deviceID := ""
+	if dev != nil {
+		dev.ensureID()
+		deviceID = dev.id
+	}
 	a.mu.Lock()
+	a.reserved--
+	now := time.Now()
+	p := &pendingAsk{rid: newSID(), name: name, ip: ip, deviceID: deviceID, expires: now.Add(approvalTimeout), answer: make(chan askAnswer, 1)}
+	a.pending[p.rid] = p
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.pending, p.rid)
+		a.mu.Unlock()
+	}()
+	return s.waitAnswer(ctx, p, name, ip)
+}
+
+// admit applies the spam limits to a new request and, if it may go ahead,
+// charges them and reserves a pending slot (released by the caller).
+func (a *approvals) admit(ip string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.pending == nil {
 		a.pending, a.recent = map[string]*pendingAsk{}, map[string][]time.Time{}
 	}
@@ -101,24 +155,22 @@ func (s *server) askUser(ctx context.Context, name, ip string) string {
 		}
 	}
 	a.global = global
-	if len(a.pending) >= maxPendingAsks || len(recent) >= askLimitPerMinute || len(global) >= askGlobalPerMin {
-		a.mu.Unlock()
-		return "reject"
+	if len(a.pending)+a.reserved >= maxPendingAsks || len(recent) >= askLimitPerMinute || len(global) >= askGlobalPerMin {
+		return false
 	}
 	if len(a.recent) > 1000 { // server-supplied keys: keep the map bounded
 		a.recent = map[string][]time.Time{}
 	}
 	a.recent[ip] = append(recent, now)
 	a.global = append(a.global, now)
-	p := &pendingAsk{rid: newSID(), name: name, ip: ip, expires: now.Add(approvalTimeout), answer: make(chan string, 1)}
-	a.pending[p.rid] = p
-	a.mu.Unlock()
-	defer func() {
-		a.mu.Lock()
-		delete(a.pending, p.rid)
-		a.mu.Unlock()
-	}()
+	a.reserved++
+	return true
+}
 
+// waitAnswer shows the pending request p and waits for the PC user.
+func (s *server) waitAnswer(ctx context.Context, p *pendingAsk, name, ip string) askAnswer {
+	reject := askAnswer{action: "reject"}
+	a := &s.asks
 	s.logf("access request from %s (%s)", name, ip)
 	// Service mode: an approved session can reach the sign-in screen and UAC
 	// prompts, so only the prompt owned by the SYSTEM helper may grant it
@@ -149,9 +201,9 @@ func (s *server) askUser(ctx context.Context, name, ip string) string {
 	case ans := <-p.answer:
 		return ans
 	case <-t.C:
-		return "reject"
+		return reject
 	case <-ctx.Done():
-		return "reject"
+		return reject
 	}
 }
 
@@ -161,6 +213,11 @@ type authMsg struct {
 	Proof  string `json:"proof"`
 	Ticket string `json:"ticket"` // resume mode
 	From   string `json:"from"`   // optional: the client's own MyDesk ID (unverified, see parseFromID)
+	// trusted devices (B3b): required for mode "device", optional on password
+	// and interactive; remember asks a password sign-in to trust the device
+	Dpub     string `json:"dpub"`
+	Dsig     string `json:"dsig"`
+	Remember bool   `json:"remember"`
 }
 
 // handleIncoming serves one connection request relayed by the server.
@@ -193,10 +250,7 @@ func (s *server) handleIncoming(ctx context.Context, base, sid, ip, name string)
 	}
 
 	cfg := s.auth.config()
-	ai := authInfo{Password: cfg.hasPassword(), Interactive: !cfg.NoInteractive, Resume: s.forwardSession == nil}
-	if ai.Password {
-		ai.Salt, ai.Iter = b64.EncodeToString(cfg.Salt), cfg.Iter
-	}
+	ai := s.helloAuth(cfg)
 	hctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	ch, th, hc, err := hostHandshake(hctx, wsPipe{ws}, s.ident, cfg.DeviceID, s.deviceName(), ai)
 	cancel()
@@ -229,9 +283,35 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 		ch.pipe.Close()
 	}
 
+	// Device proof (B3b), checked before anything else. Not a lockout
+	// strike either way: device keys can't be guessed.
+	var dev *deviceKey // verified device key of this viewer, if any
+	if ai.Device && (am.Mode == "device" || ((am.Mode == "password" || am.Mode == "interactive") && (am.Dpub != "" || am.Dsig != ""))) {
+		d, err := verifyDeviceProof(am.Dpub, am.Dsig, th)
+		if err != nil {
+			if s.devFail.allow(ip) {
+				s.logf("device proof FAILED from %s (%s)", name, ip)
+			}
+			fail("bad_device", 0)
+			return
+		}
+		dev = d
+	}
+	// Trust granted during this auth must not outlive a security change
+	// (password set/changed, interactive switched) that happened meanwhile.
+	sameEpoch := func(*Config) error {
+		if s.resume.currentEpoch() != epoch {
+			return errors.New("security settings changed during sign-in")
+		}
+		return nil
+	}
+
 	var granted perms
 	var gr *grant        // the approval this session (and any resume of it) lives under
 	var resumed *session // old session a resume replaces, if it still runs
+	histMode := am.Mode
+	pwLineage, deviceAuth := false, false // how this approval was obtained (see grant)
+	var pwTag [32]byte                    // with pwLineage: the password in force at that sign-in
 	switch am.Mode {
 	case "password":
 		proof, derr := b64.DecodeString(am.Proof)
@@ -239,7 +319,13 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			fail("unavailable", 0)
 			return
 		}
-		wait, ok := s.auth.attempt(ip, func(c *Config) bool { return checkPasswordProof(c.PassHash, th, proof) })
+		wait, ok := s.auth.attempt(ip, func(c *Config) bool {
+			if !checkPasswordProof(c.PassHash, th, proof) {
+				return false
+			}
+			pwTag = passwordTag(c) // the password this proof matched, read under the same lock
+			return true
+		})
 		if !ok {
 			reason := "wrong_password"
 			if wait > 0 {
@@ -249,17 +335,25 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			fail(reason, wait)
 			return
 		}
-		granted = fullPerms
+		granted, pwLineage = fullPerms, true
+		if dev != nil {
+			dev.ensureID() // only now: the password was right
+			if am.Remember {
+				s.rememberDevice(dev, name, sameEpoch)
+			}
+		}
 	case "interactive":
 		if !ai.Interactive {
 			fail("unavailable", 0)
 			return
 		}
-		ask := s.askUser
+		var ans askAnswer
 		if s.askHook != nil {
-			ask = s.askHook
+			ans.action = s.askHook(ctx, name, ip)
+		} else {
+			ans = s.askUserDevice(ctx, name, ip, dev)
 		}
-		switch ask(ctx, name, ip) {
+		switch ans.action {
 		case "accept":
 			granted = fullPerms
 		case "view":
@@ -269,6 +363,45 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			fail("rejected", 0)
 			return
 		}
+		if dev != nil {
+			dev.ensureID() // no-op unless the ask went through askHook
+		}
+		if dev != nil && ans.trustDays != 0 {
+			until, err := trustUntil(ans.trustDays, s.auth.now())
+			if err == nil {
+				err = s.grantTrust(dev, name, granted, until, viaInteractive, sameEpoch)
+			}
+			if err != nil {
+				s.logf("trust for %s (%s) not granted: %v", name, dev.id, err)
+			}
+		}
+	case "device":
+		if !ai.Device || dev == nil {
+			fail("unavailable", 0)
+			return
+		}
+		cur := s.auth.config()
+		tag := passwordTag(&cur) // before the lookup: a rotation after it then shows as a change
+		td, ok := s.lookupTrusted(dev)
+		if !ok { // unknown, expired, revoked, or the feature is off
+			if s.devFail.allow(ip) {
+				s.logf("trusted-device sign-in REFUSED from %s (%s), key %s", name, ip, trustKey(dev.pub))
+			}
+			fail("not_trusted", 0)
+			return
+		}
+		if dev.id = td.ID; dev.id == "" { // the stored ID: no KDF for a device sign-in
+			dev.ensureID()
+		}
+		granted = s.hostLimits(td.Perm)
+		name = td.Name // the name the host user approved, not the one in this hello
+		pwLineage, deviceAuth = td.Via == viaPassword, true
+		if pwLineage {
+			pwTag = tag
+		}
+		histMode = "trusted"
+		s.touchTrusted(dev)
+		s.logf("trusted device %s (%s) signed in from %s", name, dev.id, ip)
 	case "resume":
 		if !ai.Resume {
 			fail("unavailable", 0)
@@ -288,7 +421,16 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			resumed.stop() // before auth_ok: if sending it fails the old session is gone anyway; no bye, so its end stays "abnormal"
 		}
 		if gr != nil {
-			name = gr.name // the name the host user approved, not the one in this hello
+			name = gr.name  // the name the host user approved, not the one in this hello
+			dev = gr.device // the device identity verified when the grant was made
+			pwLineage, deviceAuth, pwTag = gr.password, gr.deviceAuth, gr.pwTag
+			// A trusted-device lineage lives only as long as that trust
+			// (trustChangedHook revokes it too; this closes any race).
+			if _, ok := s.trustState(dev); deviceAuth && !ok {
+				s.logf("resume from %s (%s) refused: the device is no longer trusted", name, ip)
+				fail("resume_failed", 0)
+				return
+			}
 		}
 		s.logf("resume from %s (%s)", name, ip)
 	default:
@@ -297,13 +439,18 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 	}
 
 	if gr == nil && ai.Resume {
-		gr = s.resume.newGrant(name)
+		gr = s.resume.newLineageGrant(name, dev, pwLineage, deviceAuth, pwTag)
 	}
 	if a, ok := ch.pipe.(interface{ authed() }); ok {
 		a.authed() // authenticated: large records (uploads) allowed from now on
 	}
 	sctx, c := context.WithTimeout(ctx, 10*time.Second)
 	okMsg := map[string]any{"t": "auth_ok", "perm": granted, "id": deviceID, "host": s.deviceName()}
+	trustSent := int64(-1) // what the viewer was told about its trust (-1 = not trusted)
+	if until, ok := s.trustState(dev); ok {
+		okMsg["trusted"] = map[string]int64{"until": until}
+		trustSent = until
+	}
 	var link *resumeLink
 	if ai.Resume {
 		var ticket string
@@ -318,8 +465,9 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 		s.resume.revokeGrant(link)
 		return
 	}
-	s.recordHistory(am.From, name, am.Mode, !granted.Input)
-	info := sessionInfo{Name: name, IP: ip, Relay: ip != "p2p", Perm: granted, link: link} // P2P sessions run over a direct WebRTC link
+	s.recordHistory(am.From, name, histMode, !granted.Input)
+	info := sessionInfo{Name: name, IP: ip, Relay: ip != "p2p", Perm: granted, link: link, // P2P sessions run over a direct WebRTC link
+		device: dev, trustSent: trustSent, pwLineage: pwLineage, pwTag: pwTag}
 	if s.forwardSession != nil {
 		s.forwardSession(ctx, ch, info)
 		return

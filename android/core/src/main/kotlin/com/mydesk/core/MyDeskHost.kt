@@ -30,6 +30,8 @@ val DEFAULT_STUN = listOf(
  * Store keys: pass_hash, pass_salt (base64), pass_iter, no_interactive ("1"), brokers (newline list),
  * stun_servers (newline list), turn_servers (JSON array of {urls,username,credential}).
  * history (JSON array of incoming connections, newest first, max 30).
+ * trusted (JSON array of trusted devices, see [TrustStore]), trust_off ("1"), trust_remember ("1"),
+ * trust_remember_days (7|30|90|0).
  *
  * Threading: all methods are thread-safe; callbacks to [HostUi]/[InputSink]/[ClipboardSink] come from core
  * worker threads (never the Android main thread).
@@ -71,8 +73,20 @@ class MyDeskHost(
     private val recentSids = HashMap<String, Long>()
     private val hellos = ArrayList<Long>()
 
-    private class PendingAsk(val rid: String, val name: String, val ip: String, val expires: Long) {
-        val answer = LinkedBlockingQueue<String>(1)
+    /** Trusted devices (PROTOCOL_V2 B3b). */
+    internal val trust = TrustStore(store)
+    /** Number of device ID derivations (tests check none happen before the rate limits / password check). */
+    internal val deviceIdDerivations = AtomicInteger(0)
+    /** base64 SPKI -> derived device ID (deriveId costs a 100k-iteration PBKDF2). */
+    private val deviceIds = object : LinkedHashMap<String, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 64
+    }
+
+    /** The host user's answer: accept | view | reject, plus a trust duration (0 = don't trust). */
+    private class Answer(val action: String, val trustDays: Int)
+
+    private class PendingAsk(val rid: String, val name: String, val ip: String, val expires: Long, val device: DeviceIdentity?) {
+        val answer = LinkedBlockingQueue<Answer>(1)
     }
 
     private class Pending(val sid: ByteArray, val broker: MqttClient, val reply: String) {
@@ -110,7 +124,7 @@ class MyDeskHost(
         pool = null
         encPool = null
         synchronized(plock) { pendingSigs.clear() }
-        pending.values.forEach { it.answer.offer("reject") }
+        pending.values.forEach { it.answer.offer(Answer("reject", 0)) }
         brokerOnline.replaceAll { _, _ -> false }
         changed()
     }
@@ -137,9 +151,17 @@ class MyDeskHost(
     private fun hasPassword() = !store.get("pass_hash").isNullOrEmpty() && !store.get("pass_salt").isNullOrEmpty()
     private val interactiveOn get() = store.get("no_interactive") != "1"
 
-    private fun authInfo(): AuthInfo {
+    /** "Allow trusted devices" (default on). */
+    val trustEnabled: Boolean get() = store.get("trust_off") != "1"
+    /** "Devices that sign in with the password may remember themselves" (default off). */
+    val trustRemember: Boolean get() = store.get("trust_remember") == "1"
+    /** Remember duration in days: 7, 30, 90 or 0 = no expiry (default 30). */
+    val trustRememberDays: Int get() = store.get("trust_remember_days")?.toIntOrNull()?.takeIf { it in REMEMBER_DAYS } ?: 30
+
+    internal fun authInfo(): AuthInfo {
         val pw = hasPassword()
-        return AuthInfo(pw, interactiveOn, if (pw) Mdp.unb64(store.get("pass_salt")!!) else null, store.get("pass_iter")?.toIntOrNull() ?: PBKDF2_ITER, resume = true)
+        return AuthInfo(pw, interactiveOn, if (pw) Mdp.unb64(store.get("pass_salt")!!) else null, store.get("pass_iter")?.toIntOrNull() ?: PBKDF2_ITER,
+            resume = true, device = true, remember = trustEnabled && trustRemember)
     }
 
     /** Sets the unattended password (min 10 bytes). PBKDF2-SHA256, 210000 iterations, 16-byte salt. */
@@ -152,13 +174,136 @@ class MyDeskHost(
         store.put("pass_salt", Mdp.b64(salt))
         store.put("pass_iter", PBKDF2_ITER.toString())
         resume.clear()
+        dropPasswordTrust()
         changed()
     }
 
     fun clearPassword() {
         store.put("pass_hash", null); store.put("pass_salt", null); store.put("pass_iter", null)
         resume.clear()
+        dropPasswordTrust()
         changed()
+    }
+
+    /** Setting, changing or clearing the password removes every device that remembered itself with it. */
+    private fun dropPasswordTrust() {
+        val gone = trust.removeVia("password")
+        pushTrustAll()
+        if (gone.isNotEmpty()) log("password changed: removed ${gone.size} remembered device(s)")
+    }
+
+    /** Updates the trust settings; null leaves a value unchanged. [rememberDays]: 7, 30, 90 or 0 (no expiry). */
+    fun setTrustSettings(enabled: Boolean?, remember: Boolean?, rememberDays: Int?) {
+        require(rememberDays == null || rememberDays in REMEMBER_DAYS) { "invalid remember duration" }
+        if (enabled != null) store.put("trust_off", if (enabled) null else "1")
+        if (remember != null) store.put("trust_remember", if (remember) "1" else null)
+        if (rememberDays != null) store.put("trust_remember_days", rememberDays.toString())
+        if (enabled == false) revokeDeviceGrants { true } // off is fully off: trusted sign-ins can't be resumed
+        if (enabled != null) pushTrustAll() // off is fully off: live trusted sessions are told -1 (and their until when back on)
+        changed()
+    }
+
+    // ------------------------------------------------------------------ trusted devices (PROTOCOL_V2 B3b)
+
+    private val trustPushLock = Any()
+
+    /** The trust a device has right now: its until (0 = no expiry), or -1 if untrusted or trust is switched off. */
+    private fun effectiveUntil(dev: DeviceIdentity): Long =
+        if (trustEnabled) trust.lookup(dev.spki)?.until ?: -1L else -1L
+
+    /**
+     * Revokes the resume grants of trusted-device sign-ins whose device matches [which] (live sessions keep
+     * running but can't be resumed; waiting tickets die).
+     */
+    private fun revokeDeviceGrants(which: (DeviceIdentity) -> Boolean) {
+        val n = resume.revokeWhere(sessions.values.map { it.grant }) { g ->
+            val d = g.device
+            g.lineage.deviceSignIn && d != null && which(d)
+        }
+        if (n > 0) log("trust removed: $n trusted-device sign-in(s) can no longer be resumed")
+    }
+
+    /** Sends `{"t":"trusted","until":N}` to [s] if its effective trust differs from what it was last told. */
+    private fun pushTrustLocked(s: Session) {
+        if (!s.trustReady) return // still before auth_ok; the auth path re-checks right after sending it
+        val dev = s.grant.device ?: return
+        val eff = effectiveUntil(dev)
+        if (eff == s.trustTold) return
+        s.trustTold = eff
+        s.sendJson(JSONObject().put("t", "trusted").put("until", eff))
+    }
+
+    /** Re-evaluates trust for every live session (grant, removal, password change, switch flipped). */
+    private fun pushTrustAll() = synchronized(trustPushLock) { sessions.values.forEach { pushTrustLocked(it) } }
+
+    /**
+     * "Trust this device" on a running session: [days] is 1, 7, 30, 90 or -1 (no expiry). Stored permissions are
+     * the session's current ones. Returns null on success or an error message.
+     */
+    fun trustSession(sid: String, days: Int): String? {
+        if (!TrustStore.validDays(days)) return "invalid trust duration"
+        if (!trustEnabled) return TRUST_OFF_MSG
+        val s = sessions[sid] ?: return "no such session"
+        val g = s.grant
+        val dev = g.device ?: return "this viewer did not prove a device key"
+        // A session that rests on the password (password sign-in, a device sign-in remembered via the password, or a
+        // resume of either) may only mint trust that a password change revokes, and only under the same password.
+        val passwordBased = g.lineage.passwordBased
+        val via = if (passwordBased) "password" else "session"
+        val stillValid: () -> Boolean =
+            if (passwordBased) { { g.passHash != null && store.get("pass_hash") == g.passHash } } else { { true } }
+        val e = try {
+            trust.grant(dev, s.name, s.perm, days, via, keepPasswordVia = true, stillValid = stillValid)
+        } catch (e: TrustRefusedException) { return e.message }
+        log("trusted device: ${e.name} (${e.id}) from its session, via ${e.via}")
+        pushTrustAll()
+        changed()
+        return null
+    }
+
+    /** Removes one trusted device by its key. Its live sessions are told but not disconnected. */
+    fun untrust(key: String): Boolean {
+        if (!TrustStore.validKey(key)) return false
+        val e = trust.remove(key) ?: return false
+        log("trust removed: ${e.name} (${e.id})")
+        revokeDeviceGrants { e.matches(it.spki) }
+        pushTrustAll()
+        changed()
+        return true
+    }
+
+    fun clearTrusted() {
+        val gone = trust.clear()
+        revokeDeviceGrants { true }
+        pushTrustAll()
+        if (gone.isNotEmpty()) log("trust removed from all ${gone.size} device(s)")
+        changed()
+    }
+
+    private fun deviceIdOf(spki: ByteArray): String {
+        val k = Mdp.b64(spki) // the full key: the 64-bit TrustStore.keyOf prefix could collide
+        synchronized(deviceIds) { deviceIds[k]?.let { return it } }
+        deviceIdDerivations.incrementAndGet()
+        val id = Mdp.deriveId(spki)
+        synchronized(deviceIds) { deviceIds[k] = id }
+        return id
+    }
+
+    private sealed class DeviceProof {
+        object None : DeviceProof()
+        object Bad : DeviceProof()
+        class Ok(val spki: ByteArray) : DeviceProof()
+    }
+
+    /** Checks the optional dpub/dsig of an auth message against this handshake's [th]. */
+    private fun checkDeviceProof(am: JSONObject, th: ByteArray): DeviceProof {
+        if (!am.has("dpub") && !am.has("dsig")) return DeviceProof.None
+        val dpub = am.opt("dpub") as? String
+        val dsig = am.opt("dsig") as? String
+        if (dpub == null || dsig == null || dpub.length > 256 || dsig.length > 128) return DeviceProof.Bad
+        val spki = try { Mdp.unb64(dpub) } catch (e: Exception) { return DeviceProof.Bad }
+        val sig = try { Mdp.unb64(dsig) } catch (e: Exception) { return DeviceProof.Bad }
+        return if (Mdp.verifyDeviceProof(spki, th, sig)) DeviceProof.Ok(spki) else DeviceProof.Bad
     }
 
     fun setInteractive(on: Boolean) {
@@ -194,13 +339,21 @@ class MyDeskHost(
         val pend = JSONArray()
         val now = System.currentTimeMillis()
         pending.values.forEach {
-            pend.put(JSONObject().put("rid", it.rid).put("name", it.name).put("ip", it.ip).put("expires_in", maxOf(0L, (it.expires - now) / 1000)))
+            pend.put(JSONObject().put("rid", it.rid).put("name", it.name).put("ip", it.ip).put("expires_in", maxOf(0L, (it.expires - now) / 1000))
+                .put("device_id", it.device?.id ?: ""))
         }
+        val trusted = trust.list()
+        val trustedByKey = trusted.associateBy { it.key }
         val sess = JSONArray()
         sessions.values.sortedBy { it.since }.forEach {
-            sess.put(JSONObject().put("sid", it.sid).put("name", it.name).put("ip", it.ip).put("since", it.since)
-                .put("relay", false).put("resumed", it.resumed).put("perm", it.perm.toJson()))
+            val dev = it.grant.device
+            val o = JSONObject().put("sid", it.sid).put("name", it.name).put("ip", it.ip).put("since", it.since)
+                .put("relay", false).put("resumed", it.resumed).put("perm", it.perm.toJson()).put("device_id", dev?.id ?: "")
+            if (trustEnabled) dev?.let { d -> trustedByKey[d.key]?.takeIf { e -> e.matches(d.spki) } }?.let { e -> o.put("trusted_until", e.until) } // absent = not trusted
+            sess.put(o)
         }
+        val trustedArr = JSONArray()
+        trusted.forEach { trustedArr.put(it.toUiJson()) }
         val waiting = resume.waiting()
         return JSONObject()
             .put("version", "android-1")
@@ -212,16 +365,36 @@ class MyDeskHost(
             .put("resuming", waiting.size).put("resuming_name", waiting.firstOrNull() ?: "")
             .put("history", synchronized(historyLock) { History.toJsonArray(loadHistory()) })
             .put("p2p", JSONObject().put("brokers", on).put("total", total))
+            .put("trust", JSONObject().put("enabled", trustEnabled).put("remember", trustRemember).put("remember_days", trustRememberDays))
+            .put("trusted", trustedArr)
             .toString()
     }
 
     fun chatSince(n: Long): String = chat.sinceJson(n)
 
     /** [action]: accept | view | reject. Returns false if the request no longer exists. */
-    fun respond(rid: String, action: String): Boolean {
-        val p = pending[rid] ?: return false
-        p.answer.offer(if (action == "accept" || action == "view") action else "reject")
-        return true
+    fun respond(rid: String, action: String): Boolean = respond(rid, action, 0) == null
+
+    /**
+     * Answers a pending request. [trustDays]: 0 (don't trust), 1, 7, 30, 90 or -1 (no expiry); ignored for reject
+     * and when the request has no verified device. Returns null on success or an error message; on error the
+     * request stays pending so the host user can answer again.
+     */
+    fun respond(rid: String, action: String, trustDays: Int): String? {
+        val p = pending[rid] ?: return "request expired"
+        val act = if (action == "accept" || action == "view") action else "reject"
+        var days = 0
+        if (act != "reject" && trustDays != 0) {
+            if (!TrustStore.validDays(trustDays)) return "invalid trust duration"
+            val dev = p.device
+            if (dev != null) {
+                if (!trustEnabled) return TRUST_OFF_MSG
+                if (!trust.canGrant(dev.spki)) return if (trust.byKey(dev.key) != null) TrustStore.CLASH_MSG else TrustStore.FULL_MSG
+                days = trustDays
+            }
+        }
+        p.answer.offer(Answer(act, days))
+        return null
     }
 
     fun setPerm(sid: String, perm: Perm): Boolean {
@@ -233,13 +406,28 @@ class MyDeskHost(
     /** [permJson] is `{"input":bool,"clipboard":bool}` (files is always false on Android). */
     fun setPerm(sid: String, permJson: String): Boolean = setPerm(sid, Perm.fromJson(JSONObject(permJson)))
 
-    fun disconnect(sid: String): Boolean {
-        val s = sessions[sid] ?: return false
+    enum class Disconnect { NO_SESSION, DISCONNECTED, UNTRUSTED }
+
+    /**
+     * Host-user Disconnect. Revokes the session's whole resume lineage and, if its verified device is trusted,
+     * removes that trust (any via) in the same action: [Disconnect.UNTRUSTED]. A viewer bye never untrusts.
+     */
+    fun disconnect(sid: String): Disconnect {
+        val s = sessions[sid] ?: return Disconnect.NO_SESSION
         s.markNormalEnd()
         resume.revokeGrant(s.grant) // whole lineage, under the store lock, before the bye goes out
+        val removed = s.grant.device?.let { trust.removeDevice(it.spki) }
+        if (removed != null) {
+            log("trust removed on disconnect: ${removed.name} (${removed.id})")
+            revokeDeviceGrants { removed.matches(it.spki) }
+            // tell this viewer before the bye (as the Windows host does), so it forgets the trust at once
+            s.sendJson(JSONObject().put("t", "trusted").put("until", -1))
+        }
         s.sendJson(JSONObject().put("t", "bye").put("reason", "disconnected by host"))
         s.stop()
-        return true
+        if (removed != null) pushTrustAll() // other live sessions of the same device
+        changed()
+        return if (removed != null) Disconnect.UNTRUSTED else Disconnect.DISCONNECTED
     }
 
     fun sendChat(sid: String, text: String): Boolean {
@@ -428,14 +616,35 @@ class MyDeskHost(
         }
 
         val epoch0 = resume.epoch // tickets cleared after this point must not be re-issued to this auth
+        val mode = am.optString("mode")
         val granted: Perm
         var grant: Grant? = null
-        when (am.optString("mode")) {
+        var dev: DeviceIdentity? = null
+        var lineage = Lineage.INTERACTIVE
+        var passHash: String? = null
+
+        // B3b: a device proof (required for "device", optional on password/interactive) is verified first
+        var devSpki: ByteArray? = null
+        if (mode == "password" || mode == "interactive" || mode == "device") {
+            when (val dp = checkDeviceProof(am, th)) {
+                is DeviceProof.Ok -> devSpki = dp.spki
+                DeviceProof.Bad -> { logLimited(deviceFailLog, ip, "device proof INVALID from $name ($ip)"); fail("bad_device", 0); return }
+                DeviceProof.None -> if (mode == "device") {
+                    logLimited(deviceFailLog, ip, "device proof MISSING from $name ($ip)")
+                    fail("bad_device", 0)
+                    return
+                }
+            }
+        }
+
+        when (mode) {
             "password" -> {
                 val proof = try { Mdp.unb64(am.optString("proof")) } catch (e: Exception) { null }
                 if (!ai.password || proof == null) { fail("unavailable", 0); return }
+                // the hash checked is the one a remember grant is bound to (a concurrent password change voids it)
+                val passSnap = store.get("pass_hash")
                 val (wait, ok) = limiter.attempt(ip) {
-                    val h = store.get("pass_hash")?.let { Mdp.unb64(it) } ?: ByteArray(0)
+                    val h = passSnap?.let { Mdp.unb64(it) } ?: ByteArray(0)
                     Mdp.checkPasswordProof(h, th, proof)
                 }
                 if (!ok) {
@@ -444,19 +653,71 @@ class MyDeskHost(
                     return
                 }
                 granted = Perm.FULL
+                lineage = Lineage.PASSWORD
+                passHash = passSnap
+                if (devSpki != null) {
+                    val d = DeviceIdentity(devSpki, deviceIdOf(devSpki)) // derived only after a correct password
+                    dev = d
+                    // remember: viewer-requested, honoured only with the host setting on (a leaked password alone
+                    // should not mint lasting access)
+                    if (am.opt("remember") == true && trustEnabled && trustRemember) {
+                        val days = trustRememberDays.let { if (it == 0) TrustStore.FOREVER else it }
+                        try {
+                            trust.grant(d, name, Perm.FULL, days, "password", stillValid = { store.get("pass_hash") == passSnap })
+                            log("trusted device: $name (${d.id}) remembered after password sign-in")
+                        } catch (e: TrustRefusedException) {
+                            log("remember refused for $name (${d.id}): ${e.message}")
+                        }
+                    }
+                }
             }
             "interactive" -> {
                 if (!ai.interactive) { fail("unavailable", 0); return }
-                granted = when (askUser(name, ip)) {
+                val ask = askUser(name, ip, devSpki) // derives the device ID only once the ask limits pass
+                val d = ask.device
+                dev = d
+                lineage = Lineage.INTERACTIVE
+                val ans = ask.answer
+                granted = when (ans.action) {
                     "accept" -> Perm.FULL
                     "view" -> Perm.VIEW
                     else -> { log("request from $name ($ip) rejected"); fail("rejected", 0); return }
                 }
+                if (d != null && ans.trustDays != 0 && trustEnabled) { // may have been switched off meanwhile
+                    try {
+                        trust.grant(d, name, granted, ans.trustDays, "interactive")
+                        log("trusted device: $name (${d.id}) on accept")
+                    } catch (e: TrustRefusedException) {
+                        log("trust refused for $name (${d.id}): ${e.message}")
+                    }
+                }
+            }
+            "device" -> {
+                // not a password-lockout strike: device keys can't be guessed
+                val spki = devSpki!!
+                val e = if (trustEnabled) trust.lookup(spki) else null // full-key match
+                if (e == null) {
+                    logLimited(deviceFailLog, ip, "trusted-device sign-in REFUSED from $name ($ip): not trusted")
+                    fail("not_trusted", 0)
+                    return
+                }
+                val d = DeviceIdentity(spki, e.id) // the stored ID: no PBKDF2 for device sign-ins
+                dev = d
+                granted = e.perm and hostLimits()
+                // the name the host user approved, never the new hello's
+                grant = if (e.via == "password") Grant(e.name, d, Lineage.DEVICE_PASSWORD, store.get("pass_hash"))
+                else Grant(e.name, d, Lineage.DEVICE)
+                trust.touch(e.key)
+                log("trusted device accepted: ${e.name} (${e.id}, $ip)")
             }
             "resume" -> {
                 // not counted by the password limiter: 256-bit tickets can't be guessed
                 val ticket = try { Mdp.unb64(am.optString("ticket")) } catch (e: Exception) { null }
-                val red = if (ticket != null && ticket.size == 32) resume.redeem(ticket) else null
+                // a trusted-device lineage resumes only while that trust still stands
+                val red = if (ticket != null && ticket.size == 32) resume.redeem(ticket) { g ->
+                    val d = g.device
+                    !g.lineage.deviceSignIn || (d != null && trustEnabled && trust.lookup(d.spki) != null)
+                } else null
                 if (red == null) {
                     logResumeFailed(name, ip)
                     fail("resume_failed", 0)
@@ -469,9 +730,9 @@ class MyDeskHost(
             }
             else -> { fail("unavailable", 0); return }
         }
-        val resumed = am.optString("mode") == "resume"
-        val g = grant ?: Grant(name)
-        val effName = g.name // a resumed session keeps the name the host user approved
+        val resumed = mode == "resume"
+        val g = grant ?: Grant(name, dev, lineage, passHash)
+        val effName = g.name // a resumed or trusted session keeps the name the host user approved
         (pipe as? DcPipe)?.authed()
         val s = Session(this, ch, pipe, SessionInfo(effName, ip, granted, g, resumed))
         // re-check revocation under the store lock right before registering (host-user Disconnect may have raced us)
@@ -485,12 +746,18 @@ class MyDeskHost(
             try {
                 val ok = JSONObject().put("t", "auth_ok").put("perm", granted.toJson()).put("id", id).put("host", deviceName())
                 if (ticket != null) ok.put("resume", Mdp.b64(ticket))
+                // present only if this device is trusted now (a resumed session's device comes from its grant)
+                val te = g.device?.let { d -> if (trustEnabled) trust.lookup(d.spki) else null }
+                if (te != null) ok.put("trusted", JSONObject().put("until", te.until))
+                synchronized(trustPushLock) { s.trustTold = te?.until ?: -1L }
                 ch.sendJson(ok)
             } catch (e: Throwable) {
                 resume.revokeSession(s.sid) // no zombie ticket for a client that never got it
                 throw e
             }
-            try { recordHistory(am.optString("from"), effName, am.optString("mode"), !granted.input) } catch (_: Exception) {}
+            // pushes are held back until auth_ok is out; catch up on any trust change made in between
+            synchronized(trustPushLock) { s.trustReady = true; pushTrustLocked(s) }
+            try { recordHistory(am.optString("from"), effName, if (mode == "device") "trusted" else mode, !granted.input) } catch (_: Exception) {}
             log("session start: $effName ($ip) perm=${granted.toJson()}")
             changed()
             s.run()
@@ -505,17 +772,24 @@ class MyDeskHost(
     }
 
     private val resumeFailLog = HashMap<String, Long>()
+    private val deviceFailLog = HashMap<String, Long>()
 
     /** Logs a failed resume at most once per minute per address. */
-    private fun logResumeFailed(name: String, ip: String) {
+    private fun logResumeFailed(name: String, ip: String) = logLimited(resumeFailLog, ip, "resume FAILED from $name ($ip)")
+
+    /** Logs [msg] at most once per minute per address, tracked in [seen]. */
+    private fun logLimited(seen: HashMap<String, Long>, ip: String, msg: String) {
         val now = System.nanoTime() / 1_000_000L
-        val doLog = synchronized(resumeFailLog) {
-            if (resumeFailLog.size > 1000) resumeFailLog.clear()
-            val last = resumeFailLog[ip]
-            if (last != null && now - last < 60_000L) false else { resumeFailLog[ip] = now; true }
+        val doLog = synchronized(seen) {
+            if (seen.size > 1000) seen.clear()
+            val last = seen[ip]
+            if (last != null && now - last < 60_000L) false else { seen[ip] = now; true }
         }
-        if (doLog) log("resume FAILED from $name ($ip)")
+        if (doLog) log(msg)
     }
+
+    /** Host-wide permission limits a trusted device's stored permissions are intersected with (Android: no files). */
+    private fun hostLimits() = Perm(input = true, clipboard = true, files = false)
 
     /** Revokes the resume tickets of one session (client bye, host disconnect). */
     internal fun revokeResume(sid: String) = resume.revokeSession(sid)
@@ -545,26 +819,33 @@ class MyDeskHost(
 
     private val expiryTimerOn = AtomicBoolean(false)
 
-    /** Shows the request to the device owner and waits (30 s). Returns accept | view | reject. */
-    private fun askUser(name: String, ip: String): String {
+    private class Asked(val answer: Answer, val device: DeviceIdentity?)
+
+    /**
+     * Shows the request to the device owner and waits (30 s). [deviceSpki]: the verified viewer device key, if any;
+     * its (costly) device ID is derived only once the ask rate limits have passed.
+     */
+    private fun askUser(name: String, ip: String, deviceSpki: ByteArray?): Asked {
         val now = System.currentTimeMillis()
         val p: PendingAsk
+        val rejected = Asked(Answer("reject", 0), null)
         synchronized(asksLock) {
             val recent = recentAsks.getOrPut(ip) { ArrayList() }
             recent.removeIf { now - it >= 60_000 }
             globalAsks.removeIf { now - it >= 60_000 }
-            if (pending.size >= MAX_PENDING_ASKS || recent.size >= ASK_PER_MIN || globalAsks.size >= ASK_GLOBAL_PER_MIN) return "reject"
+            if (pending.size >= MAX_PENDING_ASKS || recent.size >= ASK_PER_MIN || globalAsks.size >= ASK_GLOBAL_PER_MIN) return rejected
             if (recentAsks.size > 1000) recentAsks.clear()
             recentAsks.getOrPut(ip) { ArrayList() }.add(now)
             globalAsks.add(now)
-            p = PendingAsk(hex(Mdp.randomBytes(9)), name, ip, now + APPROVAL_TIMEOUT_MS)
+            val device = deviceSpki?.let { DeviceIdentity(it, deviceIdOf(it)) }
+            p = PendingAsk(hex(Mdp.randomBytes(9)), name, ip, now + APPROVAL_TIMEOUT_MS, device)
             pending[p.rid] = p
         }
         try {
             log("access request from $name ($ip)")
             changed()
             try { ui.askUser(name, ip) { ans -> respond(p.rid, ans) } } catch (e: Exception) { log("askUser: ${e.message}") }
-            return p.answer.poll(APPROVAL_TIMEOUT_MS, TimeUnit.MILLISECONDS) ?: "reject"
+            return Asked(p.answer.poll(APPROVAL_TIMEOUT_MS, TimeUnit.MILLISECONDS) ?: Answer("reject", 0), p.device)
         } finally {
             pending.remove(p.rid)
             changed()
@@ -592,6 +873,9 @@ class MyDeskHost(
         const val ASK_PER_MIN = 3
         const val ASK_GLOBAL_PER_MIN = 8
         const val APPROVAL_TIMEOUT_MS = 30_000L
+        const val TRUST_OFF_MSG = "Trusted devices are switched off in Settings"
+        /** Allowed "remember" durations in days (0 = no expiry). */
+        val REMEMBER_DAYS = setOf(7, 30, 90, 0)
         private val REPLY_TOPIC = Regex("^mydesk/v1/c/[0-9a-f]{32}$")
     }
 }

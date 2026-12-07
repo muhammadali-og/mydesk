@@ -10,6 +10,8 @@ import kotlin.concurrent.withLock
 data class Perm(val input: Boolean, val clipboard: Boolean, val files: Boolean = false) {
     fun toJson(): JSONObject = JSONObject().put("input", input).put("clipboard", clipboard).put("files", files)
     fun covers(p: Perm) = (input || !p.input) && (clipboard || !p.clipboard) && (files || !p.files)
+    /** Intersection: allowed only where both allow. */
+    infix fun and(p: Perm) = Perm(input && p.input, clipboard && p.clipboard, files && p.files)
 
     companion object {
         val FULL = Perm(input = true, clipboard = true, files = false)
