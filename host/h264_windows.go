@@ -1,0 +1,595 @@
+//go:build windows
+
+package main
+
+// H.264 encoding with the Media Foundation encoder that ships with Windows
+// (CLSID_CMSH264EncoderMFT, Windows 8+): licensed with Windows, no extra DLL,
+// no cgo. The MFT is driven through its COM vtables on one locked OS thread.
+// It feeds the WebRTC video track (video.go, docs/PROTOCOL_P2P.md).
+
+import (
+	"errors"
+	"fmt"
+	"runtime"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+var (
+	ole32  = syscall.NewLazyDLL("ole32.dll")
+	mfplat = syscall.NewLazyDLL("mfplat.dll")
+
+	pCoInitializeEx       = ole32.NewProc("CoInitializeEx")
+	pCoUninitialize       = ole32.NewProc("CoUninitialize")
+	pCoCreateInstance     = ole32.NewProc("CoCreateInstance")
+	pMFStartup            = mfplat.NewProc("MFStartup")
+	pMFShutdown           = mfplat.NewProc("MFShutdown")
+	pMFCreateMediaType    = mfplat.NewProc("MFCreateMediaType")
+	pMFCreateSample       = mfplat.NewProc("MFCreateSample")
+	pMFCreateMemoryBuffer = mfplat.NewProc("MFCreateMemoryBuffer")
+)
+
+// GUIDs from the Windows SDK (mfapi.h, codecapi.h, wmcodecdsp.idl, mftransform.idl).
+var (
+	clsidMSH264Encoder = mustGUID("{6ca50344-051a-4ded-9779-a43305165e35}")
+	iidIMFTransform    = mustGUID("{bf94c121-5b05-4e6f-8000-ba598961414d}")
+	iidICodecAPI       = mustGUID("{901db4c7-31ce-41a2-85dc-8fa0bf41b8da}")
+
+	mfMTMajorType        = mustGUID("{48eba18e-f8c9-4687-bf11-0a74c9f96a8f}")
+	mfMTSubtype          = mustGUID("{f7e34c9a-42e8-4714-b74b-cb29d72c35e5}")
+	mfMTFrameSize        = mustGUID("{1652c33d-d6b2-4012-b834-72030849a37d}")
+	mfMTFrameRate        = mustGUID("{c459a2e8-3d2c-4e44-b132-fee5156c7bb0}")
+	mfMTAvgBitrate       = mustGUID("{20332624-fb0d-4d9e-bd0d-cbf6786c102e}")
+	mfMTInterlaceMode    = mustGUID("{e2724bb8-e676-4806-b4b2-a8d6efb44ccd}")
+	mfMTPixelAspectRatio = mustGUID("{c6376a1e-8d0a-4027-be45-6d9a0ad39bb6}")
+	mfMTMpeg2Profile     = mustGUID("{ad76a80b-2d5c-4e0b-b375-64e520137036}")
+	mfMediaTypeVideo     = mustGUID("{73646976-0000-0010-8000-00aa00389b71}")
+	mfVideoFormatH264    = mustGUID("{34363248-0000-0010-8000-00aa00389b71}")
+	mfVideoFormatNV12    = mustGUID("{3231564e-0000-0010-8000-00aa00389b71}")
+
+	codecAPIRateControlMode = mustGUID("{1c0608e9-370c-4710-8a58-cb6181c42423}")
+	codecAPIMeanBitRate     = mustGUID("{f7222374-2144-4815-b550-a37f8e12ee52}")
+	codecAPILowLatencyMode  = mustGUID("{9c27891a-ed7a-40e1-88e8-b22727a024ee}")
+	codecAPIGOPSize         = mustGUID("{95f31b26-95a4-41aa-9303-246a7fc6eef1}")
+	codecAPIBPictureCount   = mustGUID("{8d390aac-dc5c-4200-b57f-814d04babab2}")
+	codecAPIForceKeyFrame   = mustGUID("{398c1b98-8353-475a-9ef2-8f265d260345}")
+)
+
+const (
+	mfVersion          = 0x00020070
+	clsctxInprocServer = 1
+	coinitMulti        = 0
+	rpcEChangedMode    = 0x80010106
+
+	mfENotAccepting     = 0xC00D36B5
+	mfENeedMoreInput    = 0xC00D6D72
+	mfEStreamChange     = 0xC00D6D61
+	mftProvidesSamples  = 0x100
+	mftMsgBeginStream   = 0x10000000
+	mftMsgStartOfStream = 0x10000003
+
+	vtUI4  = 19
+	vtBool = 11
+
+	h264ProfileBaseline  = 66
+	interlaceProgressive = 2
+)
+
+// vtable slots (IUnknown 0-2, IMFAttributes 3-32, then the interface's own).
+const (
+	vQueryInterface = 0
+	vRelease        = 2
+
+	vSetUINT32 = 21
+	vSetUINT64 = 22
+	vSetGUID   = 24
+
+	vSetSampleTime             = 36
+	vSetSampleDuration         = 38
+	vConvertToContiguousBuffer = 41
+	vAddBuffer                 = 42
+
+	vBufLock             = 3
+	vBufUnlock           = 4
+	vBufSetCurrentLength = 6
+
+	vGetOutputStreamInfo    = 7
+	vGetOutputAvailableType = 14
+	vSetInputType           = 15
+	vSetOutputType          = 16
+	vProcessMessage         = 23
+	vProcessInput           = 24
+	vProcessOutput          = 25
+
+	vCodecSetValue = 9
+)
+
+func mustGUID(s string) windows.GUID {
+	g, err := windows.GUIDFromString(s)
+	if err != nil {
+		panic(err)
+	}
+	return g
+}
+
+// comObj is a COM interface pointer.
+type comObj uintptr
+
+// call invokes a vtable slot. Pointer arguments converted to uintptr must
+// stay valid until the call returns: uintptrescapes moves their referents to
+// the heap, as for syscall's own LazyProc.Call (a goroutine stack can move).
+//
+//go:uintptrescapes
+func (o comObj) call(slot int, args ...uintptr) uintptr {
+	vtbl := *(*uintptr)(uptr(uintptr(o)))
+	fn := *(*uintptr)(uptr(vtbl + uintptr(slot)*unsafe.Sizeof(uintptr(0))))
+	r, _, _ := syscall.SyscallN(fn, append([]uintptr{uintptr(o)}, args...)...)
+	return r
+}
+
+func (o comObj) release() {
+	if o != 0 {
+		o.call(vRelease)
+	}
+}
+
+func failed(hr uintptr) bool { return int32(uint32(hr)) < 0 }
+
+func hrErr(what string, hr uintptr) error { return fmt.Errorf("%s: 0x%08X", what, uint32(hr)) }
+
+// variant is a 64-bit VARIANT holding a scalar.
+type variant struct {
+	vt  uint16
+	_   [3]uint16
+	val uint64
+	_   uint64
+}
+
+// h264Encoder encodes BGRA frames to H.264 Annex B access units
+// (constrained baseline, low latency, no B-frames). Encode and Close must be
+// called from one goroutine.
+type h264Encoder struct {
+	W, H   int // encoded size: the source rounded up to even
+	reqs   chan h264Req
+	closed bool
+	broken bool // the MFT stopped answering
+}
+
+const h264Timeout = 5 * time.Second
+
+type h264Req struct {
+	src        []byte
+	srcW, srcH int
+	key        bool
+	bitrate    int
+	out        chan h264Res
+}
+
+type h264Res struct {
+	au  []byte
+	err error
+}
+
+// newH264Encoder starts an encoder for frames of srcW x srcH pixels.
+func newH264Encoder(srcW, srcH, fps, bitrate int) (*h264Encoder, error) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		return nil, errors.New("H.264 encoding needs a 64-bit build") // SetUINT64 and VARIANT layout below
+	}
+	if srcW < 16 || srcH < 16 {
+		return nil, errors.New("picture too small for H.264")
+	}
+	e := &h264Encoder{W: (srcW + 1) &^ 1, H: (srcH + 1) &^ 1, reqs: make(chan h264Req)}
+	ready := make(chan error, 1)
+	go e.run(fps, bitrate, ready)
+	if err := <-ready; err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// Encode returns one access unit, or nil while the encoder still needs input.
+// key forces an IDR frame; bitrate (bits/s) is applied when it changes.
+func (e *h264Encoder) Encode(bgra []byte, srcW, srcH int, key bool, bitrate int) ([]byte, error) {
+	if e.closed || e.broken {
+		return nil, errors.New("encoder closed")
+	}
+	if len(bgra) < srcW*srcH*4 || (srcW+1)&^1 != e.W || (srcH+1)&^1 != e.H {
+		return nil, errors.New("frame size does not match the encoder")
+	}
+	out := make(chan h264Res, 1)
+	e.reqs <- h264Req{src: bgra, srcW: srcW, srcH: srcH, key: key, bitrate: bitrate, out: out}
+	select {
+	case r := <-out:
+		return r.au, r.err
+	case <-time.After(h264Timeout):
+		e.broken = true // its worker may stay stuck; out is buffered, so it won't block on us
+		return nil, errors.New("H.264 encoder stopped responding")
+	}
+}
+
+func (e *h264Encoder) Close() {
+	if !e.closed {
+		e.closed = true
+		close(e.reqs)
+	}
+}
+
+func (e *h264Encoder) run(fps, bitrate int, ready chan<- error) {
+	runtime.LockOSThread() // the COM apartment and MF state belong to this thread
+	defer runtime.UnlockOSThread()
+	m, err := mfOpen(e.W, e.H, fps, bitrate)
+	ready <- err
+	if err != nil {
+		return
+	}
+	defer m.close()
+	for r := range e.reqs {
+		au, err := m.encode(r)
+		r.out <- h264Res{au, err}
+	}
+}
+
+type mfEncoder struct {
+	mft, codec   comObj
+	w, h, fps    int
+	bitrate      int
+	coInit, mfUp bool
+	t0           time.Time
+	nv12         []byte
+	provides     bool   // the MFT allocates output samples
+	outSize      uint32 // output buffer size when we allocate
+	outSample    comObj
+	outBuf       comObj
+}
+
+func mfOpen(w, h, fps, bitrate int) (m *mfEncoder, err error) {
+	m = &mfEncoder{w: w, h: h, fps: max(fps, 1), bitrate: bitrate, t0: time.Now(), nv12: make([]byte, w*h*3/2)}
+	defer func() {
+		if err != nil {
+			m.close()
+		}
+	}()
+	hr, _, _ := pCoInitializeEx.Call(0, coinitMulti)
+	switch {
+	case !failed(hr):
+		m.coInit = true
+	case uint32(hr) != rpcEChangedMode: // an STA thread can still use the free-threaded MFT
+		return m, hrErr("CoInitializeEx", hr)
+	}
+	if err := pMFStartup.Find(); err != nil {
+		return m, errors.New("Media Foundation is not installed (Windows N edition?)")
+	}
+	if hr, _, _ = pMFStartup.Call(mfVersion, 0); failed(hr) {
+		return m, hrErr("MFStartup", hr)
+	}
+	m.mfUp = true
+	var mft uintptr
+	hr, _, _ = pCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidMSH264Encoder)), 0, clsctxInprocServer,
+		uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&mft)))
+	if failed(hr) {
+		return m, hrErr("H.264 encoder", hr)
+	}
+	m.mft = comObj(mft)
+	var codec uintptr
+	if hr := m.mft.call(vQueryInterface, uintptr(unsafe.Pointer(&iidICodecAPI)), uintptr(unsafe.Pointer(&codec))); !failed(hr) {
+		m.codec = comObj(codec)
+		// Rate control has to be chosen before the media types are set.
+		m.setUI4(codecAPIRateControlMode, 0) // CBR
+		m.setBool(codecAPILowLatencyMode, true)
+		m.setUI4(codecAPIBPictureCount, 0)
+		m.setUI4(codecAPIGOPSize, uint32(m.fps*10)) // a key frame every ~10 s; PLIs ask for more
+		m.setUI4(codecAPIMeanBitRate, uint32(bitrate))
+	}
+
+	out, err := newMediaType(func(t comObj) error {
+		return firstErr(
+			setGUID(t, mfMTMajorType, mfMediaTypeVideo),
+			setGUID(t, mfMTSubtype, mfVideoFormatH264),
+			setU32(t, mfMTAvgBitrate, uint32(bitrate)),
+			setU64(t, mfMTFrameSize, uint64(w)<<32|uint64(h)),
+			setU64(t, mfMTFrameRate, uint64(m.fps)<<32|1),
+			setU32(t, mfMTInterlaceMode, interlaceProgressive),
+			setU64(t, mfMTPixelAspectRatio, 1<<32|1),
+			setU32(t, mfMTMpeg2Profile, h264ProfileBaseline),
+		)
+	})
+	if err != nil {
+		return m, err
+	}
+	hr = m.mft.call(vSetOutputType, 0, uintptr(out), 0)
+	out.release()
+	if failed(hr) {
+		return m, hrErr("H.264 output type", hr)
+	}
+	in, err := newMediaType(func(t comObj) error {
+		return firstErr(
+			setGUID(t, mfMTMajorType, mfMediaTypeVideo),
+			setGUID(t, mfMTSubtype, mfVideoFormatNV12),
+			setU64(t, mfMTFrameSize, uint64(w)<<32|uint64(h)),
+			setU64(t, mfMTFrameRate, uint64(m.fps)<<32|1),
+			setU32(t, mfMTInterlaceMode, interlaceProgressive),
+			setU64(t, mfMTPixelAspectRatio, 1<<32|1),
+		)
+	})
+	if err != nil {
+		return m, err
+	}
+	hr = m.mft.call(vSetInputType, 0, uintptr(in), 0)
+	in.release()
+	if failed(hr) {
+		return m, hrErr("H.264 input type", hr)
+	}
+	if err := m.readStreamInfo(); err != nil {
+		return m, err
+	}
+	m.mft.call(vProcessMessage, mftMsgBeginStream, 0)
+	m.mft.call(vProcessMessage, mftMsgStartOfStream, 0)
+	return m, nil
+}
+
+func (m *mfEncoder) readStreamInfo() error {
+	var info struct{ flags, size, align uint32 }
+	if hr := m.mft.call(vGetOutputStreamInfo, 0, uintptr(unsafe.Pointer(&info))); failed(hr) {
+		return hrErr("output stream info", hr)
+	}
+	m.provides = info.flags&mftProvidesSamples != 0
+	m.outSize = max(info.size, uint32(m.w*m.h*2)) // compressed frames stay far below raw size
+	m.outSample.release()
+	m.outBuf.release()
+	m.outSample, m.outBuf = 0, 0
+	return nil
+}
+
+func (m *mfEncoder) close() {
+	m.outSample.release()
+	m.outBuf.release()
+	m.codec.release()
+	m.mft.release()
+	if m.mfUp {
+		pMFShutdown.Call()
+	}
+	if m.coInit {
+		pCoUninitialize.Call()
+	}
+}
+
+func (m *mfEncoder) setUI4(key windows.GUID, v uint32) {
+	m.setValue(key, variant{vt: vtUI4, val: uint64(v)})
+}
+
+func (m *mfEncoder) setBool(key windows.GUID, b bool) {
+	v := variant{vt: vtBool}
+	if b {
+		v.val = 0xFFFF // VARIANT_TRUE
+	}
+	m.setValue(key, v)
+}
+
+// setValue sets an ICodecAPI property. Failures are ignored: every property
+// used here only tunes the encoder.
+func (m *mfEncoder) setValue(key windows.GUID, v variant) {
+	if m.codec != 0 {
+		m.codec.call(vCodecSetValue, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&v)))
+	}
+}
+
+func (m *mfEncoder) encode(r h264Req) ([]byte, error) {
+	if d := r.bitrate - m.bitrate; r.bitrate > 0 && (d*10 > m.bitrate || -d*10 > m.bitrate) { // >10% change
+		m.bitrate = r.bitrate
+		m.setUI4(codecAPIMeanBitRate, uint32(r.bitrate))
+	}
+	if r.key {
+		m.setUI4(codecAPIForceKeyFrame, 1)
+	}
+	bgraToNV12(m.nv12, r.src, r.srcW, r.srcH, m.w, m.h)
+	sample, err := m.inputSample()
+	if err != nil {
+		return nil, err
+	}
+	hr := m.mft.call(vProcessInput, 0, uintptr(sample), 0)
+	var au []byte
+	if uint32(hr) == mfENotAccepting { // output pending: drain, then retry once
+		if au, err = m.drain(au); err == nil {
+			hr = m.mft.call(vProcessInput, 0, uintptr(sample), 0)
+		}
+	}
+	sample.release()
+	if err != nil {
+		return nil, err
+	}
+	if failed(hr) {
+		return nil, hrErr("encode", hr)
+	}
+	return m.drain(au)
+}
+
+func (m *mfEncoder) inputSample() (comObj, error) {
+	n := len(m.nv12)
+	var buf uintptr
+	if hr, _, _ := pMFCreateMemoryBuffer.Call(uintptr(n), uintptr(unsafe.Pointer(&buf))); failed(hr) {
+		return 0, hrErr("MFCreateMemoryBuffer", hr)
+	}
+	b := comObj(buf)
+	defer b.release() // the sample holds its own reference
+	var p uintptr
+	if hr := b.call(vBufLock, uintptr(unsafe.Pointer(&p)), 0, 0); failed(hr) {
+		return 0, hrErr("buffer lock", hr)
+	}
+	copy(unsafe.Slice((*byte)(uptr(p)), n), m.nv12)
+	b.call(vBufUnlock)
+	b.call(vBufSetCurrentLength, uintptr(n))
+	var s uintptr
+	if hr, _, _ := pMFCreateSample.Call(uintptr(unsafe.Pointer(&s))); failed(hr) {
+		return 0, hrErr("MFCreateSample", hr)
+	}
+	sample := comObj(s)
+	frame := int64(time.Second/100) / int64(m.fps) // 100 ns units
+	sample.call(vAddBuffer, buf)
+	sample.call(vSetSampleTime, uintptr(time.Since(m.t0)/100))
+	sample.call(vSetSampleDuration, uintptr(frame))
+	return sample, nil
+}
+
+// drain collects every output sample the MFT has ready.
+func (m *mfEncoder) drain(au []byte) ([]byte, error) {
+	for i := 0; i < 16; i++ {
+		var ob struct {
+			id     uint32
+			sample uintptr
+			status uint32
+			events uintptr
+		}
+		if !m.provides {
+			if m.outSample == 0 {
+				var s, b uintptr
+				if hr, _, _ := pMFCreateSample.Call(uintptr(unsafe.Pointer(&s))); failed(hr) {
+					return au, hrErr("MFCreateSample", hr)
+				}
+				m.outSample = comObj(s)
+				if hr, _, _ := pMFCreateMemoryBuffer.Call(uintptr(m.outSize), uintptr(unsafe.Pointer(&b))); failed(hr) {
+					return au, hrErr("MFCreateMemoryBuffer", hr)
+				}
+				m.outBuf = comObj(b)
+				m.outSample.call(vAddBuffer, b)
+			}
+			m.outBuf.call(vBufSetCurrentLength, 0)
+			ob.sample = uintptr(m.outSample)
+		}
+		var status uint32
+		hr := m.mft.call(vProcessOutput, 0, 1, uintptr(unsafe.Pointer(&ob)), uintptr(unsafe.Pointer(&status)))
+		comObj(ob.events).release()
+		switch {
+		case uint32(hr) == mfENeedMoreInput:
+			return au, nil
+		case uint32(hr) == mfEStreamChange:
+			if err := m.renegotiate(); err != nil {
+				return au, err
+			}
+			continue
+		case failed(hr):
+			return au, hrErr("encoder output", hr)
+		}
+		au = appendSampleBytes(au, comObj(ob.sample))
+		if m.provides {
+			comObj(ob.sample).release()
+		}
+	}
+	return au, nil
+}
+
+// renegotiate accepts the output type the MFT proposes after a stream change.
+func (m *mfEncoder) renegotiate() error {
+	var t uintptr
+	if hr := m.mft.call(vGetOutputAvailableType, 0, 0, uintptr(unsafe.Pointer(&t))); failed(hr) {
+		return hrErr("output type after stream change", hr)
+	}
+	hr := m.mft.call(vSetOutputType, 0, t, 0)
+	comObj(t).release()
+	if failed(hr) {
+		return hrErr("set output type after stream change", hr)
+	}
+	return m.readStreamInfo()
+}
+
+func appendSampleBytes(dst []byte, sample comObj) []byte {
+	var buf uintptr
+	if hr := sample.call(vConvertToContiguousBuffer, uintptr(unsafe.Pointer(&buf))); failed(hr) {
+		return dst
+	}
+	b := comObj(buf)
+	defer b.release()
+	var p uintptr
+	var maxLen, cur uint32
+	if hr := b.call(vBufLock, uintptr(unsafe.Pointer(&p)), uintptr(unsafe.Pointer(&maxLen)), uintptr(unsafe.Pointer(&cur))); failed(hr) {
+		return dst
+	}
+	dst = append(dst, unsafe.Slice((*byte)(uptr(p)), cur)...)
+	b.call(vBufUnlock)
+	return dst
+}
+
+func newMediaType(fill func(comObj) error) (comObj, error) {
+	var t uintptr
+	if hr, _, _ := pMFCreateMediaType.Call(uintptr(unsafe.Pointer(&t))); failed(hr) {
+		return 0, hrErr("MFCreateMediaType", hr)
+	}
+	if err := fill(comObj(t)); err != nil {
+		comObj(t).release()
+		return 0, err
+	}
+	return comObj(t), nil
+}
+
+func setGUID(t comObj, key, val windows.GUID) error {
+	if hr := t.call(vSetGUID, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&val))); failed(hr) {
+		return hrErr("media type", hr)
+	}
+	return nil
+}
+
+func setU32(t comObj, key windows.GUID, v uint32) error {
+	if hr := t.call(vSetUINT32, uintptr(unsafe.Pointer(&key)), uintptr(v)); failed(hr) {
+		return hrErr("media type", hr)
+	}
+	return nil
+}
+
+func setU64(t comObj, key windows.GUID, v uint64) error {
+	if hr := t.call(vSetUINT64, uintptr(unsafe.Pointer(&key)), uintptr(v)); failed(hr) {
+		return hrErr("media type", hr)
+	}
+	return nil
+}
+
+func firstErr(errs ...error) error {
+	for _, e := range errs {
+		if e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// bgraToNV12 converts a top-down BGRA picture (sw x sh) to NV12 (w x h, both
+// even) with BT.601 limited-range coefficients; the extra column/row of an
+// odd source repeats the last one. Rows are split across the CPUs.
+func bgraToNV12(dst, src []byte, sw, sh, w, h int) {
+	uv := dst[w*h:]
+	pairs := h / 2
+	workers := min(runtime.GOMAXPROCS(0), pairs)
+	var wg sync.WaitGroup
+	for k := 0; k < workers; k++ {
+		wg.Add(1)
+		go func(p0, p1 int) {
+			defer wg.Done()
+			for p := p0; p < p1; p++ {
+				for dy := 0; dy < 2; dy++ {
+					y := 2*p + dy
+					row := src[min(y, sh-1)*sw*4:]
+					out := dst[y*w : y*w+w]
+					for x := 0; x < w; x++ {
+						i := min(x, sw-1) * 4
+						b, g, r := int(row[i]), int(row[i+1]), int(row[i+2])
+						out[x] = byte((66*r+129*g+25*b+128)>>8 + 16)
+					}
+				}
+				r0 := src[min(2*p, sh-1)*sw*4:]
+				r1 := src[min(2*p+1, sh-1)*sw*4:]
+				out := uv[p*w : p*w+w]
+				for x := 0; x < w; x += 2 {
+					i, j := min(x, sw-1)*4, min(x+1, sw-1)*4
+					b := int(r0[i]) + int(r0[j]) + int(r1[i]) + int(r1[j])
+					g := int(r0[i+1]) + int(r0[j+1]) + int(r1[i+1]) + int(r1[j+1])
+					r := int(r0[i+2]) + int(r0[j+2]) + int(r1[i+2]) + int(r1[j+2])
+					out[x] = byte((-38*r-74*g+112*b+512)>>10 + 128)
+					out[x+1] = byte((112*r-94*g-18*b+512)>>10 + 128)
+				}
+			}
+		}(pairs*k/workers, pairs*(k+1)/workers)
+	}
+	wg.Wait()
+}

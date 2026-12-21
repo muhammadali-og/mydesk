@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 )
 
 const (
@@ -140,7 +141,11 @@ func (pc *pipeConn) run() error {
 				continue
 			}
 			if st := pc.stream(id); st != nil {
-				st.deliver(pipeMsg{inner: payload[0], data: payload[1:]})
+				if payload[0] == innerVideoCtl && !pc.isService {
+					st.videoFeedback(payload[1:])
+				} else {
+					st.deliver(pipeMsg{inner: payload[0], data: payload[1:]})
+				}
 			}
 		case frameClose:
 			if st := pc.stream(id); st != nil {
@@ -257,6 +262,9 @@ type pipeStream struct {
 	closeOnce  sync.Once
 	mu         sync.Mutex
 	remoteGone bool
+
+	vkey atomic.Bool  // helper: the viewer asked for a key frame (innerVideoCtl)
+	vbr  atomic.Int32 // helper: the service's bandwidth estimate, bits/s
 }
 
 func (st *pipeStream) markDone() { st.doneOnce.Do(func() { close(st.done) }) }
@@ -334,6 +342,29 @@ func (st *pipeStream) SendFrame(ctx context.Context, f []byte) error {
 		return err
 	}
 	return st.send(innerFrame, f)
+}
+
+// SendVideo hands an access unit to the service, which owns the WebRTC track.
+func (st *pipeStream) SendVideo(ctx context.Context, au []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return st.send(innerVideo, au)
+}
+
+// VideoFeedback is what the service last reported from the track (innerVideoCtl).
+func (st *pipeStream) VideoFeedback() (bool, int) {
+	return st.vkey.Swap(false), int(st.vbr.Load())
+}
+
+func (st *pipeStream) videoFeedback(b []byte) {
+	if len(b) < 5 {
+		return
+	}
+	if b[0] != 0 {
+		st.vkey.Store(true)
+	}
+	st.vbr.Store(int32(binary.LittleEndian.Uint32(b[1:])))
 }
 
 func (st *pipeStream) SendChunk(ctx context.Context, rid uint32, data []byte) error {
