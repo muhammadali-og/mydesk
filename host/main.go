@@ -236,8 +236,18 @@ func main() {
 	// control window instead of starting a second host. A -profile test
 	// instance has its own identity, so it may run beside the service.
 	if serviceRunning() && profileName == "" {
-		if *background || (gui && *minimized) {
+		if *background {
 			logger.Printf("the MyDesk service is running; not starting a user-mode host")
+			return
+		}
+		if gui { // stay as the service's tray icon (service mode has none of its own)
+			if !*minimized {
+				if err := openServiceUI(); err != nil {
+					guiError(err.Error())
+				}
+			}
+			logger.Printf("the MyDesk service is running; showing its tray icon")
+			runServiceTray(context.Background(), showSignal, logger)
 			return
 		}
 		fmt.Fprintln(out, "The MyDesk service is running on this PC; opening its control window.")
@@ -250,8 +260,8 @@ func main() {
 
 	// device identity: the server binds our ID to this key
 	cfg, err := updateConfigFile(dir, func(c *Config) (bool, error) {
-		if len(c.IdentityKey) > 0 {
-			return false, nil
+		if ok, err := c.identityKeyReady(); ok || err != nil {
+			return ok && len(c.IdentityKeyDP) == 0, err // a key still in plain text gets encrypted now
 		}
 		id, err := newIdentity()
 		if err != nil {

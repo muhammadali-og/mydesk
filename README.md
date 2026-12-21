@@ -167,6 +167,11 @@ If something fails, check `C:\ProgramData\MyDesk\service.log` and `helper.log`.
 ## Optional: your own relay server (advanced)
 The `server/` folder holds a self-hosted ID and relay server from an earlier design. You don't need it. It's only useful if you want a guaranteed relay for networks where P2P fails. See [server/README.md](server/README.md).
 
+## Releasing
+1. Bump `AppVersion` in `installer/mydesk.iss` and commit (the app's version comes from it).
+2. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. The *Release* workflow builds the installer and publishes the release (installer + `mydesk.exe`, notes generated). Running apps check it once a day and show "Update available" (switch off under Settings).
+
 ## Tests
 ```powershell
 cd host

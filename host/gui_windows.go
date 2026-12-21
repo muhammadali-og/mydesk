@@ -121,7 +121,7 @@ func runGUI(ctx context.Context, srv *server, ui *localUI, startHidden bool,
 
 	idText := formatID(srv.p2pID)
 	a.tray = startTray(trayConfig{
-		Tooltip: "MyDesk - " + idText, ID: idText,
+		Tooltip: trayTooltip(idText, 0), ID: idText,
 		Open: a.show, Quit: a.quit,
 		AutostartGet: autostartEnabled, AutostartSet: setAutostart,
 	})
@@ -133,6 +133,22 @@ func runGUI(ctx context.Context, srv *server, ui *localUI, startHidden bool,
 		}
 	}
 	defer a.tray.Close()
+	pctx, pcancel := context.WithCancel(ctx)
+	defer pcancel()
+	go func() { // tooltip: how many devices are connected right now
+		last := -1
+		for tk := time.NewTicker(2 * time.Second); ; <-tk.C {
+			if n := len(srv.listSessions()); n != last {
+				last = n
+				a.tray.SetInfo(trayTooltip(idText, n), "")
+			}
+			select {
+			case <-pctx.Done():
+				return
+			default:
+			}
+		}
+	}()
 
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()

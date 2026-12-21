@@ -166,8 +166,8 @@ func openLogFile(path string) (*log.Logger, io.Closer, error) {
 // key first if there is none (locked, see updateConfigFile).
 func loadWithIdentity(dir string) (*Config, *identity, error) {
 	cfg, err := updateConfigFile(dir, func(c *Config) (bool, error) {
-		if len(c.IdentityKey) > 0 {
-			return false, nil
+		if ok, err := c.identityKeyReady(); ok || err != nil {
+			return ok && len(c.IdentityKeyDP) == 0, err // a key still in plain text gets encrypted now
 		}
 		ident, err := newIdentity()
 		if err != nil {
@@ -256,6 +256,7 @@ func hostService(ctx context.Context, dir string, logger *log.Logger) error {
 	srv.p2pID = deriveID(ident.spki)
 	srv.managed = true
 	link := newSvcLink(srv, sendSAS)
+	link.restart = restartPC
 	srv.forwardSession = link.forward
 	srv.askHook = link.ask
 
@@ -420,6 +421,32 @@ func spawnHelper(session uint32, pipeName string) (windows.Handle, uint32, error
 	}
 	windows.CloseHandle(pi.Thread)
 	return pi.Process, pi.ProcessId, nil
+}
+
+// ---------- restart ----------
+
+// restartPC restarts Windows after a short notice. Open apps are closed even
+// with unsaved work: the point is to recover a stuck PC from far away. The
+// service starts again at boot, before anyone signs in, so the viewer can
+// reconnect.
+func restartPC() error {
+	var tok windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &tok); err != nil {
+		return err
+	}
+	defer tok.Close()
+	var tp windows.Tokenprivileges
+	tp.PrivilegeCount = 1
+	tp.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
+	if err := windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr("SeShutdownPrivilege"), &tp.Privileges[0].Luid); err != nil {
+		return err
+	}
+	if err := windows.AdjustTokenPrivileges(tok, false, &tp, 0, nil, nil); err != nil {
+		return err
+	}
+	const reasonPlanned = 0x80000000 // SHTDN_REASON_FLAG_PLANNED | MAJOR_OTHER | MINOR_OTHER
+	msg := windows.StringToUTF16Ptr("MyDesk: a remote session is restarting this PC.")
+	return windows.InitiateSystemShutdownEx(nil, msg, 5, true, true, reasonPlanned)
 }
 
 // ---------- Ctrl+Alt+Del ----------
@@ -659,6 +686,12 @@ func importUserConfig(dir, from string) (string, error) {
 	// The same goes for trusted devices and their settings: none may come
 	// from a user-writable file (an admin sets them with -machine -trust...).
 	c.Trusted, c.TrustRemember, c.TrustRememberDays, c.TrustOff = nil, false, nil, false
+	if c.keyErr != nil {
+		// Another administrator approved the elevation and can't read the
+		// user's encrypted key: the service starts with a new ID instead.
+		fmt.Fprintln(os.Stderr, "the desktop app's device key is encrypted for its own account; the service gets a new ID")
+		c.IdentityKeyDP, c.keyErr, c.DeviceID = nil, nil, "" // the old server ID belongs to the old key
+	}
 	c.path = dst
 	unlock, err := lockConfigDir(dir)
 	if err != nil {

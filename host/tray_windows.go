@@ -6,6 +6,7 @@ package main
 
 import (
 	"runtime"
+	"strconv"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -50,6 +51,7 @@ const (
 	wmTrayIcon    = 0x8000 + 1 // WM_APP+1, callback of the notify icon
 	wmTrayBalloon = 0x8000 + 2
 	wmTrayClose   = 0x8000 + 3
+	wmTrayTip     = 0x8000 + 4
 
 	// notify icon callbacks for the balloon (on Windows 10/11 a toast)
 	ninBalloonHide, ninBalloonTimeout, ninBalloonUserClick = 0x403, 0x404, 0x405
@@ -111,10 +113,11 @@ type trayMsg struct {
 }
 
 type trayConfig struct {
-	Tooltip string
-	ID      string // shown/copied, e.g. "1 234 567 890"
-	Open    func()
-	Quit    func()
+	Tooltip   string
+	ID        string // shown/copied, e.g. "1 234 567 890"
+	Open      func()
+	Quit      func()
+	QuitLabel string // menu text of Quit (default "Quit")
 	// "Start with Windows" toggle; Get reports the current state
 	AutostartGet func() bool
 	AutostartSet func(on bool) error
@@ -156,6 +159,32 @@ func (t *tray) Notify(title, text string) {
 	t.balTitle, t.balText = title, text
 	t.mu.Unlock()
 	pTrPostMessage.Call(t.hwnd, wmTrayBalloon, 0, 0)
+}
+
+// SetInfo changes the tooltip and the ID shown/copied by the menu (either may be "" to keep it).
+func (t *tray) SetInfo(tip, id string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	if tip != "" {
+		t.cfg.Tooltip = tip
+	}
+	if id != "" {
+		t.cfg.ID = id
+	}
+	t.mu.Unlock()
+	pTrPostMessage.Call(t.hwnd, wmTrayTip, 0, 0)
+}
+
+func (t *tray) setTip() {
+	t.mu.Lock()
+	tip := t.cfg.Tooltip
+	t.mu.Unlock()
+	d := t.data()
+	d.UFlags = nifTip
+	copy(d.SzTip[:127], utf16Trunc(tip, 127))
+	pTrShellNotifyIcon.Call(nimModify, uintptr(unsafe.Pointer(&d)))
 }
 
 // Close removes the icon and ends the tray thread.
@@ -220,7 +249,9 @@ func (t *tray) add() bool {
 	d.UFlags = nifMessage | nifIcon | nifTip
 	d.UCallbackMessage = wmTrayIcon
 	d.HIcon = t.icon
+	t.mu.Lock()
 	copy(d.SzTip[:127], utf16Trunc(t.cfg.Tooltip, 127))
+	t.mu.Unlock()
 	r, _, _ := pTrShellNotifyIcon.Call(nimAdd, uintptr(unsafe.Pointer(&d)))
 	return r != 0
 }
@@ -235,6 +266,22 @@ func (t *tray) balloon() {
 	copy(d.SzInfoTitle[:63], utf16Trunc(title, 63))
 	copy(d.SzInfo[:255], utf16Trunc(text, 255))
 	pTrShellNotifyIcon.Call(nimModify, uintptr(unsafe.Pointer(&d)))
+}
+
+// trayTooltip is the icon's hover text: the ID and how many devices are connected.
+func trayTooltip(idText string, sessions int) string {
+	s := "MyDesk"
+	if idText != "" {
+		s += " - " + idText
+	}
+	switch sessions {
+	case 0:
+	case 1:
+		s += "\n1 device connected"
+	default:
+		s += "\n" + strconv.Itoa(sessions) + " devices connected"
+	}
+	return s
 }
 
 func utf16Trunc(s string, max int) []uint16 {
@@ -276,9 +323,12 @@ func (t *tray) showMenu() {
 		p, _ := syscall.UTF16PtrFromString(text)
 		pTrAppendMenu.Call(menu, flags, id, uintptr(unsafe.Pointer(p)))
 	}
+	t.mu.Lock()
+	id := t.cfg.ID
+	t.mu.Unlock()
 	add(mfString, trayOpen, "Open MyDesk")
-	if t.cfg.ID != "" {
-		add(mfString, trayCopyID, "Copy my ID ("+t.cfg.ID+")")
+	if id != "" {
+		add(mfString, trayCopyID, "Copy my ID ("+id+")")
 	}
 	asFlags := uintptr(mfString)
 	if t.cfg.AutostartGet != nil && t.cfg.AutostartGet() {
@@ -286,7 +336,11 @@ func (t *tray) showMenu() {
 	}
 	add(asFlags, trayAutostart, "Start with Windows")
 	add(mfSeparator, 0, "")
-	add(mfString, trayQuit, "Quit")
+	quit := t.cfg.QuitLabel
+	if quit == "" {
+		quit = "Quit"
+	}
+	add(mfString, trayQuit, quit)
 
 	var pt struct{ X, Y int32 }
 	pTrGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -304,7 +358,10 @@ func (t *tray) command(id int) {
 			t.cfg.Open()
 		}
 	case trayCopyID:
-		_ = setClipboardText(t.cfg.ID)
+		t.mu.Lock()
+		id := t.cfg.ID
+		t.mu.Unlock()
+		_ = setClipboardText(id)
 	case trayAutostart:
 		if t.cfg.AutostartSet != nil && t.cfg.AutostartGet != nil {
 			if err := t.cfg.AutostartSet(!t.cfg.AutostartGet()); err != nil {
@@ -357,6 +414,11 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	case wmTrayBalloon:
 		if t != nil {
 			t.balloon()
+		}
+		return 0
+	case wmTrayTip:
+		if t != nil {
+			t.setTip()
 		}
 		return 0
 	case wmTrayClose:

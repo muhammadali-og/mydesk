@@ -11,7 +11,8 @@ const ctx = canvas.getContext('2d', { alpha: false });
 export { canvas };
 
 let sender = () => false;
-const hooks = { renderTools() {}, onStatus() {} };
+const hooks = { renderTools() {}, onStatus() {}, onRestart() {} };
+let restartBtn = null;   // shown when the host offers restart (service mode: it comes back on its own)
 export function setSender(fn) { sender = fn; }
 export function setHooks(h) { Object.assign(hooks, h); }
 
@@ -111,6 +112,7 @@ export function reset() {
   frameQ.length = 0;
   releaseAll();
   monitors = []; curMonitor = 0;
+  if (restartBtn) restartBtn.hidden = true;
   videoOn = false; clearTimeout(videoWatch);
   cfgState = { quality: 0, fps: 0, scale: 0 };
   appliedPreset = false;
@@ -149,6 +151,7 @@ export function handleHello(m) {
     if (want !== curMonitor && monitors.some((x) => x && x.i === want)) send({ t: 'mon', i: want });
   }
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
+  if (restartBtn) restartBtn.hidden = m.restart !== true;
   videoOn = !!m.video && !!videoEl.srcObject;
   clearTimeout(videoWatch);
   if (m.video && !videoOn) send({ t: 'novideo' });   // the host sends video we never received
@@ -696,12 +699,12 @@ function comboBtn(label, keys) {
   b.addEventListener('click', () => { clearMods(); sendInput({ t: 'combo', k: keys }); });
   return b;
 }
-function actionBtn(label, a, confirmMsg) {
+function actionBtn(label, a, confirmMsg, after) {
   const b = el('button', { type: 'button', class: 'btn small', text: label });
   b.addEventListener('click', () => {
     if (isViewOnly()) return;
     if (confirmMsg && !confirm(confirmMsg)) return;
-    sendInput({ t: 'action', a });
+    if (sendInput({ t: 'action', a }) !== false && after) after();
   });
   return b;
 }
@@ -742,6 +745,10 @@ export function buildKeys() {
   sr.appendChild(actionBtn('Task Mgr', 'taskmgr'));
   sr.appendChild(actionBtn('Ctrl+Alt+Del', 'cad'));
   sr.appendChild(actionBtn('Lock PC', 'lock', 'Lock the PC?'));
+  restartBtn = actionBtn('Restart PC', 'restart',
+    'Restart the PC? Apps are closed, so unsaved work is lost. MyDesk reconnects when the PC is back.', () => hooks.onRestart());
+  restartBtn.hidden = true;
+  sr.appendChild(restartBtn);
 }
 
 export function focusStage() { try { stage.focus({ preventScroll: true }); } catch { /* ignore */ } }
