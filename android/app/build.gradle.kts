@@ -3,6 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// One version for every platform: AppVersion in installer/mydesk.iss (3.1.0 -> versionCode 30100).
+val appVersion = Regex("#define AppVersion \"([^\"]+)\"").find(rootProject.file("../installer/mydesk.iss").readText())!!.groupValues[1]
+// Release signing key, outside the repo: MYDESK_KEYSTORE (path) and MYDESK_KEYSTORE_PASSWORD.
+val releaseKeystore: String? = System.getenv("MYDESK_KEYSTORE")
+
 android {
     namespace = "com.mydesk.app"
     compileSdk = 35
@@ -11,13 +16,25 @@ android {
         applicationId = "com.mydesk.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersion.split(".").fold(0) { acc, part -> acc * 100 + part.toInt() }
+        versionName = appVersion
+    }
+
+    signingConfigs {
+        create("release") {
+            if (releaseKeystore != null) {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("MYDESK_KEYSTORE_PASSWORD")
+                keyAlias = "mydesk"
+                keyPassword = System.getenv("MYDESK_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (releaseKeystore != null) signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {
@@ -39,7 +56,7 @@ val copyWebAssets by tasks.registering(Copy::class) {
     into(layout.buildDirectory.dir("generated/webAssets/web"))
 }
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach { dependsOn(copyWebAssets) }
-tasks.matching { it.name.startsWith("lintVital") || it.name.startsWith("lintAnalyze") || it.name.endsWith("LintReportModel") }.configureEach { dependsOn(copyWebAssets) }
+tasks.matching { it.name.contains("lint", ignoreCase = true) }.configureEach { dependsOn(copyWebAssets) }
 
 dependencies {
     implementation(project(":core"))
