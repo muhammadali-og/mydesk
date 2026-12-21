@@ -22,7 +22,6 @@ import (
 //go:embed web
 var webFS embed.FS
 
-const version = "2.0.0"
 
 type options struct {
 	viewOnly bool

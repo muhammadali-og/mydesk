@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -68,7 +69,8 @@ func secureDesktopActive() bool {
 }
 
 // capturer grabs one monitor into a top-down 32bpp BGRA DIB, optionally
-// scaled, with the mouse cursor composited in.
+// scaled, with the mouse cursor composited in. It reads the screen through
+// desktop duplication when it can (capture_dxgi_windows.go), else GDI.
 type capturer struct {
 	mon        Monitor
 	outW, outH int
@@ -76,6 +78,19 @@ type capturer struct {
 	bmp        uintptr
 	oldObj     uintptr
 	pix        []byte
+	dd         *dupl     // nil: GDI
+	ddWorked   bool      // duplication worked here before: worth retrying after it is lost
+	ddRetry    time.Time // when to try it again
+}
+
+const ddRetryGap = 2 * time.Second
+
+// method names how the screen is read, for the log.
+func (c *capturer) method() string {
+	if c.dd != nil {
+		return "desktop duplication"
+	}
+	return "GDI"
 }
 
 func newCapturer(mon Monitor, scale float64) (*capturer, error) {
@@ -107,15 +122,35 @@ func newCapturer(mon Monitor, scale float64) (*capturer, error) {
 		pSetStretchBltMode.Call(memDC, halftone)
 		pSetBrushOrgEx.Call(memDC, 0, 0, 0)
 	}
-	return &capturer{
+	c := &capturer{
 		mon: mon, outW: w, outH: h, memDC: memDC, bmp: bmp, oldObj: old,
 		pix: unsafe.Slice((*byte)(uptr(bits)), w*h*4),
-	}, nil
+	}
+	c.dd, _ = newDupl(mon) // GDI when it fails
+	c.ddWorked = c.dd != nil
+	return c, nil
 }
 
 // grab captures the screen. The returned slice is owned by the capturer and
 // is overwritten by the next grab.
 func (c *capturer) grab() ([]byte, error) {
+	if c.dd == nil && c.ddWorked && time.Now().After(c.ddRetry) {
+		c.dd, _ = newDupl(c.mon)
+		c.ddRetry = time.Now().Add(ddRetryGap)
+	}
+	if c.dd != nil {
+		switch err := c.dd.frame(c.pix, c.outW, c.outH); err {
+		case nil:
+			c.drawCursor()
+			pGdiFlush.Call()
+			return c.pix, nil
+		case errNoDesktopFrame: // GDI this once
+		default: // access lost (mode change, desktop switch...): GDI until it works again
+			c.dd.close()
+			c.dd = nil
+			c.ddRetry = time.Now().Add(ddRetryGap)
+		}
+	}
 	screen, _, _ := pGetDC.Call(0)
 	if screen == 0 {
 		return nil, errors.New("GetDC failed")
@@ -165,6 +200,10 @@ func (c *capturer) drawCursor() {
 }
 
 func (c *capturer) close() {
+	if c.dd != nil {
+		c.dd.close()
+		c.dd = nil
+	}
 	if c.memDC != 0 {
 		pSelectObject.Call(c.memDC, c.oldObj)
 		pDeleteObject.Call(c.bmp)

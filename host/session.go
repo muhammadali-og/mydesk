@@ -740,6 +740,9 @@ func (ss *session) captureLoop() {
 		if err != nil {
 			return err
 		}
+		if capt == nil || c.method() != capt.method() {
+			ss.srv.logf("capture: %s, %dx%d", c.method(), c.outW, c.outH)
+		}
 		capt = c
 		if !announce && enc != nil && c.outW == prevW && c.outH == prevH {
 			return nil // same picture size: keep the encoder, a key frame follows
