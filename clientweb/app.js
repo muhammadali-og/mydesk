@@ -527,6 +527,7 @@ function resumeSession(perm) {
   viewer.resumed();
   bindFiles(c);
   applyPerm(perm, false);
+  if (c.privacy && perm.input) { c.privacy = false; sendJSON({ t: 'privacy', on: true }); }   // the old session took it down with it
   renderStatus();
   toast('Reconnected to ' + (c.host || 'the remote device'), true);
 }
@@ -621,12 +622,17 @@ function applyPerm(perm, initial) {
 
 function onSessionMessage(m) {
   switch (m.t) {
-    case 'hello': viewer.handleHello(m); if (typeof m.host === 'string' && m.host) { conn.host = m.host; renderStatus(); } break;
+    case 'hello': conn.privacyCap = m.privacy === true; viewer.handleHello(m); if (typeof m.host === 'string' && m.host) { conn.host = m.host; renderStatus(); } break;
     case 'clip': $('clipOut').value = typeof m.text === 'string' ? m.text : ''; toast('PC clipboard received', true); break;
     case 'status': setBanner(typeof m.msg === 'string' ? m.msg : ''); break;
     case 'error': toast(typeof m.msg === 'string' ? m.msg : 'Error'); break;
     case 'chat': if (typeof m.text === 'string') addChat(m.text.slice(0, 4000), false); break;
     case 'perm': if (m.perm && typeof m.perm === 'object') applyPerm(m.perm, false); break;
+    case 'privacy':
+      if (!!m.on !== !!conn.privacy) toast(m.on ? 'Privacy mode on: the PC\'s screen is black and its keyboard and mouse are blocked' : 'Privacy mode off', true);
+      conn.privacy = !!m.on;
+      renderTools();
+      break;
     case 'trusted': onTrustedMessage(m); break;
     case 'bye': {
       if (conn.restarting) break;   // the host is going down for the restart we asked for
@@ -721,6 +727,7 @@ function renderTools() {
   add('Quality', openPanel === 'quality', () => togglePanel('quality'));
   add('Refresh', false, () => { viewer.requestRefresh(); toast('Refreshing', true); });
   if (perm.input) add('View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, 'warn');
+  if (perm.input && conn.privacyCap) add('Privacy', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }), 'warn', conn.privacy ? 'on' : 'black screen');
   if (perm.clipboard) add('Clipboard', openPanel === 'clip', () => togglePanel('clip'));
   if (perm.files) add('Files', openPanel === 'files', () => togglePanel('files'));
   add('Chat', openPanel === 'chat', () => togglePanel('chat'), '', '', unread);

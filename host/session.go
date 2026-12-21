@@ -59,6 +59,7 @@ type clientMsg struct {
 	Scale   *float64        `json:"scale"`
 	Text    string          `json:"text"`
 	A       string          `json:"a"`
+	On      bool            `json:"on"` // privacy
 	// file transfer
 	Rid  uint32 `json:"rid"`
 	Path string `json:"path"`
@@ -286,6 +287,7 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 	if info.device != nil {
 		ss.trustSent = info.trustSent
 	}
+	defer setPrivacy(ss, false) // never outlive the session
 	if info.Video {
 		ss.settings.FPS = 30 // a video frame costs little; unchanged screens are skipped anyway
 	}
@@ -388,6 +390,10 @@ func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 	}
 	ss.perm = p
 	ss.mu.Unlock()
+	if !p.Input {
+		_ = setPrivacy(ss, false)
+		ss.sendJSON(map[string]any{"t": "privacy", "on": false})
+	}
 	if !p.Files {
 		ss.fsExisting(ss.fs.cleanup) // stop running downloads, delete partial uploads
 	}
@@ -423,7 +429,7 @@ func (ss *session) readLoop() {
 
 var inputMsgs = map[string]bool{
 	"mm": true, "md": true, "mu": true, "click": true, "wh": true, "text": true,
-	"key": true, "kd": true, "ku": true, "combo": true, "action": true,
+	"key": true, "kd": true, "ku": true, "combo": true, "action": true, "privacy": true,
 }
 
 func (ss *session) handle(m *clientMsg) {
@@ -529,6 +535,10 @@ func (ss *session) handleInput(m *clientMsg) {
 		ss.restartPC()
 		return
 	}
+	if m.T == "privacy" {
+		ss.setPrivacy(m.On)
+		return
+	}
 	if m.T == "combo" {
 		var ks []string
 		if json.Unmarshal(m.K, &ks) == nil && isCtrlAltDel(ks) {
@@ -563,6 +573,18 @@ func (ss *session) ctrlAltDel() {
 	if err := ss.srv.sas(); err != nil {
 		ss.sendJSON(map[string]string{"t": "error", "msg": "Ctrl+Alt+Del failed: " + err.Error()})
 	}
+}
+
+// setPrivacy blacks out the PC's own screen and input for this session
+// (privacy_windows.go). It ends with the session or with its input permission.
+func (ss *session) setPrivacy(on bool) {
+	if err := setPrivacy(ss, on); err != nil {
+		ss.sendJSON(map[string]string{"t": "error", "msg": "Privacy mode: " + err.Error()})
+		on = false
+	} else {
+		ss.srv.logf("privacy mode %s by %s", map[bool]string{true: "on", false: "off"}[on], ss.info.Name)
+	}
+	ss.sendJSON(map[string]any{"t": "privacy", "on": on})
 }
 
 // restartPC needs service mode: only the service is sure to come back after
@@ -721,7 +743,7 @@ func (ss *session) captureLoop() {
 		ss.sendJSON(map[string]any{
 			"t": "hello", "host": ss.srv.deviceName(), "monitors": mons, "monitor": st.Monitor,
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
-			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "restart": ss.srv.restart != nil,
+			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "restart": ss.srv.restart != nil, "privacy": true,
 		})
 		return nil
 	}
