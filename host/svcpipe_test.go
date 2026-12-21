@@ -556,12 +556,15 @@ func TestHelperShowsServiceP2PStatus(t *testing.T) {
 
 type fakeVideo struct {
 	got chan []byte
+	key atomic.Bool
 }
 
-func (f *fakeVideo) write(au []byte, dur time.Duration) (bool, int, error) {
+func (f *fakeVideo) write(au []byte) error {
 	f.got <- append([]byte(nil), au...)
-	return true, 123456, nil
+	return nil
 }
+
+func (f *fakeVideo) feedback() (bool, int) { return f.key.Swap(false), 123456 }
 
 type fakeVideoChannel struct {
 	*fakeChannel
@@ -593,7 +596,7 @@ func TestSvcLinkForwardVideo(t *testing.T) {
 	if hs.vkey.Load() || hs.vbr.Load() != 0 {
 		t.Fatalf("forged feedback reached the helper: key=%v br=%d", hs.vkey.Load(), hs.vbr.Load())
 	}
-	if _, _, err := hs.SendVideo(context.Background(), []byte("AU1"), 33*time.Millisecond); err != nil {
+	if err := hs.SendVideo(context.Background(), []byte("AU1")); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -609,18 +612,16 @@ func TestSvcLinkForwardVideo(t *testing.T) {
 		t.Fatalf("video leaked onto the data channel: %+v", m)
 	default:
 	}
+	// Feedback reaches the helper without any frame being sent (a still screen).
+	ch.v.key.Store(true)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		k, br, err := hs.SendVideo(context.Background(), []byte("AU2"), 33*time.Millisecond)
-		if err != nil {
-			t.Fatal(err)
-		}
-		<-ch.v.got
-		if k && br == 123456 {
+		if k, br := hs.VideoFeedback(); k && br == 123456 {
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("track feedback never reached the helper")
 		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

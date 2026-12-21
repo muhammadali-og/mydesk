@@ -9,6 +9,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -16,14 +17,15 @@ import (
 	"github.com/pion/interceptor/pkg/cc"
 	"github.com/pion/interceptor/pkg/gcc"
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
+	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 // Pipe-only record types between the service and its desktop helper; never
 // on the MDP wire (the service drops them coming from a client).
 const (
-	innerVideo    = 0x7e // helper -> service: 8-byte LE duration (ns) || Annex B access unit
+	innerVideo    = 0x7e // helper -> service: one Annex B access unit
 	innerVideoCtl = 0x7f // service -> helper: key-frame flag (1 byte) || target bitrate (4-byte LE)
 )
 
@@ -32,13 +34,18 @@ const (
 	videoMaxBitrate   = 12_000_000
 	videoStartBitrate = 1_500_000
 	videoHeartbeat    = time.Second // resend the (unchanged) screen this often
+	videoMTU          = 1200        // RTP packet size, as pion's own tracks use
+	videoMaxFails     = 5           // encoder errors in a row before falling back to JPEG
 )
 
 var errNoVideo = errors.New("no video track on this connection")
 
 // videoWriter is where a session's screen goes: the WebRTC track (*videoTrack).
 type videoWriter interface {
-	write(au []byte, dur time.Duration) (key bool, bitrate int, err error)
+	write(au []byte) error
+	// feedback reports whether the receiver asked for a key frame since the
+	// last call, and the estimated bandwidth in bits/s (0 = not known yet).
+	feedback() (key bool, bitrate int)
 }
 
 // videoSink is the channel's video track, if it has one (svclink.go).
@@ -51,7 +58,9 @@ func (c *secureChannel) videoSink() videoWriter {
 
 // videoTrack is the host's sending side of the screen track.
 type videoTrack struct {
-	track    *webrtc.TrackLocalStaticSample
+	track    *webrtc.TrackLocalStaticRTP
+	pk       rtp.Packetizer
+	t0       time.Time
 	estimate func() cc.BandwidthEstimator
 	key      atomic.Bool // the receiver asked for a key frame (PLI/FIR)
 }
@@ -93,7 +102,8 @@ func newRTCPeer(conf webrtc.Configuration) (*webrtc.PeerConnection, func() cc.Ba
 }
 
 // attachVideo adds the screen track if the remote offer (already set) asks to
-// receive video. Returns nil when it does not: that viewer gets JPEG frames.
+// receive video and can decode H.264. Returns nil otherwise: that viewer gets
+// JPEG frames.
 func attachVideo(pc *webrtc.PeerConnection, estimate func() cc.BandwidthEstimator) (*videoTrack, error) {
 	wants := false
 	for _, t := range pc.GetTransceivers() {
@@ -101,10 +111,10 @@ func attachVideo(pc *webrtc.PeerConnection, estimate func() cc.BandwidthEstimato
 			wants = true
 		}
 	}
-	if !wants {
+	if rd := pc.RemoteDescription(); !wants || rd == nil || !strings.Contains(strings.ToUpper(rd.SDP), "H264/90000") {
 		return nil, nil
 	}
-	track, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{
+	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
 		MimeType: webrtc.MimeTypeH264, ClockRate: 90000,
 		SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
 	}, "screen", "mydesk")
@@ -115,7 +125,8 @@ func attachVideo(pc *webrtc.PeerConnection, estimate func() cc.BandwidthEstimato
 	if err != nil {
 		return nil, err
 	}
-	v := &videoTrack{track: track, estimate: estimate}
+	v := &videoTrack{track: track, estimate: estimate, t0: time.Now(),
+		pk: rtp.NewPacketizer(videoMTU, 0, 0, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), 90000)}
 	go func() { // RTCP: key-frame requests; the interceptors consume the rest
 		for {
 			pkts, _, err := sender.ReadRTCP()
@@ -133,21 +144,26 @@ func attachVideo(pc *webrtc.PeerConnection, estimate func() cc.BandwidthEstimato
 	return v, nil
 }
 
-// write sends one access unit and returns the receiver's feedback: whether it
-// wants a key frame, and the estimated bandwidth in bits/s (0 = unknown yet).
-func (v *videoTrack) write(au []byte, dur time.Duration) (bool, int, error) {
-	if err := v.track.WriteSample(media.Sample{Data: au, Duration: dur}); err != nil {
-		return false, 0, err
+// write sends one access unit, stamped with the wall clock (90 kHz): screen
+// frames come at irregular times, and the receiver's jitter buffer must see
+// when each one was really taken. Called from one goroutine.
+func (v *videoTrack) write(au []byte) error {
+	ts := uint32(time.Since(v.t0) * 90 / time.Millisecond)
+	for _, p := range v.pk.Packetize(au, 0) {
+		p.Timestamp = ts
+		if err := v.track.WriteRTP(p); err != nil {
+			return err
+		}
 	}
-	return v.feedback()
+	return nil
 }
 
-func (v *videoTrack) feedback() (bool, int, error) {
+func (v *videoTrack) feedback() (bool, int) {
 	br := 0
 	if e := v.estimate(); e != nil {
 		br = e.GetTargetBitrate()
 	}
-	return v.key.Swap(false), br, nil
+	return v.key.Swap(false), br
 }
 
 // videoBitrateCap is the most the quality setting allows for a w x h stream:

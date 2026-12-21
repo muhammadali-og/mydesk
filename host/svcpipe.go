@@ -23,7 +23,6 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 const (
@@ -346,17 +345,16 @@ func (st *pipeStream) SendFrame(ctx context.Context, f []byte) error {
 }
 
 // SendVideo hands an access unit to the service, which owns the WebRTC track.
-func (st *pipeStream) SendVideo(ctx context.Context, au []byte, dur time.Duration) (bool, int, error) {
+func (st *pipeStream) SendVideo(ctx context.Context, au []byte) error {
 	if err := ctx.Err(); err != nil {
-		return false, 0, err
+		return err
 	}
-	b := make([]byte, 8+len(au))
-	binary.LittleEndian.PutUint64(b, uint64(dur))
-	copy(b[8:], au)
-	if err := st.send(innerVideo, b); err != nil {
-		return false, 0, err
-	}
-	return st.vkey.Swap(false), int(st.vbr.Load()), nil
+	return st.send(innerVideo, au)
+}
+
+// VideoFeedback is what the service last reported from the track (innerVideoCtl).
+func (st *pipeStream) VideoFeedback() (bool, int) {
+	return st.vkey.Swap(false), int(st.vbr.Load())
 }
 
 func (st *pipeStream) videoFeedback(b []byte) {
