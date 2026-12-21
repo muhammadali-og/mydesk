@@ -151,6 +151,10 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
 .live-txt { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .live-actions { display: flex; flex: 0 0 auto; gap: 8px; }
 @media (max-width: 560px) { .notice.live { flex-wrap: wrap; } .live-actions { width: 100%; } .live-actions .btn { flex: 1; } }
+.notice.update { flex-wrap: wrap; }
+.notice.update[hidden] { display: none; }
+.upd-notes { flex: 1 0 100%; margin: 0; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; color: var(--muted); }
+.upd-notes[hidden] { display: none; }
 .tab .bdg.ok { background: var(--ok); }
 .notice.bad { background: var(--danger-soft); border-color: var(--danger-line); color: var(--danger-ink); }
 .empty { padding: 10px; color: var(--muted); text-align: center; }

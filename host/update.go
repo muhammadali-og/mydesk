@@ -1,0 +1,181 @@
+package main
+
+// Update check: asks GitHub whether a newer release exists and tells the
+// control window. It never downloads or installs anything.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// version is the app version; scripts/build.ps1 sets it from installer\mydesk.iss (-X main.version=...).
+var version = "3.0.0"
+
+const (
+	releaseAPI      = "https://api.github.com/repos/muhammadali-og/mydesk/releases/latest"
+	releasePrefix   = "https://github.com/muhammadali-og/mydesk/"
+	updateEvery     = 24 * time.Hour
+	updateFirstWait = 30 * time.Second
+	updateNotesMax  = 4096
+)
+
+type updateInfo struct {
+	Version string `json:"version"`
+	URL     string `json:"url"`
+	Notes   string `json:"notes"`
+}
+
+var semverRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)$`)
+
+// parseSemver reads "3.1.0" or "v3.1.0"; anything else (pre-release suffixes included) is not a version.
+func parseSemver(s string) (v [3]int, ok bool) {
+	m := semverRe.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return v, false
+	}
+	for i := range v {
+		n, err := strconv.Atoi(m[i+1])
+		if err != nil {
+			return v, false
+		}
+		v[i] = n
+	}
+	return v, true
+}
+
+func semverNewer(latest, current string) bool {
+	l, ok1 := parseSemver(latest)
+	c, ok2 := parseSemver(current)
+	if !ok1 || !ok2 {
+		return false
+	}
+	for i := range l {
+		if l[i] != c[i] {
+			return l[i] > c[i]
+		}
+	}
+	return false
+}
+
+// fetchUpdate returns the latest release when it is newer than current, else nil.
+func fetchUpdate(ctx context.Context, client *http.Client, apiURL, current string) (*updateInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "MyDesk-update-check")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK { // 404 = no release yet; 403/429 = rate limit
+		return nil, fmt.Errorf("update check: HTTP %d", resp.StatusCode)
+	}
+	var rel struct {
+		Tag    string `json:"tag_name"`
+		URL    string `json:"html_url"`
+		Body   string `json:"body"`
+		Draft  bool   `json:"draft"`
+		Prerel bool   `json:"prerelease"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
+		return nil, err
+	}
+	if rel.Draft || rel.Prerel || !semverNewer(rel.Tag, current) {
+		return nil, nil
+	}
+	if !strings.HasPrefix(rel.URL, releasePrefix) {
+		return nil, errors.New("update check: unexpected release URL")
+	}
+	notes := rel.Body
+	if len(notes) > updateNotesMax {
+		notes = strings.ToValidUTF8(notes[:updateNotesMax], "") + "\u2026"
+	}
+	return &updateInfo{Version: strings.TrimPrefix(strings.TrimSpace(rel.Tag), "v"), URL: rel.URL, Notes: notes}, nil
+}
+
+type updateChecker struct {
+	url, current string
+	client       *http.Client
+	mu           sync.Mutex
+	info         *updateInfo
+	last         time.Time
+	warned       bool
+}
+
+func newUpdateChecker() *updateChecker {
+	return &updateChecker{url: releaseAPI, current: version, client: &http.Client{Timeout: 10 * time.Second}}
+}
+
+func (c *updateChecker) get() *updateInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.info
+}
+
+// run checks if the last check is at least updateEvery old. Failures are silent (logged once).
+func (c *updateChecker) run(logf func(string, ...any)) {
+	c.mu.Lock()
+	if time.Since(c.last) < updateEvery {
+		c.mu.Unlock()
+		return
+	}
+	c.last = time.Now()
+	c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	info, err := fetchUpdate(ctx, c.client, c.url, c.current)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil {
+		if !c.warned {
+			c.warned = true
+			logf("%v", err)
+		}
+		return // keep what we knew
+	}
+	c.info = info
+}
+
+// loop runs for the life of the process; the setting is re-read each hour so switching it on takes effect.
+func (u *localUI) updateLoop() {
+	time.Sleep(updateFirstWait)
+	for {
+		if u.srv.auth.config().updateCheckOn() {
+			u.upd.run(u.srv.logf)
+		}
+		time.Sleep(time.Hour)
+	}
+}
+
+// updateState is what the control window shows: nil unless enabled and newer.
+func (u *localUI) updateState() *updateInfo {
+	if u.upd == nil || !u.srv.auth.config().updateCheckOn() {
+		return nil
+	}
+	return u.upd.get()
+}
+
+func (u *localUI) handleUpdateOpen(w http.ResponseWriter, r *http.Request) {
+	info := u.updateState()
+	if info == nil {
+		writeErr(w, http.StatusNotFound, "no update available")
+		return
+	}
+	if err := u.openBrowser(info.URL); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
