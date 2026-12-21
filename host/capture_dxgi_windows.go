@@ -1,0 +1,283 @@
+package main
+
+// Screen capture through DXGI Desktop Duplication: the compositor hands the
+// desktop over as a GPU texture, far cheaper than GDI's BitBlt from the
+// screen DC (45 ms -> a few ms per 1080p frame). GDI stays the fallback:
+// rotated screens, basic display drivers, the secure desktop, or any error.
+
+import (
+	"errors"
+	"fmt"
+	"runtime"
+	"sync"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	d3d11dll            = syscall.NewLazyDLL("d3d11.dll")
+	dxgidll             = syscall.NewLazyDLL("dxgi.dll")
+	pD3D11CreateDevice  = d3d11dll.NewProc("D3D11CreateDevice")
+	pCreateDXGIFactory1 = dxgidll.NewProc("CreateDXGIFactory1")
+
+	iidIDXGIFactory1   = mustGUID("{770aae78-f26f-4dba-a829-253c83d1b387}")
+	iidIDXGIOutput1    = mustGUID("{00cddea8-939b-4b83-a340-a685226666cc}")
+	iidID3D11Texture2D = mustGUID("{6f15aaf2-d208-4e89-9ab4-489535d34f9c}")
+)
+
+// Vtable slots (IUnknown's three included), checked against dxgi.h,
+// dxgi1_2.h and d3d11.h.
+const (
+	vFactoryEnumAdapters1 = 12
+	vAdapterEnumOutputs   = 7
+	vOutputGetDesc        = 7
+	vOutputDuplicate      = 22 // IDXGIOutput1::DuplicateOutput
+	vDuplGetDesc          = 7
+	vDuplAcquireNextFrame = 8
+	vDuplReleaseFrame     = 14
+	vDevCreateTexture2D   = 5
+	vCtxMap               = 14
+	vCtxUnmap             = 15
+	vCtxCopyResource      = 47
+	vTexGetDesc           = 10
+
+	dxgiErrWaitTimeout = 0x887A0027
+	dxgiFormatBGRA     = 87 // DXGI_FORMAT_B8G8R8A8_UNORM
+)
+
+type dxgiOutputDesc struct {
+	DeviceName               [32]uint16
+	Left, Top, Right, Bottom int32
+	Attached                 int32
+	Rotation                 uint32
+	Monitor                  uintptr
+}
+
+type dxgiDuplDesc struct {
+	Width, Height, RefreshNum, RefreshDen, Format, Scanline, Scaling uint32
+	Rotation                                                         uint32
+	InSystemMemory                                                   int32
+}
+
+type dxgiFrameInfo struct {
+	LastPresentTime, LastMouseUpdateTime int64
+	AccumulatedFrames                    uint32
+	RectsCoalesced, ProtectedMasked      int32
+	PointerX, PointerY, PointerVisible   int32
+	MetadataSize, PointerShapeSize       uint32
+}
+
+type texture2DDesc struct {
+	Width, Height, MipLevels, ArraySize, Format uint32
+	SampleCount, SampleQuality                  uint32
+	Usage, BindFlags, CPUAccessFlags, MiscFlags uint32
+}
+
+type mappedSubresource struct {
+	Data                 uintptr
+	RowPitch, DepthPitch uint32
+}
+
+// dupl duplicates one monitor. Used from one goroutine.
+type dupl struct {
+	dev, ctx, dd comObj // device, its immediate context, IDXGIOutputDuplication
+	staging      comObj // CPU-readable copy of the last desktop image
+	have         bool   // staging holds a real image (the first frame is often black)
+	w, h         int
+}
+
+// errNoDesktopFrame: no image yet; read this one through GDI.
+var errNoDesktopFrame = errors.New("desktop duplication: no image yet")
+
+// newDupl duplicates the monitor on the adapter that drives it (a hybrid-GPU
+// laptop has two adapters).
+func newDupl(mon Monitor) (*dupl, error) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		return nil, errors.New("desktop duplication: 64-bit only")
+	}
+	if err := pCreateDXGIFactory1.Find(); err != nil {
+		return nil, err
+	}
+	var fac comObj
+	if hr, _, _ := pCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidIDXGIFactory1)), uintptr(unsafe.Pointer(&fac))); failed(hr) {
+		return nil, hrErr("CreateDXGIFactory1", hr)
+	}
+	defer fac.release()
+	for a := 0; ; a++ {
+		var ad comObj
+		if failed(fac.call(vFactoryEnumAdapters1, uintptr(a), uintptr(unsafe.Pointer(&ad)))) {
+			return nil, errors.New("desktop duplication: no output for this monitor")
+		}
+		for o := 0; ; o++ {
+			var out comObj
+			if failed(ad.call(vAdapterEnumOutputs, uintptr(o), uintptr(unsafe.Pointer(&out)))) {
+				break
+			}
+			var od dxgiOutputDesc
+			out.call(vOutputGetDesc, uintptr(unsafe.Pointer(&od)))
+			if int(od.Left) == mon.X && int(od.Top) == mon.Y && int(od.Right-od.Left) == mon.W && int(od.Bottom-od.Top) == mon.H {
+				d, err := duplicate(ad, out, mon)
+				out.release()
+				ad.release()
+				return d, err
+			}
+			out.release()
+		}
+		ad.release()
+	}
+}
+
+func duplicate(ad, out comObj, mon Monitor) (_ *dupl, err error) {
+	d := &dupl{w: mon.W, h: mon.H}
+	defer func() {
+		if err != nil {
+			d.close()
+		}
+	}()
+	const driverUnknown, sdkVersion = 0, 7 // D3D_DRIVER_TYPE_UNKNOWN: the adapter decides
+	if hr, _, _ := pD3D11CreateDevice.Call(uintptr(ad), driverUnknown, 0, 0, 0, 0, sdkVersion,
+		uintptr(unsafe.Pointer(&d.dev)), 0, uintptr(unsafe.Pointer(&d.ctx))); failed(hr) {
+		return nil, hrErr("D3D11CreateDevice", hr)
+	}
+	var o1 comObj
+	if hr := out.call(vQueryInterface, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&o1))); failed(hr) {
+		return nil, hrErr("IDXGIOutput1", hr)
+	}
+	defer o1.release()
+	if hr := o1.call(vOutputDuplicate, uintptr(d.dev), uintptr(unsafe.Pointer(&d.dd))); failed(hr) {
+		return nil, hrErr("DuplicateOutput", hr)
+	}
+	var dd dxgiDuplDesc
+	d.dd.call(vDuplGetDesc, uintptr(unsafe.Pointer(&dd)))
+	if dd.Rotation > 1 { // the texture would be unrotated
+		return nil, errors.New("desktop duplication: rotated screen")
+	}
+	if int(dd.Width) != mon.W || int(dd.Height) != mon.H {
+		return nil, fmt.Errorf("desktop duplication: %dx%d, monitor is %dx%d", dd.Width, dd.Height, mon.W, mon.H)
+	}
+	return d, nil
+}
+
+// frame writes the current desktop into dst (dw x dh BGRA), scaled when the
+// sizes differ. An unchanged screen re-reads the last image. Until the first
+// real image arrives (a still screen sends none) it returns errNoDesktopFrame.
+func (d *dupl) frame(dst []byte, dw, dh int) error {
+	var fi dxgiFrameInfo
+	var res comObj
+	hr := d.dd.call(vDuplAcquireNextFrame, 0, uintptr(unsafe.Pointer(&fi)), uintptr(unsafe.Pointer(&res)))
+	switch {
+	case uint32(hr) == dxgiErrWaitTimeout: // nothing new
+	case failed(hr):
+		return hrErr("AcquireNextFrame", hr) // e.g. access lost: mode change, desktop switch
+	default:
+		var err error
+		if fi.LastPresentTime != 0 { // else only the pointer moved
+			if err = d.take(res); err == nil {
+				d.have = true
+			}
+		}
+		res.release()
+		d.dd.call(vDuplReleaseFrame)
+		if err != nil {
+			return err
+		}
+	}
+	if !d.have {
+		return errNoDesktopFrame
+	}
+	return d.read(dst, dw, dh)
+}
+
+// take copies the desktop texture into the staging texture.
+func (d *dupl) take(res comObj) error {
+	var tex comObj
+	if hr := res.call(vQueryInterface, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&tex))); failed(hr) {
+		return hrErr("ID3D11Texture2D", hr)
+	}
+	defer tex.release()
+	if d.staging == 0 {
+		var td texture2DDesc
+		tex.call(vTexGetDesc, uintptr(unsafe.Pointer(&td)))
+		if td.Format != dxgiFormatBGRA || int(td.Width) != d.w || int(td.Height) != d.h {
+			return fmt.Errorf("desktop duplication: texture %dx%d format %d", td.Width, td.Height, td.Format)
+		}
+		td.MipLevels, td.ArraySize, td.SampleCount, td.SampleQuality = 1, 1, 1, 0
+		td.Usage, td.BindFlags, td.CPUAccessFlags, td.MiscFlags = 3, 0, 0x20000, 0 // STAGING, CPU_ACCESS_READ
+		if hr := d.dev.call(vDevCreateTexture2D, uintptr(unsafe.Pointer(&td)), 0, uintptr(unsafe.Pointer(&d.staging))); failed(hr) {
+			return hrErr("CreateTexture2D", hr)
+		}
+	}
+	d.ctx.call(vCtxCopyResource, uintptr(d.staging), uintptr(tex))
+	return nil
+}
+
+func (d *dupl) read(dst []byte, dw, dh int) error {
+	var m mappedSubresource
+	if hr := d.ctx.call(vCtxMap, uintptr(d.staging), 0, 1, 0, uintptr(unsafe.Pointer(&m))); failed(hr) { // D3D11_MAP_READ
+		return hrErr("Map", hr)
+	}
+	defer d.ctx.call(vCtxUnmap, uintptr(d.staging), 0)
+	pitch := int(m.RowPitch)
+	src := unsafe.Slice((*byte)(uptr(m.Data)), pitch*(d.h-1)+d.w*4)
+	if dw == d.w && dh == d.h {
+		for y := 0; y < dh; y++ {
+			copy(dst[y*dw*4:(y+1)*dw*4], src[y*pitch:])
+		}
+		return nil
+	}
+	scaleBGRA(dst, dw, dh, src, d.w, d.h, pitch)
+	return nil
+}
+
+func (d *dupl) close() {
+	for _, o := range []*comObj{&d.staging, &d.dd, &d.ctx, &d.dev} {
+		o.release()
+		*o = 0
+	}
+}
+
+// scaleBGRA shrinks a BGRA picture (sw x sh, rows pitch bytes apart) to
+// dw x dh with bilinear filtering: an exact 2x2 average at scale 0.5. Rows
+// are split across the CPUs.
+func scaleBGRA(dst []byte, dw, dh int, src []byte, sw, sh, pitch int) {
+	type tap struct {
+		i0, i1 int
+		w1     uint32 // weight of i1, of 256
+	}
+	axis := func(n, sn int) []tap {
+		t := make([]tap, n)
+		for i := range t {
+			f := max((float64(i)+0.5)*float64(sn)/float64(n)-0.5, 0)
+			i0 := min(int(f), sn-1)
+			t[i] = tap{i0, min(i0+1, sn-1), uint32((f-float64(i0))*256 + 0.5)}
+		}
+		return t
+	}
+	xs, ys := axis(dw, sw), axis(dh, sh)
+	workers := min(runtime.GOMAXPROCS(0), dh)
+	var wg sync.WaitGroup
+	for k := 0; k < workers; k++ {
+		wg.Add(1)
+		go func(y0, y1 int) {
+			defer wg.Done()
+			for y := y0; y < y1; y++ {
+				ty := ys[y]
+				r0, r1 := src[ty.i0*pitch:], src[ty.i1*pitch:]
+				wy1 := ty.w1
+				wy0 := 256 - wy1
+				out := dst[y*dw*4 : (y+1)*dw*4]
+				for x, tx := range xs {
+					a, b := tx.i0*4, tx.i1*4
+					wx1 := tx.w1
+					wx0 := 256 - wx1
+					for c := 0; c < 4; c++ {
+						top := uint32(r0[a+c])*wx0 + uint32(r0[b+c])*wx1
+						bot := uint32(r1[a+c])*wx0 + uint32(r1[b+c])*wx1
+						out[x*4+c] = byte((top*wy0 + bot*wy1 + 1<<15) >> 16)
+					}
+				}
+			}
+		}(dh*k/workers, dh*(k+1)/workers)
+	}
+	wg.Wait()
+}
