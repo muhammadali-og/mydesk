@@ -44,6 +44,8 @@ type Config struct {
 	TrustRememberDays *int            `json:"trust_remember_days,omitempty"` // nil = 30; 0 = no expiry
 	Trusted           []trustedDevice `json:"trusted,omitempty"`
 
+	NoUpdateCheck bool `json:"no_update_check,omitempty"` // "Check for updates" switched off (default on); update.go
+
 	path   string
 	keyErr error // the encrypted identity key can't be decrypted by this account (IdentityKey is empty)
 }
@@ -56,6 +58,8 @@ func (c *Config) identityKeyReady() (bool, error) {
 	}
 	return len(c.IdentityKey) > 0, nil
 }
+
+func (c Config) updateCheckOn() bool { return !c.NoUpdateCheck }
 
 func configDir() (string, error) {
 	if d := os.Getenv("MYDESK_CONFIG_DIR"); d != "" { // portable / testing

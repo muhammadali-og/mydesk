@@ -47,6 +47,7 @@ type localUI struct {
 	// desktop app: quits once the service took over this PC (service mode on)
 	onServiceOn atomic.Pointer[func()]
 	svcSwitch   serviceSwitch
+	upd         *updateChecker // nil in tests
 
 	svcMu      sync.Mutex
 	svcAt      time.Time
@@ -91,6 +92,8 @@ func startLocalUI(s *server) (*localUI, error) {
 	b := make([]byte, 24)
 	rand.Read(b)
 	u := &localUI{srv: s, ln: ln, addr: ln.Addr().String(), token: hex.EncodeToString(b)}
+	u.upd = newUpdateChecker()
+	go u.updateLoop()
 	hs := &http.Server{Handler: u.routes(), ReadHeaderTimeout: 10 * time.Second}
 	go hs.Serve(ln)
 	return u, nil
@@ -116,6 +119,7 @@ func (u *localUI) routes() http.Handler {
 	mux.HandleFunc("POST /ui/api/autostart", u.api(u.handleAutostart))
 	mux.HandleFunc("POST /ui/api/service", u.api(u.handleServiceMode))
 	mux.HandleFunc("POST /ui/api/open", u.api(u.handleOpen))
+	mux.HandleFunc("POST /ui/api/update/open", u.api(u.handleUpdateOpen))
 	mux.HandleFunc("POST /ui/api/history/clear", u.api(u.handleHistoryClear))
 	mux.HandleFunc("POST /ui/api/pending/{rid}", u.api(u.handlePending))
 	mux.HandleFunc("POST /ui/api/sessions/{sid}/perm", u.api(u.handleSessionPerm))
@@ -375,7 +379,7 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 	if history == nil {
 		history = []historyEntry{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	st := map[string]any{
 		"version": version, "id": s.p2pID, "server_id": cfg.DeviceID, "name": s.deviceName(), "fingerprint": fingerprint(s.ident.spki),
 		"server":       map[string]any{"url": cfg.ServerURL, "connected": connected, "error": serr, "key_set": cfg.ServerKey != ""},
 		"password_set": cfg.hasPassword(), "interactive": !cfg.NoInteractive, "managed": s.managed,
@@ -386,7 +390,12 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 		"p2p":            map[string]int{"brokers": p2pOn, "total": p2pTotal},
 		"platform":       map[string]bool{"autostart": autostartEnabled(), "service": u.serviceActive()},
 		"service_switch": map[string]any{"busy": swBusy, "error": swErr, "available": s.managed || u.onServiceOn.Load() != nil},
-	})
+		"update_check":   cfg.updateCheckOn(),
+	}
+	if up := u.updateState(); up != nil {
+		st["update"] = up
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 // handleHistoryClear empties the incoming connection history.
@@ -532,6 +541,7 @@ func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name        *string `json:"name"`
 		Interactive *bool   `json:"interactive"`
+		UpdateCheck *bool   `json:"update_check"`
 		ServerURL   *string `json:"server_url"`
 		ServerKey   *string `json:"server_key"`
 
@@ -564,6 +574,9 @@ func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.Interactive != nil {
 			c.NoInteractive = !*body.Interactive
+		}
+		if body.UpdateCheck != nil {
+			c.NoUpdateCheck = !*body.UpdateCheck
 		}
 		if body.ServerURL != nil {
 			v := strings.TrimSpace(*body.ServerURL)
