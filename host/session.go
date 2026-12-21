@@ -76,6 +76,10 @@ type transport interface {
 	SendJSON(ctx context.Context, v any) error
 	SendFrame(ctx context.Context, frame []byte) error
 	SendChunk(ctx context.Context, rid uint32, data []byte) error
+	// SendVideo sends one H.264 access unit on the WebRTC video track
+	// (video.go). It returns the receiver's feedback: whether it asked for a
+	// key frame, and the estimated bandwidth in bits/s (0 = not known yet).
+	SendVideo(ctx context.Context, au []byte, dur time.Duration) (key bool, bitrate int, err error)
 	Close()
 }
 
@@ -105,6 +109,9 @@ func (t wsTransport) SendFrame(ctx context.Context, f []byte) error {
 	return t.ws.Write(ctx, websocket.MessageBinary, f)
 }
 
+func (t wsTransport) SendVideo(context.Context, []byte, time.Duration) (bool, int, error) {
+	return false, 0, errNoVideo
+}
 func (t wsTransport) SendChunk(context.Context, uint32, []byte) error {
 	return errors.New("file chunks are not supported on the LAN transport")
 }
@@ -126,6 +133,12 @@ func (t mdpTransport) SendChunk(ctx context.Context, rid uint32, data []byte) er
 	copy(b[4:], data)
 	return t.ch.Send(ctx, innerChunk, b)
 }
+func (t mdpTransport) SendVideo(_ context.Context, au []byte, dur time.Duration) (bool, int, error) {
+	if t.ch.video == nil {
+		return false, 0, errNoVideo
+	}
+	return t.ch.video.write(au, dur)
+}
 func (t mdpTransport) Close() { t.ch.pipe.Close() }
 
 // ---------- session ----------
@@ -135,7 +148,8 @@ type sessionInfo struct {
 	IP    string
 	Relay bool
 	Perm  perms
-	Mode  string      `json:"mode,omitempty"` // how it signed in: password, interactive, trusted, resume ("" on the LAN page)
+	Mode  string      `json:"mode,omitempty"`  // how it signed in: password, interactive, trusted, resume ("" on the LAN page)
+	Video bool        `json:"video,omitempty"` // the connection carries a WebRTC video track for the screen
 	link  *resumeLink // resume ticket issued for this session; nil when not offered
 
 	// Service mode: the verified device as the pipe's session-open message
@@ -264,6 +278,9 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 	}
 	if info.device != nil {
 		ss.trustSent = info.trustSent
+	}
+	if info.Video {
+		ss.settings.FPS = 30 // a video frame costs little; unchanged screens are skipped anyway
 	}
 	if !s.resume.attach(info.link, ss) {
 		s.logf("resume: session for %s (%s) not started (ticket used or grant revoked)", info.Name, info.IP)
@@ -604,6 +621,13 @@ func (ss *session) captureLoop() {
 		prompting bool
 		lastSec   time.Time
 		failures  int
+
+		// WebRTC video track (video.go): H.264 instead of JPEG tiles.
+		vmode    = ss.info.Video
+		venc     *h264Encoder
+		vkey     bool      // the receiver asked for a key frame
+		vest     int       // bandwidth estimate, bits/s (0 = unknown)
+		lastSent time.Time // last access unit sent
 	)
 	// Service mode: capture from whichever desktop has the input. The thread
 	// stays locked so the desktop it is attached to stays with this loop.
@@ -621,6 +645,9 @@ func (ss *session) captureLoop() {
 	defer func() {
 		if capt != nil {
 			capt.close()
+		}
+		if venc != nil {
+			venc.Close()
 		}
 	}()
 
@@ -655,11 +682,24 @@ func (ss *session) captureLoop() {
 			return nil // same picture size: keep the encoder, a key frame follows
 		}
 		enc = newEncoder(c.outW, c.outH)
+		if vmode {
+			if venc != nil {
+				venc.Close()
+				venc = nil
+			}
+			ve, err := newH264Encoder(c.outW, c.outH, st.FPS, videoStartBitrate)
+			if err != nil {
+				ss.srv.logf("video: %v; sending JPEG frames instead", err)
+				vmode = false
+			} else {
+				venc, vkey = ve, true
+			}
+		}
 		p := ss.permissions()
 		ss.sendJSON(map[string]any{
 			"t": "hello", "host": ss.srv.deviceName(), "monitors": mons, "monitor": st.Monitor,
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
-			"viewOnly": !p.Input, "perm": p,
+			"viewOnly": !p.Input, "perm": p, "video": venc != nil,
 		})
 		return nil
 	}
@@ -727,7 +767,7 @@ func (ss *session) captureLoop() {
 			sleepCtx(ss.ctx, 300*time.Millisecond)
 			continue
 		}
-		if !ss.waitForSlot() {
+		if venc == nil && !ss.waitForSlot() { // video has no acks: RTP is paced by the network estimate
 			return
 		}
 
@@ -750,6 +790,15 @@ func (ss *session) captureLoop() {
 			continue
 		}
 		failures = 0
+		if venc != nil {
+			if !ss.sendVideo(enc, venc, pix, capt.outW, capt.outH, st, &vkey, &vest, &lastSent) {
+				return
+			}
+			if d := frameGap - time.Since(start); d > 0 {
+				sleepCtx(ss.ctx, d)
+			}
+			continue
+		}
 		rects, key := enc.diff(pix, ss.forceKey.Swap(false))
 		if len(rects) > 0 {
 			jpegs, err := encodeRects(pix, enc.w, rects, st.Quality)
@@ -771,6 +820,41 @@ func (ss *session) captureLoop() {
 			sleepCtx(ss.ctx, d)
 		}
 	}
+}
+
+// sendVideo encodes and sends the screen when it changed, when a key frame
+// is due, or as a heartbeat. False means the connection is gone.
+func (ss *session) sendVideo(enc *encoder, venc *h264Encoder, pix []byte, w, h int, st streamSettings,
+	vkey *bool, vest *int, lastSent *time.Time) bool {
+	rects, _ := enc.diff(pix, false) // only to see whether anything changed
+	key := ss.forceKey.Swap(false) || *vkey
+	if len(rects) == 0 && !key && time.Since(*lastSent) < videoHeartbeat {
+		return true
+	}
+	target := videoTarget(videoBitrateCap(st.Quality, venc.W, venc.H, st.FPS), *vest)
+	au, err := venc.Encode(pix, w, h, key, target)
+	if err != nil {
+		ss.srv.logf("video encode: %v", err)
+		return true
+	}
+	if len(au) == 0 {
+		return true
+	}
+	*vkey = false
+	dur := time.Second / time.Duration(max(st.FPS, 1))
+	if !lastSent.IsZero() {
+		dur = min(max(time.Since(*lastSent), time.Millisecond), videoHeartbeat)
+	}
+	k, br, err := ss.tr.SendVideo(ss.ctx, au, dur)
+	if err != nil {
+		return false
+	}
+	*lastSent = time.Now()
+	*vkey = *vkey || k
+	if br > 0 {
+		*vest = br
+	}
+	return true
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) {
