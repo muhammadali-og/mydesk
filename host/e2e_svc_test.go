@@ -54,6 +54,8 @@ func TestNetServiceMode(t *testing.T) {
 	svcSrv.ident = ident
 	var sasCalls atomic.Int32
 	link := newSvcLink(svcSrv, func() error { sasCalls.Add(1); return nil })
+	var restarts atomic.Int32
+	link.restart = func() error { restarts.Add(1); return nil }
 	svcSrv.forwardSession = link.forward
 	svcSrv.askHook = link.ask
 	svcSrv.rv = newRendezvous(svcSrv)
@@ -112,6 +114,9 @@ func TestNetServiceMode(t *testing.T) {
 	c.ch.SendJSON(ctx, map[string]string{"t": "auth", "mode": "password", "proof": b64.EncodeToString(passwordProof(good, c.th))})
 	c.next(ctx, "auth_ok")
 	hello := c.next(ctx, "hello")
+	if hello["restart"] != true {
+		t.Fatalf("service mode must offer restart: %v", hello["restart"])
+	}
 	t.Logf("hello via helper %vx%v", hello["w"], hello["h"])
 	inner, data, err := c.ch.Recv(ctx)
 	if err != nil || inner != innerFrame {
@@ -163,6 +168,15 @@ func TestNetServiceMode(t *testing.T) {
 	}
 	if sasCalls.Load() != 1 {
 		t.Fatalf("SendSAS calls: %d", sasCalls.Load())
+	}
+
+	// so does a restart
+	c.ch.SendJSON(ctx, map[string]any{"t": "action", "a": "restart"})
+	for i := 0; i < 50 && restarts.Load() == 0; i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if restarts.Load() != 1 {
+		t.Fatalf("restart calls: %d", restarts.Load())
 	}
 
 	// the PC user disconnects the session from the control window

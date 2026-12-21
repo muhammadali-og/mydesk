@@ -59,6 +59,7 @@ type clientMsg struct {
 	Scale   *float64        `json:"scale"`
 	Text    string          `json:"text"`
 	A       string          `json:"a"`
+	On      bool            `json:"on"` // privacy
 	// file transfer
 	Rid  uint32 `json:"rid"`
 	Path string `json:"path"`
@@ -194,6 +195,8 @@ type session struct {
 	normal   atomic.Bool // ended on purpose (bye, host user): the resume ticket dies with it
 
 	trustMu   sync.Mutex // serializes trust updates to the viewer (pushTrust)
+	pvMu      sync.Mutex // orders privacy on/off against permission changes and the session's end
+	pvEnded   bool       // the session is over: privacy may not be turned on any more
 	trustSent int64      // last trust state the viewer was told; -1 = not trusted
 
 	fs       fsState
@@ -286,6 +289,7 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 	if info.device != nil {
 		ss.trustSent = info.trustSent
 	}
+	defer ss.endPrivacy() // never outlive the session
 	if info.Video {
 		ss.settings.FPS = 30 // a video frame costs little; unchanged screens are skipped anyway
 	}
@@ -388,6 +392,12 @@ func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 	}
 	ss.perm = p
 	ss.mu.Unlock()
+	if !p.Input {
+		ss.pvMu.Lock()
+		_ = setPrivacy(ss, false)
+		ss.pvMu.Unlock()
+		ss.sendJSON(map[string]any{"t": "privacy", "on": false})
+	}
 	if !p.Files {
 		ss.fsExisting(ss.fs.cleanup) // stop running downloads, delete partial uploads
 	}
@@ -423,7 +433,7 @@ func (ss *session) readLoop() {
 
 var inputMsgs = map[string]bool{
 	"mm": true, "md": true, "mu": true, "click": true, "wh": true, "text": true,
-	"key": true, "kd": true, "ku": true, "combo": true, "action": true,
+	"key": true, "kd": true, "ku": true, "combo": true, "action": true, "privacy": true,
 }
 
 func (ss *session) handle(m *clientMsg) {
@@ -525,6 +535,14 @@ func (ss *session) handleInput(m *clientMsg) {
 		ss.ctrlAltDel()
 		return
 	}
+	if m.T == "action" && m.A == "restart" {
+		ss.restartPC()
+		return
+	}
+	if m.T == "privacy" {
+		ss.setPrivacy(m.On)
+		return
+	}
 	if m.T == "combo" {
 		var ks []string
 		if json.Unmarshal(m.K, &ks) == nil && isCtrlAltDel(ks) {
@@ -558,6 +576,46 @@ func (ss *session) ctrlAltDel() {
 	}
 	if err := ss.srv.sas(); err != nil {
 		ss.sendJSON(map[string]string{"t": "error", "msg": "Ctrl+Alt+Del failed: " + err.Error()})
+	}
+}
+
+func (ss *session) endPrivacy() {
+	ss.pvMu.Lock()
+	ss.pvEnded = true
+	_ = setPrivacy(ss, false)
+	ss.pvMu.Unlock()
+}
+
+// setPrivacy blacks out the PC's own screen and input for this session
+// (privacy_windows.go). It ends with the session or with its input permission.
+func (ss *session) setPrivacy(on bool) {
+	ss.pvMu.Lock()
+	defer ss.pvMu.Unlock()
+	// Checked under pvMu: a message read just before the session ended, or
+	// before the PC's user took input away, must not turn it back on.
+	if on && (ss.pvEnded || !ss.permissions().Input) {
+		ss.sendJSON(map[string]any{"t": "privacy", "on": false})
+		return
+	}
+	if err := setPrivacy(ss, on); err != nil {
+		ss.sendJSON(map[string]string{"t": "error", "msg": "Privacy mode: " + err.Error()})
+		on = false
+	} else {
+		ss.srv.logf("privacy mode %s by %s", map[bool]string{true: "on", false: "off"}[on], ss.info.Name)
+	}
+	ss.sendJSON(map[string]any{"t": "privacy", "on": on})
+}
+
+// restartPC needs service mode: only the service is sure to come back after
+// the restart, before anyone signs in. The hello offers it only then.
+func (ss *session) restartPC() {
+	if ss.srv.restart == nil {
+		ss.sendJSON(map[string]string{"t": "error", "msg": "Restart needs MyDesk's service mode on this PC"})
+		return
+	}
+	ss.srv.logf("restart requested by %s (%s)", ss.info.Name, ss.info.IP)
+	if err := ss.srv.restart(); err != nil {
+		ss.sendJSON(map[string]string{"t": "error", "msg": "Restart failed: " + err.Error()})
 	}
 }
 
@@ -682,6 +740,9 @@ func (ss *session) captureLoop() {
 		if err != nil {
 			return err
 		}
+		if capt == nil || c.method() != capt.method() {
+			ss.srv.logf("capture: %s, %dx%d", c.method(), c.outW, c.outH)
+		}
 		capt = c
 		if !announce && enc != nil && c.outW == prevW && c.outH == prevH {
 			return nil // same picture size: keep the encoder, a key frame follows
@@ -704,7 +765,7 @@ func (ss *session) captureLoop() {
 		ss.sendJSON(map[string]any{
 			"t": "hello", "host": ss.srv.deviceName(), "monitors": mons, "monitor": st.Monitor,
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
-			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil,
+			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "restart": ss.srv.restart != nil, "privacy": privacySupported(),
 		})
 		return nil
 	}

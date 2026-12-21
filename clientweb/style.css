@@ -145,6 +145,17 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
 .card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .lbl { color: var(--muted); font-size: 13px; }
 .notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-radius: var(--r-md); background: var(--panel2); border: 1px solid var(--line); }
+.notice.live { justify-content: flex-start; background: var(--ok-soft); border-color: var(--ok); }
+.notice.live[hidden] { display: none; }
+.live-dot { flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
+.live-txt { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.live-actions { display: flex; flex: 0 0 auto; gap: 8px; }
+@media (max-width: 560px) { .notice.live { flex-wrap: wrap; } .live-actions { width: 100%; } .live-actions .btn { flex: 1; } }
+.notice.update { flex-wrap: wrap; }
+.notice.update[hidden] { display: none; }
+.upd-notes { flex: 1 0 100%; margin: 0; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; color: var(--muted); }
+.upd-notes[hidden] { display: none; }
+.tab .bdg.ok { background: var(--ok); }
 .notice.bad { background: var(--danger-soft); border-color: var(--danger-line); color: var(--danger-ink); }
 .empty { padding: 10px; color: var(--muted); text-align: center; }
 .empty-big { padding: 28px 12px; color: var(--muted); text-align: center; border: 1px dashed var(--line-strong); border-radius: var(--r-lg); }

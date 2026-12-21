@@ -97,6 +97,13 @@ func runHelper(pipeName string, svcPID int) error {
 		}
 	}
 	srv.onConnect.Store(&notify)
+	// The tray icon that tells the user MyDesk keeps running after its window is closed
+	// (single-instance: a second launch, e.g. from Start with Windows, just exits).
+	if exe, err := os.Executable(); err == nil {
+		if err := startAsSessionUser(session, exe, "--minimized"); err != nil {
+			logger.Printf("tray icon: %v", err)
+		}
+	}
 
 	logger.Printf("desktop helper %s started in session %d", version, session)
 	err = serveHelperConn(ctx, srv, newPipeConn(f, false))

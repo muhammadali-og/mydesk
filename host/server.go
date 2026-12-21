@@ -22,7 +22,6 @@ import (
 //go:embed web
 var webFS embed.FS
 
-const version = "2.0.0"
 
 type options struct {
 	viewOnly bool
@@ -57,6 +56,7 @@ type server struct {
 	onConnect      atomic.Pointer[func(title, text string)]                             // desktop app / helper: tell the person at the PC (notify.go)
 	askHook        func(ctx context.Context, name, ip string, dev *deviceKey) askAnswer // service: the helper asks the PC user
 	sas            func() error                                                         // helper: Ctrl+Alt+Del through the service
+	restart        func() error                                                         // helper: restart the PC through the service (nil: not offered)
 	userFS         func() (fsWorker, error)                                             // helper: file access as the signed-in user
 
 	opMu      sync.Mutex
