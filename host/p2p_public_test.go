@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pion/webrtc/v4"
 )
 
 func TestP2PFullStack(t *testing.T) {
@@ -108,4 +110,48 @@ func TestP2PFullStack(t *testing.T) {
 func mustB64p(s string) []byte {
 	b, _ := b64.DecodeString(s)
 	return b
+}
+
+// TestP2PDialDevice connects this PC to another device by its ID and asks the
+// person there for access (accept it on that device), then checks frames flow:
+//
+//	MYDESK_DIAL_ID=1234567890 go test -tags public -run DialDevice -v .
+func TestP2PDialDevice(t *testing.T) {
+	id := strings.ReplaceAll(os.Getenv("MYDESK_DIAL_ID"), " ", "")
+	if id == "" {
+		t.Skip("set MYDESK_DIAL_ID")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	ice := webrtc.Configuration{ICEServers: []webrtc.ICEServer{{URLs: defaultICEServers}}}
+	start := time.Now()
+	r, err := p2pDial(ctx, id, defaultBrokers, ice, "go-dial-test")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer r.Close()
+	t.Logf("direct channel to %s open after %v; asking for access", r.hello.Name, time.Since(start).Round(time.Millisecond))
+	r.ch.SendJSON(ctx, map[string]string{"t": "auth", "mode": "interactive"})
+	got, frames := map[string]bool{}, 0
+	for !(got["auth_ok"] && got["hello"] && frames >= 5) {
+		inner, data, err := r.ch.Recv(ctx)
+		if err != nil {
+			t.Fatalf("recv: %v (got %v, frames %d)", err, got, frames)
+		}
+		if inner == innerFrame {
+			frames++
+			r.ch.SendJSON(ctx, map[string]any{"t": "ack", "seq": binary.LittleEndian.Uint32(data[2:])})
+			continue
+		}
+		var m struct{ T string }
+		json.Unmarshal(data, &m)
+		got[m.T] = true
+		if m.T == "auth_fail" {
+			t.Fatalf("refused: %s", data)
+		}
+		if m.T == "hello" {
+			t.Logf("session hello: %s", data)
+		}
+	}
+	t.Logf("accepted; %d frames received and acknowledged", frames)
 }
