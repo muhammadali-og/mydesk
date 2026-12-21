@@ -6,7 +6,12 @@ import com.mydesk.core.IceServer
 import com.mydesk.core.RtcEvents
 import com.mydesk.core.RtcFactory
 import com.mydesk.core.RtcSession
+import com.mydesk.core.VideoOut
 import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.MediaStreamTrack
+import org.webrtc.RtpTransceiver
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
@@ -27,7 +32,12 @@ class WebRtcFactory(private val ctx: Context) : RtcFactory {
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(ctx.applicationContext).createInitializationOptions(),
         )
-        PeerConnectionFactory.builder().createPeerConnectionFactory()
+        // No EGL context: the hardware encoders take byte-buffer frames. The decoders are only there so that
+        // codec preferences (which are checked against them) can be set; nothing is received.
+        PeerConnectionFactory.builder()
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(null, true, false))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(null))
+            .createPeerConnectionFactory()
     }
     private val exec = Executors.newCachedThreadPool { r -> Thread(r, "mydesk-rtc").apply { isDaemon = true } }
 
@@ -81,18 +91,38 @@ class WebRtcFactory(private val ctx: Context) : RtcFactory {
 
         val pc = factory.createPeerConnection(cfg, observer) ?: throw IllegalStateException("PeerConnection creation failed")
         pcRef[0] = pc
+        var video: Pair<ScreenVideo, RtpTransceiver>? = null
         try {
             await("setRemoteDescription") { o -> pc.setRemoteDescription(o, SessionDescription(SessionDescription.Type.OFFER, offerSdp)) }
+            video = try { attachVideo(pc) } catch (_: Exception) { null }
             val ans = await("createAnswer") { o -> pc.createAnswer(o, MediaConstraints()) }
                 ?: throw IllegalStateException("no answer")
             await("setLocalDescription") { o -> pc.setLocalDescription(o, ans) }
             gathered.await(4, TimeUnit.SECONDS) // non-trickle: whatever was gathered by then goes into the SDP
             val sdp = pc.localDescription?.description ?: ans.description
-            return Session(pc, holder, sdp)
+            return Session(pc, holder, sdp, video?.takeIf { it.second.currentDirection == RtpTransceiver.RtpTransceiverDirection.SEND_ONLY }?.first, video?.first)
         } catch (e: Exception) {
+            video?.first?.close()
             try { pc.close(); pc.dispose() } catch (_: Exception) {}
+            video?.first?.dispose()
             throw e
         }
+    }
+
+    /** Sends the screen on the viewer's recvonly video transceiver, H.264 first (docs/PROTOCOL_P2P.md). */
+    private fun attachVideo(pc: PeerConnection): Pair<ScreenVideo, RtpTransceiver>? {
+        val t = pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO } ?: return null
+        val codecs = factory.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs
+        val (h264, rest) = codecs.partition { it.name.equals("H264", ignoreCase = true) }
+        try { t.setCodecPreferences(h264 + rest) } catch (_: Exception) {} // else the offer's order
+        val source = factory.createVideoSource(true) // screencast: keeps detail over frame rate
+        val track = factory.createVideoTrack("screen", source)
+        if (!t.sender.setTrack(track, true) || !t.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)) {
+            track.dispose()
+            source.dispose()
+            return null
+        }
+        return ScreenVideo(source, t.sender) to t
     }
 
     private fun await(what: String, call: (SdpObserver) -> Unit): SessionDescription? {
@@ -114,13 +144,17 @@ class WebRtcFactory(private val ctx: Context) : RtcFactory {
         private val pc: PeerConnection,
         private val holder: Array<DcAdapter?>,
         override val answerSdp: String,
+        override val video: VideoOut?, // only when the answer kept the track
+        private val screen: ScreenVideo?,
     ) : RtcSession {
         private val closed = AtomicBoolean(false)
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
+            screen?.close() // no frame after this point
             try { holder[0]?.dispose() } catch (_: Exception) {}
             try { pc.close() } catch (_: Exception) {}
-            try { pc.dispose() } catch (_: Exception) {}
+            try { pc.dispose() } catch (_: Exception) {} // also disposes the track the sender owns
+            screen?.dispose()
         }
     }
 
