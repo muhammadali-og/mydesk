@@ -31,13 +31,57 @@ const view = { z: 1, ox: 0, oy: 0 };
 let base = { w: 0, h: 0, sw: 0, sh: 0 };
 const stats = { frames: 0, bytes: 0, fps: 0, kbs: 0 };
 
+// fps is for JPEG frames; vfps when the screen comes as a video track (cheap per frame, so smoother).
 export const QUALITY = {
-  saver: { label: 'Data saver', quality: 35, fps: 8, scale: 0.5 },
-  balanced: { label: 'Balanced', quality: 55, fps: 15, scale: 0.75 },
-  high: { label: 'High', quality: 80, fps: 24, scale: 1.0 },
+  saver: { label: 'Data saver', quality: 35, fps: 8, vfps: 15, scale: 0.5 },
+  balanced: { label: 'Balanced', quality: 55, fps: 15, vfps: 30, scale: 0.75 },
+  high: { label: 'High', quality: 80, fps: 24, vfps: 30, scale: 1.0 },
 };
 
-export const getStats = () => ({ fps: stats.fps, kbs: stats.kbs, w: streamW, h: streamH });
+// ---------------------------------------------------------------- video track
+// A P2P connection may carry the screen as an H.264 WebRTC track (docs/PROTOCOL_P2P.md); the host
+// says so in hello.video. Each decoded frame is drawn onto the same canvas, so zoom, input mapping
+// and recording work unchanged.
+const videoEl = document.createElement('video');
+videoEl.muted = true; videoEl.playsInline = true; videoEl.autoplay = true;
+// In the page (not detached) so every browser keeps decoding it; invisible, the canvas shows it.
+videoEl.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+document.body.appendChild(videoEl);
+const VIDEO_WATCHDOG_MS = 5000;     // no decoded picture by then: ask the host for JPEG frames
+let videoOn = false, videoRx = null, videoBytes = -1, videoWatch = 0;
+const fpsFor = (p) => (videoOn ? p.vfps : p.fps);
+
+/** The connection's incoming video track (or null). Called on every connect and resume. */
+export function setVideo(track, receiver) {
+  videoRx = track ? receiver || null : null;
+  videoBytes = -1;
+  videoEl.srcObject = track ? new MediaStream([track]) : null;
+  if (track) videoEl.play().catch(() => { /* autoplay of muted video is allowed; retried on the next frame */ });
+}
+
+function drawVideo() {
+  // Skip frames of another size (monitor or scale change) until the matching hello resized the canvas;
+  // the encoder pads odd sizes by one pixel.
+  if (videoOn && videoEl.videoWidth && Math.abs(videoEl.videoWidth - streamW) <= 1 && Math.abs(videoEl.videoHeight - streamH) <= 1) {
+    ctx.drawImage(videoEl, 0, 0);   // a padded (even) size is cropped by the canvas
+    stats.frames++;
+  }
+  if (videoEl.requestVideoFrameCallback) videoEl.requestVideoFrameCallback(drawVideo);
+  else requestAnimationFrame(drawVideo);
+}
+if (videoEl.requestVideoFrameCallback) videoEl.requestVideoFrameCallback(drawVideo);
+else requestAnimationFrame(drawVideo);
+
+async function videoKbs() {
+  if (!videoRx) return 0;
+  let total = 0;
+  try { (await videoRx.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') total = r.bytesReceived || 0; }); } catch { return 0; }
+  const d = videoBytes < 0 ? 0 : total - videoBytes;   // the first sample only sets the baseline
+  videoBytes = total;
+  return d > 0 ? d : 0;
+}
+
+export const getStats = () => ({ fps: stats.fps, kbs: stats.kbs, w: streamW, h: streamH, video: videoOn });
 export const getMonitors = () => ({ list: monitors, cur: curMonitor });
 export const getMode = () => inputMode;
 export const isViewOnly = () => userViewOnly || !permInput;
@@ -67,6 +111,7 @@ export function reset() {
   frameQ.length = 0;
   releaseAll();
   monitors = []; curMonitor = 0;
+  videoOn = false; clearTimeout(videoWatch);
   cfgState = { quality: 0, fps: 0, scale: 0 };
   appliedPreset = false;
   wantMonitor = null;
@@ -104,6 +149,16 @@ export function handleHello(m) {
     if (want !== curMonitor && monitors.some((x) => x && x.i === want)) send({ t: 'mon', i: want });
   }
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
+  videoOn = !!m.video && !!videoEl.srcObject;
+  clearTimeout(videoWatch);
+  if (m.video && !videoOn) send({ t: 'novideo' });   // the host sends video we never received
+  if (videoOn) {
+    videoEl.play().catch(() => {});
+    const g = gen;
+    videoWatch = setTimeout(() => {    // e.g. a browser that can't decode this stream
+      if (g === gen && videoOn && !videoEl.videoWidth) { videoOn = false; send({ t: 'novideo' }); }
+    }, VIDEO_WATCHDOG_MS);
+  }
   if (m.w > 0 && m.h > 0) resizeCanvas(m.w, m.h);
   renderMonitors();
   renderQuality();
@@ -111,8 +166,8 @@ export function handleHello(m) {
   if (!appliedPreset) {
     appliedPreset = true;
     const p = QUALITY[qualityName];
-    if (p && (p.quality !== m.quality || p.fps !== m.fps || p.scale !== m.scale)) {
-      send({ t: 'cfg', quality: p.quality, fps: p.fps, scale: p.scale });
+    if (p && (p.quality !== m.quality || fpsFor(p) !== m.fps || p.scale !== m.scale)) {
+      send({ t: 'cfg', quality: p.quality, fps: fpsFor(p), scale: p.scale });
     }
   }
 }
@@ -581,7 +636,7 @@ export function renderQuality() {
   if (!active) {
     for (const k of Object.keys(QUALITY)) {
       const p = QUALITY[k];
-      if (p.quality === cfgState.quality && p.fps === cfgState.fps && p.scale === cfgState.scale) active = k;
+      if (p.quality === cfgState.quality && fpsFor(p) === cfgState.fps && p.scale === cfgState.scale) active = k;
     }
   }
   for (const k of Object.keys(QUALITY)) {
@@ -590,7 +645,7 @@ export function renderQuality() {
     b.addEventListener('click', () => {
       qualityName = k;
       LS.set('quality', k);
-      send({ t: 'cfg', quality: p.quality, fps: p.fps, scale: p.scale });
+      send({ t: 'cfg', quality: p.quality, fps: fpsFor(p), scale: p.scale });
       renderQuality();
     });
     row.appendChild(b);
@@ -608,9 +663,10 @@ export function renderMonitors() {
 }
 export function requestRefresh() { send({ t: 'refresh' }); }
 
-setInterval(() => {
+setInterval(async () => {
   stats.fps = stats.frames;
-  stats.kbs = Math.round(stats.bytes / 1024);
+  const vb = videoOn ? await videoKbs() : 0;
+  stats.kbs = Math.round((stats.bytes + vb) / 1024);
   stats.frames = 0; stats.bytes = 0;
   hooks.onStatus();
 }, 1000);

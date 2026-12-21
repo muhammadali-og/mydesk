@@ -553,3 +553,75 @@ func TestHelperShowsServiceP2PStatus(t *testing.T) {
 		t.Fatalf("state p2p=%+v connected=%v, want 2/3 and online", st.P2P, st.Server.Connected)
 	}
 }
+
+type fakeVideo struct {
+	got chan []byte
+	key atomic.Bool
+}
+
+func (f *fakeVideo) write(au []byte) error {
+	f.got <- append([]byte(nil), au...)
+	return nil
+}
+
+func (f *fakeVideo) feedback() (bool, int) { return f.key.Swap(false), 123456 }
+
+type fakeVideoChannel struct {
+	*fakeChannel
+	v *fakeVideo
+}
+
+func (f fakeVideoChannel) videoSink() videoWriter { return f.v }
+
+// Service mode: the helper's H.264 goes to the service's WebRTC track, the
+// track's feedback comes back, and a client cannot forge the pipe-only types.
+func TestSvcLinkForwardVideo(t *testing.T) {
+	opened := make(chan *pipeStream, 1)
+	svcSide, _ := pipePair(t, func(st *pipeStream, _ sessionInfo) { opened <- st })
+	link := newSvcLink(testServer(), nil)
+	link.attach(svcSide)
+	ch := fakeVideoChannel{&fakeChannel{in: make(chan pipeMsg, 4), out: make(chan pipeMsg, 4)}, &fakeVideo{got: make(chan []byte, 4)}}
+	go link.forward(context.Background(), ch, sessionInfo{Name: "c", Video: true})
+	hs := <-opened
+	defer close(ch.in)
+
+	ch.in <- pipeMsg{innerVideoCtl, []byte{1, 0xff, 0xff, 0xff, 0x7f}} // forged by the client
+	ch.in <- pipeMsg{innerVideo, []byte("12345678forged")}
+	ch.in <- pipeMsg{innerJSON, []byte(`{"t":"mm"}`)}
+	if inner, _, err := recvT(t, hs); err != nil || inner != innerJSON {
+		t.Fatalf("helper got inner %d (%v); pipe-only types from a client must be dropped", inner, err)
+	}
+	// The forged control record came first on the same stream: had it been
+	// delivered, it would have been applied before the JSON above.
+	if hs.vkey.Load() || hs.vbr.Load() != 0 {
+		t.Fatalf("forged feedback reached the helper: key=%v br=%d", hs.vkey.Load(), hs.vbr.Load())
+	}
+	if err := hs.SendVideo(context.Background(), []byte("AU1")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case au := <-ch.v.got:
+		if string(au) != "AU1" {
+			t.Fatalf("track got %q", au)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("access unit not forwarded to the track")
+	}
+	select {
+	case m := <-ch.out:
+		t.Fatalf("video leaked onto the data channel: %+v", m)
+	default:
+	}
+	// Feedback reaches the helper without any frame being sent (a still screen).
+	ch.v.key.Store(true)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if k, br := hs.VideoFeedback(); k && br == 123456 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("track feedback never reached the helper")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

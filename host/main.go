@@ -233,8 +233,9 @@ func main() {
 	}
 
 	// The installed service already hosts this PC (same identity): show its
-	// control window instead of starting a second host.
-	if serviceRunning() {
+	// control window instead of starting a second host. A -profile test
+	// instance has its own identity, so it may run beside the service.
+	if serviceRunning() && profileName == "" {
 		if *background || (gui && *minimized) {
 			logger.Printf("the MyDesk service is running; not starting a user-mode host")
 			return
