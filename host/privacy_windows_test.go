@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
@@ -81,5 +82,36 @@ func TestPrivacyCoverIsNotCaptured(t *testing.T) {
 	setPrivacy(owner, false)
 	if privacyActive() {
 		t.Fatal("privacy still active")
+	}
+}
+
+type pvTestTr struct {
+	transport
+	sent []any
+}
+
+func (t *pvTestTr) SendJSON(_ context.Context, v any) error { t.sent = append(t.sent, v); return nil }
+
+// A "privacy on" read after the session ended, or after the PC's user took
+// input away, must not turn it on: nothing would ever turn it off again.
+func TestPrivacyRefusedAfterEndOrWithoutInput(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		ended bool
+		perm  perms
+	}{{"session ended", true, fullPerms}, {"input taken away", false, viewPerms}} {
+		tr := &pvTestTr{}
+		ss := &session{srv: &server{}, perm: c.perm, ctx: context.Background(), tr: tr, stop: func() {}}
+		if c.ended {
+			ss.endPrivacy()
+		}
+		ss.setPrivacy(true)
+		if privacyActive() {
+			setPrivacy(ss, false)
+			t.Fatalf("%s: privacy turned on", c.name)
+		}
+		if len(tr.sent) != 1 || tr.sent[0].(map[string]any)["on"] != false {
+			t.Fatalf("%s: viewer told %v", c.name, tr.sent)
+		}
 	}
 }
