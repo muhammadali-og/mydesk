@@ -270,25 +270,40 @@ func (l *svcLink) forward(ctx context.Context, ch rawChannel, info sessionInfo) 
 	if vc, ok := ch.(interface{ videoSink() videoWriter }); ok {
 		video = vc.videoSink()
 	}
+	if video != nil {
+		go func() { // the track's feedback, also while the screen is still
+			t := time.NewTicker(100 * time.Millisecond)
+			defer t.Stop()
+			lastBR := -1
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+				}
+				key, br := video.feedback()
+				if !key && br == lastBR {
+					continue
+				}
+				lastBR = br
+				fb := make([]byte, 5)
+				if key {
+					fb[0] = 1
+				}
+				binary.LittleEndian.PutUint32(fb[1:], uint32(br))
+				if st.send(innerVideoCtl, fb) != nil {
+					return
+				}
+			}
+		}()
+	}
 	for { // helper -> client
 		inner, data, err := st.Recv(ctx)
 		if err != nil {
 			return
 		}
-		if inner == innerVideo { // the screen goes on the WebRTC track; feedback goes back
-			if video == nil || len(data) < 8 {
-				continue
-			}
-			key, br, err := video.write(data[8:], time.Duration(binary.LittleEndian.Uint64(data)))
-			if err != nil {
-				return
-			}
-			fb := make([]byte, 5)
-			if key {
-				fb[0] = 1
-			}
-			binary.LittleEndian.PutUint32(fb[1:], uint32(br))
-			if st.send(innerVideoCtl, fb) != nil {
+		if inner == innerVideo { // the screen goes on the WebRTC track
+			if video != nil && video.write(data) != nil {
 				return
 			}
 			continue

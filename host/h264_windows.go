@@ -119,6 +119,11 @@ func mustGUID(s string) windows.GUID {
 // comObj is a COM interface pointer.
 type comObj uintptr
 
+// call invokes a vtable slot. Pointer arguments converted to uintptr must
+// stay valid until the call returns: uintptrescapes moves their referents to
+// the heap, as for syscall's own LazyProc.Call (a goroutine stack can move).
+//
+//go:uintptrescapes
 func (o comObj) call(slot int, args ...uintptr) uintptr {
 	vtbl := *(*uintptr)(uptr(uintptr(o)))
 	fn := *(*uintptr)(uptr(vtbl + uintptr(slot)*unsafe.Sizeof(uintptr(0))))
@@ -151,7 +156,10 @@ type h264Encoder struct {
 	W, H   int // encoded size: the source rounded up to even
 	reqs   chan h264Req
 	closed bool
+	broken bool // the MFT stopped answering
 }
+
+const h264Timeout = 5 * time.Second
 
 type h264Req struct {
 	src        []byte
@@ -186,7 +194,7 @@ func newH264Encoder(srcW, srcH, fps, bitrate int) (*h264Encoder, error) {
 // Encode returns one access unit, or nil while the encoder still needs input.
 // key forces an IDR frame; bitrate (bits/s) is applied when it changes.
 func (e *h264Encoder) Encode(bgra []byte, srcW, srcH int, key bool, bitrate int) ([]byte, error) {
-	if e.closed {
+	if e.closed || e.broken {
 		return nil, errors.New("encoder closed")
 	}
 	if len(bgra) < srcW*srcH*4 || (srcW+1)&^1 != e.W || (srcH+1)&^1 != e.H {
@@ -194,8 +202,13 @@ func (e *h264Encoder) Encode(bgra []byte, srcW, srcH int, key bool, bitrate int)
 	}
 	out := make(chan h264Res, 1)
 	e.reqs <- h264Req{src: bgra, srcW: srcW, srcH: srcH, key: key, bitrate: bitrate, out: out}
-	r := <-out
-	return r.au, r.err
+	select {
+	case r := <-out:
+		return r.au, r.err
+	case <-time.After(h264Timeout):
+		e.broken = true // its worker may stay stuck; out is buffered, so it won't block on us
+		return nil, errors.New("H.264 encoder stopped responding")
+	}
 }
 
 func (e *h264Encoder) Close() {
@@ -365,7 +378,7 @@ func (m *mfEncoder) setValue(key windows.GUID, v variant) {
 }
 
 func (m *mfEncoder) encode(r h264Req) ([]byte, error) {
-	if r.bitrate > 0 && r.bitrate != m.bitrate {
+	if d := r.bitrate - m.bitrate; r.bitrate > 0 && (d*10 > m.bitrate || -d*10 > m.bitrate) { // >10% change
 		m.bitrate = r.bitrate
 		m.setUI4(codecAPIMeanBitRate, uint32(r.bitrate))
 	}

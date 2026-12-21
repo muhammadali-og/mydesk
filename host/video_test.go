@@ -18,6 +18,11 @@ func rtcPair(t *testing.T, wantVideo bool) (viewer *webrtc.PeerConnection, v *vi
 	if err != nil {
 		t.Fatal(err)
 	}
+	return negotiate(t, viewer, wantVideo)
+}
+
+func negotiate(t *testing.T, viewer *webrtc.PeerConnection, wantVideo bool) (_ *webrtc.PeerConnection, v *videoTrack, got chan *webrtc.TrackRemote) {
+	t.Helper()
 	t.Cleanup(func() { viewer.Close() })
 	if _, err := viewer.CreateDataChannel("mydesk", nil); err != nil {
 		t.Fatal(err)
@@ -57,6 +62,23 @@ func rtcPair(t *testing.T, wantVideo bool) (viewer *webrtc.PeerConnection, v *vi
 	return viewer, v, got
 }
 
+func TestVideoTrackNeedsH264(t *testing.T) {
+	m := &webrtc.MediaEngine{}
+	if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}, PayloadType: 96,
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		t.Fatal(err)
+	}
+	viewer, err := webrtc.NewAPI(webrtc.WithMediaEngine(m)).NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { viewer.Close() })
+	if _, v, _ := negotiate(t, viewer, true); v != nil {
+		t.Fatal("a viewer that can't decode H.264 must get JPEG frames, not a dead track")
+	}
+}
+
 func TestVideoTrackOnlyWhenOffered(t *testing.T) {
 	if _, v, _ := rtcPair(t, false); v != nil {
 		t.Fatal("a viewer without a video m-line must get no track (JPEG fallback)")
@@ -88,7 +110,7 @@ func TestVideoTrackDeliversH264AndKeyRequests(t *testing.T) {
 				pix[i] = byte(i + f)
 			}
 			if au, err := enc.Encode(pix, w, h, f == 0, 0); err == nil && len(au) > 0 {
-				v.write(au, 33*time.Millisecond)
+				v.write(au)
 			}
 		}
 	}()
@@ -102,10 +124,15 @@ func TestVideoTrackDeliversH264AndKeyRequests(t *testing.T) {
 		t.Fatalf("codec %s", tr.Codec().MimeType)
 	}
 	sawIDR := false
+	var ts0 uint32
+	var t0 time.Time
 	for i := 0; i < 400 && !sawIDR; i++ {
 		pkt, _, err := tr.ReadRTP()
 		if err != nil {
 			t.Fatal(err)
+		}
+		if i == 0 {
+			ts0, t0 = pkt.Timestamp, time.Now()
 		}
 		if len(pkt.Payload) == 0 {
 			continue
@@ -122,6 +149,22 @@ func TestVideoTrackDeliversH264AndKeyRequests(t *testing.T) {
 	}
 	if !sawIDR {
 		t.Fatal("no key frame arrived")
+	}
+	// RTP time follows the wall clock (90 kHz), however irregular the frames.
+	time.Sleep(500 * time.Millisecond)
+	for {
+		pkt, _, err := tr.ReadRTP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if time.Since(t0) < 600*time.Millisecond {
+			continue
+		}
+		rate := float64(pkt.Timestamp-ts0) / float64(time.Since(t0).Milliseconds())
+		if rate < 70 || rate > 110 {
+			t.Fatalf("RTP clock runs at %.1f ticks/ms, want ~90", rate)
+		}
+		break
 	}
 	// A picture-loss indication from the viewer reaches the encoder loop.
 	viewer.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: uint32(tr.SSRC())}})

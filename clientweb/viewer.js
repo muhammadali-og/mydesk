@@ -44,19 +44,25 @@ export const QUALITY = {
 // and recording work unchanged.
 const videoEl = document.createElement('video');
 videoEl.muted = true; videoEl.playsInline = true; videoEl.autoplay = true;
-let videoOn = false, videoRx = null, videoBytes = 0;
+// In the page (not detached) so every browser keeps decoding it; invisible, the canvas shows it.
+videoEl.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+document.body.appendChild(videoEl);
+const VIDEO_WATCHDOG_MS = 5000;     // no decoded picture by then: ask the host for JPEG frames
+let videoOn = false, videoRx = null, videoBytes = -1, videoWatch = 0;
 const fpsFor = (p) => (videoOn ? p.vfps : p.fps);
 
 /** The connection's incoming video track (or null). Called on every connect and resume. */
 export function setVideo(track, receiver) {
   videoRx = track ? receiver || null : null;
-  videoBytes = 0;
+  videoBytes = -1;
   videoEl.srcObject = track ? new MediaStream([track]) : null;
   if (track) videoEl.play().catch(() => { /* autoplay of muted video is allowed; retried on the next frame */ });
 }
 
 function drawVideo() {
-  if (videoOn && videoEl.videoWidth) {
+  // Skip frames of another size (monitor or scale change) until the matching hello resized the canvas;
+  // the encoder pads odd sizes by one pixel.
+  if (videoOn && videoEl.videoWidth && Math.abs(videoEl.videoWidth - streamW) <= 1 && Math.abs(videoEl.videoHeight - streamH) <= 1) {
     ctx.drawImage(videoEl, 0, 0);   // a padded (even) size is cropped by the canvas
     stats.frames++;
   }
@@ -70,7 +76,7 @@ async function videoKbs() {
   if (!videoRx) return 0;
   let total = 0;
   try { (await videoRx.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') total = r.bytesReceived || 0; }); } catch { return 0; }
-  const d = total - videoBytes;
+  const d = videoBytes < 0 ? 0 : total - videoBytes;   // the first sample only sets the baseline
   videoBytes = total;
   return d > 0 ? d : 0;
 }
@@ -105,7 +111,7 @@ export function reset() {
   frameQ.length = 0;
   releaseAll();
   monitors = []; curMonitor = 0;
-  videoOn = false;
+  videoOn = false; clearTimeout(videoWatch);
   cfgState = { quality: 0, fps: 0, scale: 0 };
   appliedPreset = false;
   wantMonitor = null;
@@ -144,7 +150,15 @@ export function handleHello(m) {
   }
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
   videoOn = !!m.video && !!videoEl.srcObject;
-  if (videoOn) videoEl.play().catch(() => {});
+  clearTimeout(videoWatch);
+  if (m.video && !videoOn) send({ t: 'novideo' });   // the host sends video we never received
+  if (videoOn) {
+    videoEl.play().catch(() => {});
+    const g = gen;
+    videoWatch = setTimeout(() => {    // e.g. a browser that can't decode this stream
+      if (g === gen && videoOn && !videoEl.videoWidth) { videoOn = false; send({ t: 'novideo' }); }
+    }, VIDEO_WATCHDOG_MS);
+  }
   if (m.w > 0 && m.h > 0) resizeCanvas(m.w, m.h);
   renderMonitors();
   renderQuality();
