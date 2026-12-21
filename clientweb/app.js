@@ -114,6 +114,7 @@ async function connectTo(id, opts = {}) {
     c.fp = hs.fingerprint;
     c.host = (hs.hello && typeof hs.hello.name === 'string' && hs.hello.name) || c.host;
     c.phase = 'auth';
+    viewer.setVideo(hs.video, hs.videoRx);
     hs.channel.onmessage = onInner;
     hs.channel.onclose = onChannelClose;
   } catch (e) {
@@ -478,6 +479,7 @@ async function resumeAttempt(c) {
   c.th = hs.th;
   c.fp = hs.fingerprint;
   c.phase = 'resumewait';
+  viewer.setVideo(hs.video, hs.videoRx);
   hs.channel.onmessage = onInner;
   hs.channel.onclose = onChannelClose;
   hs.channel.sendJSON(authMsg({ mode: 'resume', ticket: c.ticket })).catch(() => { /* reported by onclose */ });
@@ -620,7 +622,7 @@ function setBanner(msg) {
 function renderStatus() {
   if (!conn || conn.phase !== 'session') return;
   const s = viewer.getStats();
-  statusEl.textContent = [conn.host, fmtId(conn.id), s.fps + ' fps', s.kbs + ' kB/s', s.w + '×' + s.h, '\u{1F512} End-to-end encrypted · direct (P2P)'].join(' · ');
+  statusEl.textContent = [conn.host, fmtId(conn.id), s.fps + ' fps', s.kbs + ' kB/s', s.w + '×' + s.h + (s.video ? ' H.264' : ''), '\u{1F512} End-to-end encrypted · direct (P2P)'].join(' · ');
   statusEl.className = 'status ok';
 }
 viewer.setHooks({ renderTools: () => { if (conn && conn.phase === 'session') renderTools(); }, onStatus: () => { if (!stageSheet.hidden) renderStatus(); } });

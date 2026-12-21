@@ -288,7 +288,7 @@ function waitIceComplete(pc) {
 /**
  * Connect to device `id`. Resolves once the WebRTC data channel is open and the MdpChannel is
  * rebound to it; the caller then performs auth (PROTOCOL_V2 B3) exactly as before.
- * @returns {Promise<{channel:any, hello:any, th:Uint8Array, fingerprint:string, close:()=>void}>}
+ * @returns {Promise<{channel:any, hello:any, th:Uint8Array, fingerprint:string, video:MediaStreamTrack|null, videoRx:RTCRtpReceiver|null, close:()=>void}>}
  */
 export async function connectP2P(id, { name = 'MyDesk web client', pinnedPub = null, brokers = DEFAULT_BROKERS, iceServers, onStatus = () => {}, signal } = {}) {
   if (!/^[1-9]\d{9}$/.test(String(id))) throw new Error('Invalid device ID');
@@ -329,6 +329,15 @@ export async function connectP2P(id, { name = 'MyDesk web client', pinnedPub = n
     pc = new RTCPeerConnection({ iceServers: ice });
     const dc = pc.createDataChannel('mydesk', { ordered: true });
     dcPipe = new DcPipe(pc, dc);
+    // Ask for the screen as a video track; a host without it answers inactive and sends JPEG frames.
+    let video = null, videoRx = null;
+    if (pc.addTransceiver) {
+      try { pc.addTransceiver('video', { direction: 'recvonly' }); } catch { /* data channel only */ }
+    }
+    pc.ontrack = (e) => {
+      video = e.track; videoRx = e.receiver;
+      try { e.receiver.jitterBufferTarget = 0; } catch { /* older browsers: default buffering */ }
+    };
 
     const answer = new Promise((resolve) => {
       channel.onmessage = (inner, payload) => {
@@ -356,7 +365,7 @@ export async function connectP2P(id, { name = 'MyDesk web client', pinnedPub = n
     channel.rebind(dcPipe);
     finished = true;
     sig.shutdown();
-    return { channel, hello: hs.hello, th: hs.th, fingerprint: hs.fingerprint, close: () => channel.close() };
+    return { channel, hello: hs.hello, th: hs.th, fingerprint: hs.fingerprint, video, videoRx, close: () => channel.close() };
   } catch (e) {
     cleanup();
     throw e;

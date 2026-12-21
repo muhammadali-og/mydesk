@@ -317,7 +317,7 @@ func (p *p2pService) serve(ctx context.Context, pd *p2pPending) {
 		return
 	}
 
-	pc, err := webrtc.NewPeerConnection(p.iceConfig())
+	pc, estimate, err := newRTCPeer(p.iceConfig())
 	if err != nil {
 		s.logf("p2p: %v", err)
 		return
@@ -338,6 +338,10 @@ func (p *p2pService) serve(ctx context.Context, pd *p2pPending) {
 	})
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer.SDP}); err != nil {
 		return
+	}
+	video, err := attachVideo(pc, estimate)
+	if err != nil {
+		s.logf("p2p: video track: %v", err) // the session falls back to JPEG frames
 	}
 	answer, err := pc.CreateAnswer(nil)
 	if err != nil {
@@ -372,6 +376,7 @@ func (p *p2pService) serve(ctx context.Context, pd *p2pPending) {
 	}
 	defer s.incoming.Add(-1)
 	ch.rebind(pipe)
+	ch.video = video
 	ip := "p2p"
 	if pair, err := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair(); err == nil && pair != nil {
 		if a := net.ParseIP(pair.Remote.Address); a != nil {

@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -254,15 +255,43 @@ func (l *svcLink) forward(ctx context.Context, ch rawChannel, info sessionInfo) 
 		defer cancel()
 		for {
 			inner, data, err := ch.Recv(ctx)
-			if err != nil || st.send(inner, data) != nil {
+			if err != nil {
+				return
+			}
+			if inner == innerVideo || inner == innerVideoCtl {
+				continue // pipe-only types: a client must not forge them
+			}
+			if st.send(inner, data) != nil {
 				return
 			}
 		}
 	}()
+	var video videoWriter
+	if vc, ok := ch.(interface{ videoSink() videoWriter }); ok {
+		video = vc.videoSink()
+	}
 	for { // helper -> client
 		inner, data, err := st.Recv(ctx)
 		if err != nil {
 			return
+		}
+		if inner == innerVideo { // the screen goes on the WebRTC track; feedback goes back
+			if video == nil || len(data) < 8 {
+				continue
+			}
+			key, br, err := video.write(data[8:], time.Duration(binary.LittleEndian.Uint64(data)))
+			if err != nil {
+				return
+			}
+			fb := make([]byte, 5)
+			if key {
+				fb[0] = 1
+			}
+			binary.LittleEndian.PutUint32(fb[1:], uint32(br))
+			if st.send(innerVideoCtl, fb) != nil {
+				return
+			}
+			continue
 		}
 		wctx, wcancel := context.WithTimeout(ctx, 15*time.Second)
 		err = ch.Send(wctx, inner, data)
