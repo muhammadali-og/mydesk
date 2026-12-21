@@ -256,6 +256,7 @@ func hostService(ctx context.Context, dir string, logger *log.Logger) error {
 	srv.p2pID = deriveID(ident.spki)
 	srv.managed = true
 	link := newSvcLink(srv, sendSAS)
+	link.restart = restartPC
 	srv.forwardSession = link.forward
 	srv.askHook = link.ask
 
@@ -420,6 +421,32 @@ func spawnHelper(session uint32, pipeName string) (windows.Handle, uint32, error
 	}
 	windows.CloseHandle(pi.Thread)
 	return pi.Process, pi.ProcessId, nil
+}
+
+// ---------- restart ----------
+
+// restartPC restarts Windows after a short notice. Open apps are closed even
+// with unsaved work: the point is to recover a stuck PC from far away. The
+// service starts again at boot, before anyone signs in, so the viewer can
+// reconnect.
+func restartPC() error {
+	var tok windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &tok); err != nil {
+		return err
+	}
+	defer tok.Close()
+	var tp windows.Tokenprivileges
+	tp.PrivilegeCount = 1
+	tp.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
+	if err := windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr("SeShutdownPrivilege"), &tp.Privileges[0].Luid); err != nil {
+		return err
+	}
+	if err := windows.AdjustTokenPrivileges(tok, false, &tp, 0, nil, nil); err != nil {
+		return err
+	}
+	const reasonPlanned = 0x80000000 // SHTDN_REASON_FLAG_PLANNED | MAJOR_OTHER | MINOR_OTHER
+	msg := windows.StringToUTF16Ptr("MyDesk: a remote session is restarting this PC.")
+	return windows.InitiateSystemShutdownEx(nil, msg, 5, true, true, reasonPlanned)
 }
 
 // ---------- Ctrl+Alt+Del ----------
