@@ -1,0 +1,36 @@
+# Builds the Windows installer and publishes a GitHub release when a tag like v3.1.0 is pushed.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: host/go.mod
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Tag matches the installer version
+        shell: pwsh
+        run: |
+          $v = [regex]::Match((Get-Content installer\mydesk.iss -Raw), '#define AppVersion "([^"]+)"').Groups[1].Value
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match AppVersion $v in installer\mydesk.iss" }
+      - name: Build
+        shell: pwsh
+        run: scripts\build.ps1 -SkipTests   # tests run on every change, not on the release
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem installer\Output\MyDesk-Setup-*.exe | Select-Object -First 1
+          if (-not $setup) { throw 'installer was not built' }
+          gh release create $env:GITHUB_REF_NAME $setup.FullName dist\mydesk.exe --generate-notes --title "MyDesk $($env:GITHUB_REF_NAME.TrimStart('v'))"

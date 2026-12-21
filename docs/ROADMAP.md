@@ -26,7 +26,7 @@ Trusted devices (now being built) remove the Accept click. But **the desktop app
 | 5 | **Video as a WebRTC video track (H.264/VP8)** ✅ Windows host 2026-12-21 | Far less data and smoother motion on mobile networks than per-frame images. Noticed in every session | Windows: Media Foundation H.264 + GCC bandwidth estimation, JPEG kept as the fallback (PROTOCOL_P2P §4 "Video track"). Next: DXGI Desktop Duplication capture (GDI capture takes ~45 ms per 1080p frame on a laptop, so it now limits the frame rate), then the Android host (WebRTC's own encoder) |
 | 6 | ~~**Windows toast when someone connects**~~ ✅ 2026-12-07 | Visibility is the main defence against scams and misuse, now that trusted devices skip the prompt | Name, "trusted device", and a Disconnect action |
 | 7 | **Protect the identity key at rest** | `identity_key` sits in plain JSON. Anyone who copies config.json becomes this PC | Windows DPAPI (user or machine scope); Android Keystore-wrapped |
-| 8 | **Update check from GitHub Releases** | Users run old builds forever otherwise | Serverless: GitHub's public API. Show "update available" with the changelog. Never install silently without a signature check |
+| 8 | **Update check from GitHub Releases** ✅ Windows host | Users run old builds forever otherwise | Serverless: GitHub's public API. Show "update available" with the changelog. Never install silently without a signature check |
 
 ## Tier 2: soon
 | # | Feature | Why | Notes |
