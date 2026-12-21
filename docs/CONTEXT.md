@@ -1,11 +1,11 @@
 # MyDesk — project context / handoff (read this first)
 
-Last updated 2026-12-05. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
+Last updated 2026-12-21. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
 
 ## What MyDesk is
 The user's own AnyDesk-style remote desktop, **free and serverless**. Devices find each other by a **10-digit ID** through free public MQTT brokers, then connect **directly with WebRTC**. Everything is **end-to-end encrypted** (MDP). Repo: https://github.com/muhammadali-og/mydesk (public, branch `main`). Web app: https://muhammadali-og.github.io/mydesk/ (GitHub Pages; `.github/workflows/pages.yml` publishes `clientweb/` on push).
 
-Status: Windows app, Android app and web app all work. The user installed the APK and connected **phone→PC and PC→phone successfully**. The next phase is **testing every feature like a real user and fixing bugs** (list below).
+Status (2026-12-21): **v3.1.0 released** (Windows installer + exes, signed Android APK, relay servers) at https://github.com/muhammadali-og/mydesk/releases. Every ROADMAP tier 1 item is done (#5 video on Windows and Android, #3 restart, #4 privacy, #7 key at rest, #8 update check). PRs #1-#8 are merged into `main`. Next: the Tier 2 items in `docs/ROADMAP.md` and the open issues in the newest progress-log entry.
 
 ## Components and key files
 | Area | Path | Notes |
@@ -14,7 +14,7 @@ Status: Windows app, Android app and web app all work. The user installed the AP
 | Unified UI (browser + Windows + Android) | `clientweb/` | `app.js` (screens, connect flow, tabs), `host.js` (this-device panels: ID, sessions, chat, request modal, host settings), `hostbridge.js` (detects bridge: `window.MyDeskHost` → desktop `/ui/api` same-origin → Android `window.MyDeskAndroid`), `p2p.js` (MQTT signaling + WebRTC client), `mqtt.js`, `mdp.js` (client crypto; security core), `viewer.js` (canvas, gestures, keys), `files.js`, `book.js` (address book + network settings), `presence.js`. Tests: `p2p.test.mjs`, `ui.test.mjs`, `mdp.test.mjs` (driven by Go) |
 | Android | `android/` | Gradle 9.1, AGP 8.13.2, Kotlin 2.2.21, minSdk 26, target 35. `core/` = pure-JVM Kotlin protocol core (`MyDeskHost.kt`, `Channel.kt`, `Crypto.kt`, `Mqtt.kt`, `Session.kt`, `Encoder.kt`, `Auth.kt`, `Json.kt`, `Platform.kt` interfaces). `app/` = `AppCore.kt` (owns MyDeskHost), `HostService.kt` (foreground service), `ScreenCapturer.kt` (MediaProjection), `MyDeskAccessibilityService.kt` (input), `WebRtcFactory.kt` (stream-webrtc-android), `MainActivity.kt` (WebView + `MyDeskAndroid` JS bridge), `KeystoreIdentity.kt`, `Receivers.kt` |
 | Optional relay server | `server/` | Legacy and not needed |
-| Installer | `installer/mydesk.iss` | Inno Setup → `installer/Output/MyDesk-Setup-3.0.0.exe` |
+| Installer, release | `installer/mydesk.iss`, `.github/workflows/release.yml` | Inno Setup → `installer/Output/MyDesk-Setup-<AppVersion>.exe`. `AppVersion` is the one version for Windows, Android (`versionName`, `versionCode` 3.1.0 → 30100) and the update check. A `v*` tag builds and publishes the release |
 | Docs | `docs/` | `PROTOCOL_P2P.md` (serverless protocol), `PROTOCOL_V2.md` (MDP §B), `PROTOCOL.md` (session messages + frame format), `PLAN_NATIVE.md` (native-app design + HostBridge contract), `ANYDESK_RE.md`, `ANYDESK_WINDOWS_APP_RE.md`, `ANYDESK_ANDROID_RE.md` (reverse engineering), `test-vectors.json` (cross-language crypto vectors) |
 
 ## Protocol in one paragraph
@@ -25,6 +25,11 @@ Status: Windows app, Android app and web app all work. The user installed the AP
 * **Auth:** a password proof `HMAC(PBKDF2(pw), "MDP1 auth"||TH)`, or an interactive ask → `auth_ok{perm}`. Then the session messages from PROTOCOL.md.
 
 ## Build / run / test (exact commands and quirks)
+* **Second laptop (since 2026-12-21; the paths below for `C:\Android` and Android Studio are the first PC's):**
+  * Repo at `D:\mydesk`. Go at `C:\Program Files\Go\bin`. JDK 17 at `C:\Program Files\Microsoft\jdk-17.0.21.103-hotspot` (set `JAVA_HOME`; no `JAVA_TOOL_OPTIONS` needed).
+  * Android SDK at `D:\Android\sdk` (`android\local.properties`, gitignored). Emulator AVD `mydesk35` (Android 15, x86_64) in `D:\Android\avd`: set `ANDROID_AVD_HOME=D:\Android\avd` and run `D:\Android\sdk\emulator\emulator.exe -avd mydesk35 -gpu swiftshader_indirect`.
+  * **Android release key:** `D:\Android\mydesk-release.jks` (alias `mydesk`, SHA-256 `8E:94:A4:CD:…:D2:0C`), password in `D:\Android\mydesk-release-password.txt`. Never commit them, and keep a backup: an APK signed with another key can't update the installed app. Build: set `MYDESK_KEYSTORE` and `MYDESK_KEYSTORE_PASSWORD`, then `gradlew :app:assembleRelease`.
+  * The MyDesk service is installed on this laptop too. A test host must use `-profile <name>` (for example `mydesk-console.exe -profile pcb -headless -noui -lan=false`), or it just opens the service's window.
 * **Windows:**
   * `.\scripts\build.ps1` runs the Go tests and builds `dist\mydesk.exe` (GUI), `dist\mydesk-console.exe`, the server binaries and the installer.
   * GUI exe build flags: `-tags desktop,production -ldflags "-s -w -H=windowsgui"`.
@@ -84,6 +89,34 @@ Status: Windows app, Android app and web app all work. The user installed the AP
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-21, v3.1.0 (second laptop): roadmap tier 1 finished, merged and released:**
+  * **Merged into `main`:**
+    * #1 H.264 video track on Windows (Media Foundation, GCC bandwidth estimation, JPEG fallback).
+    * #2 UX fixes (connected-device banner, service-mode tray icon, End task ends the session, fast "device not found").
+    * #3 DXGI Desktop Duplication capture (about 3 ms instead of about 45 ms per 1080p frame).
+    * #4 update check from GitHub Releases.
+    * #5 remote restart and auto-reconnect.
+    * #6 privacy mode.
+    * #7 device key encrypted with DPAPI.
+    * #8 Android host video: libwebrtc encoder, hardware H.264 or VP8. The video hello waits for the first captured frame.
+  * **Release pipeline:** `release.yml` now also builds and publishes the signed APK (repo secrets `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`; skipped without them), `mydesk-console.exe` and the relay servers. Gradle: one version source, and env-based signing. Lint's task dependency now covers every lint task (the release lint failed before).
+  * **Automated tests on merged main:**
+    * Go `go test ./...` passes.
+    * Web `ui.test.mjs` and `p2p.test.mjs` pass.
+    * Android: 106 core tests (`-PskipLive`), `assembleDebug`/`assembleRelease` and `lintDebug` pass.
+  * **Live tests on one laptop**, with the test host `-profile pcb`, the browser pane viewer, the emulator and the Go dialer:
+    * **PC→PC:** H.264 1920×1080 with DXGI, files (drives listed), chat both ways, the host's Disconnect ("ended the session" on the viewer).
+    * **Phone→PC:** password sign-in and Request access, accepted through `/ui/api/pending`.
+    * **PC→phone:** new opt-in test `MYDESK_DIAL_ID=<id> go test -tags public -run DialDevice -v .`. Request, then View only on the phone, then 5 frames.
+    * **Phone→phone:** the emulator connected to its own ID, with VP8 video.
+    * The release APK installs and connects.
+    * Not tested live here, because the host is this laptop: remote mouse and keyboard, and privacy mode. Both are unit-tested.
+  * **Open issues:**
+    * On the **emulator**, the phone viewer falls back to JPEG after 5 s on a PC's H.264 stream: the decoder produces frames, but WebView shows none in time (the software GPU). Needs a check on a real phone. So does the Android host's hardware H.264.
+    * A request approved through the control API while the service's private-desktop prompt is still open starts with the picture paused, so that session falls back to JPEG and GDI. Normal use answers the prompt itself.
+    * The viewer's status says "H.264" for any video track, VP8 included.
+    * **Phones with a self-built debug APK must uninstall it before installing the release APK** (different signing key), so they get a new ID.
+  * **GitHub quirk:** merging a PR with `--delete-branch` **closes** the PRs stacked on that branch; GitHub doesn't retarget them. Retarget dependents to `main` first, or delete branches only at the end.
 * **2026-12-07, round 7: ROADMAP #2 (service mode switch) and #6 (connect notification), verified on the real PC and phone:**
   * **Service mode switch:** Settings → *Service mode*. `POST /ui/api/service {on}` (`localui.go handleServiceMode`, `servicemode_windows.go`).
     * **On** (desktop app only, not a `-profile`): runs `mydesk.exe -service install -import-from <app config dir>` through UAC (`ShellExecuteExW runas`, owner = app window). Once the service runs, it removes the desktop app's password and trusted devices (so turning off later cannot bring back an old password or a device an admin has since removed), frees port 47823 (the helper retries that port for 10 s, so the service window keeps the origin, address book and keys), waits for a fresh `service-ui.url`, opens the service window, and quits. Errors after the service started are message boxes, never a second host.

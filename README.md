@@ -2,6 +2,12 @@
 
 Install MyDesk on two devices and connect by **ID** over the internet, **free**: no server to rent or run, and no accounts.
 
+**Download:** [latest release](https://github.com/muhammadali-og/mydesk/releases/latest)
+* **Windows:** `MyDesk-Setup-x.y.z.exe` (installer), or `mydesk.exe` (portable, no install).
+* **Android:** `MyDesk-x.y.z.apk` (sideload; see [2b](#2b-install-on-android-sideload-no-play-store)).
+* **Any browser:** the web app at **https://muhammadali-og.github.io/mydesk/**. Nothing to install.
+* **Advanced:** `mydesk-console.exe` (headless host), `mydesk-server*` (the optional self-hosted relay for Windows and Linux).
+
 ```
   PC / phone A                  free public infrastructure                  PC B (mydesk.exe)
   ┌──────────────┐  1. "who is 4 705 903 595?"  ┌──────────────────┐        ┌──────────────┐
@@ -29,7 +35,13 @@ Install MyDesk on two devices and connect by **ID** over the internet, **free**:
 | Address book with online dots | ✅ (presence via the brokers) |
 | PC user controls permissions and disconnects | ✅ |
 | UAC / lock / login screen | ✅ with service mode (see "Service mode" below) |
-| Control an **Android phone** | 🔜 needs an Android app (Android Studio) |
+| Smooth video | ✅ H.264 WebRTC video track with bandwidth estimation (Windows: Media Foundation + DXGI capture; Android: hardware H.264 or VP8). Falls back to JPEG pictures |
+| Privacy mode (black screen, block local input) | ✅ Windows 10 2004+ |
+| Remote restart, then auto-reconnect | ✅ in service mode |
+| Trusted devices (connect with no one present) | ✅ |
+| Device key protected at rest | ✅ Windows DPAPI |
+| Update check | ✅ Windows, from GitHub Releases |
+| Control an **Android phone** | ✅ Android app (sideload the APK) |
 
 How AnyDesk was reverse-engineered: [docs/ANYDESK_RE.md](docs/ANYDESK_RE.md). Protocols: [docs/PROTOCOL_P2P.md](docs/PROTOCOL_P2P.md), [docs/PROTOCOL_V2.md](docs/PROTOCOL_V2.md).
 
@@ -40,15 +52,16 @@ How AnyDesk was reverse-engineered: [docs/ANYDESK_RE.md](docs/ANYDESK_RE.md). Pr
   ```powershell
   .\scripts\build.ps1
   ```
-  Produces `installer\Output\MyDesk-Setup-3.0.0.exe` and `dist\mydesk.exe`.
-* **Android app:** needs the Android SDK (`C:\Android\SDK`) and Android Studio's JDK.
+  Produces `installer\Output\MyDesk-Setup-<version>.exe` and `dist\mydesk.exe`. The version for every platform is `AppVersion` in `installer\mydesk.iss`.
+* **Android app:** needs the Android SDK (path in `android\local.properties`, `sdk.dir=...`) and a JDK 17.
   ```powershell
-  $env:JAVA_HOME='C:\Program Files\Android\Android Studio1\jbr'; $env:JAVA_TOOL_OPTIONS='-Djdk.net.unixdomain.tmpdir=C:\Android\tmp'; android\gradlew.bat -p android :app:assembleDebug
+  $env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.21.103-hotspot'; android\gradlew.bat -p android :app:assembleDebug
   ```
-  Produces `android\app\build\outputs\apk\debug\app-debug.apk`. The `JAVA_TOOL_OPTIONS` line works around a JDK pipe bug when your user folder name has a space.
+  Produces `android\app\build\outputs\apk\debug\app-debug.apk`. If your user folder name has a space and the JDK fails with "Unable to establish loopback connection", also set `$env:JAVA_TOOL_OPTIONS='-Djdk.net.unixdomain.tmpdir=C:\Android\tmp'`.
+  A signed release APK: set `MYDESK_KEYSTORE` (path to the release key) and `MYDESK_KEYSTORE_PASSWORD`, then run `:app:assembleRelease`.
 
 ## 2. Install on Windows
-Run **`MyDesk-Setup-3.0.0.exe`**. Options:
+Run **`MyDesk-Setup-<version>.exe`** from the [releases](https://github.com/muhammadali-og/mydesk/releases/latest). Options:
 * Start with Windows (on by default).
 * Firewall rule for direct connections (on by default).
 * *Install as Windows service* (off by default): lets you see and control the lock screen and UAC prompts.
@@ -61,7 +74,8 @@ The **MyDesk app** then:
 Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy my ID, Start with Windows, Quit). Incoming requests pop up with **Accept / View only / Reject**. Without the installer: `dist\mydesk.exe` (GUI) or `dist\mydesk-console.exe -headless` (console).
 
 ## 2b. Install on Android (sideload, no Play Store)
-1. Copy `app-debug.apk` to the phone, or with USB debugging on run `adb install -r app-debug.apk`. Allow *Install unknown apps* for your file manager if asked.
+1. Download `MyDesk-<version>.apk` from the [releases](https://github.com/muhammadali-og/mydesk/releases/latest) on the phone and open it, or with USB debugging on run `adb install -r MyDesk-<version>.apk`. Allow *Install unknown apps* for your browser or file manager if asked.
+   * **Coming from a self-built `app-debug.apk`?** Release APKs are signed with the project's release key, so Android refuses to install one over a debug build ("App not installed" / "package conflicts"). Uninstall the old app first. The phone then gets a **new ID**, and PCs must trust it again. Later releases update in place.
 2. Open **MyDesk** → **Allow** notifications. The app shows the phone's own 10-digit ID.
 3. **To control other devices:** type their ID on Home → **Connect**. This is the same viewer as the web app.
 4. **To let your PC control this phone:**
@@ -170,7 +184,13 @@ The `server/` folder holds a self-hosted ID and relay server from an earlier des
 ## Releasing
 1. Bump `AppVersion` in `installer/mydesk.iss` and commit (the app's version comes from it).
 2. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. The *Release* workflow builds the installer and publishes the release (installer + `mydesk.exe`, notes generated). Running apps check it once a day and show "Update available" (switch off under Settings).
+3. The *Release* workflow (`.github/workflows/release.yml`) builds and publishes the release with generated notes:
+   * the installer, `mydesk.exe` and `mydesk-console.exe`;
+   * the relay server for Windows and Linux (amd64, arm64);
+   * the signed Android APK.
+   Running Windows apps check for releases once a day and show "Update available" (switch off under Settings).
+
+The APK is signed with the project's release key, kept **outside the repo**. The workflow reads it from the repo secrets `ANDROID_KEYSTORE_B64` (the `.jks` file, base64) and `ANDROID_KEYSTORE_PASSWORD`, and skips the APK if they're missing. **Back the key up:** an APK signed with any other key can't update the installed app.
 
 ## Tests
 ```powershell
@@ -178,6 +198,9 @@ cd host
 go test ./...                                   # unit + crypto + Go/JS interop
 go test -tags public -run "Public|P2P" -v .     # real P2P over the free brokers + STUN
 go test -tags e2e -run E2E -v .                 # LAN mode on the real desktop
+$env:MYDESK_DIAL_ID='1234567890'; go test -tags public -run DialDevice -v .   # this PC -> another device (accept it there)
+cd ..\clientweb; node p2p.test.mjs; node ui.test.mjs                         # web app
+cd ..\android; .\gradlew.bat :core:test -PskipLive :app:lintDebug           # Android core + lint
 ```
 
 ## Layout
