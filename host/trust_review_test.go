@@ -234,11 +234,27 @@ func TestReviewHostDisconnectUntrusts(t *testing.T) {
 		t.Fatal("the viewer's bye must not untrust")
 	}
 
-	// host Disconnect: trust removed, response says so, viewer told -1 then bye
+	// a plain host Disconnect ends the session and keeps the trust
 	r, ch, cp = dialAuth(ctx, t, s, "Phone", authMsgFor(t, "device", dev, nil))
-	defer cp.Close()
 	ss := waitSession(t, s)
-	c, m := uiCall(t, ui, http.MethodPost, "/ui/api/sessions/"+ss.sid+"/disconnect", "")
+	if c, m := uiCall(t, ui, http.MethodPost, "/ui/api/sessions/"+ss.sid+"/disconnect", ""); c != http.StatusOK || m["untrusted"] != false {
+		t.Fatalf("plain disconnect: %d %v", c, m)
+	}
+	nextMsg(t, ch, "bye")
+	cp.Close()
+	waitNoSessions(t, s)
+	if len(trustedList(s)) != 1 {
+		t.Fatal("a plain disconnect must keep the trust")
+	}
+
+	// Disconnect and remove trust: response says so, viewer told -1 then bye
+	r, ch, cp = dialAuth(ctx, t, s, "Phone", authMsgFor(t, "device", dev, nil))
+	if r.T != "auth_ok" {
+		t.Fatalf("trusted device after a plain disconnect: %+v", r)
+	}
+	defer cp.Close()
+	ss = waitSession(t, s)
+	c, m := uiCall(t, ui, http.MethodPost, "/ui/api/sessions/"+ss.sid+"/disconnect", `{"untrust":true}`)
 	if c != http.StatusOK || m["untrusted"] != true {
 		t.Fatalf("disconnect: %d %v", c, m)
 	}

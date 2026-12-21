@@ -311,7 +311,7 @@ class MainActivity : AppCompatActivity() {
                 "untrust" -> bool(host.untrust(a.getString("key")), "no such trusted device")
                 "clearTrusted" -> { host.clearTrusted(); ok() }
                 "setPerm" -> bool(host.setPerm(a.getString("sid"), a.getJSONObject("perm").toString()), "no such session")
-                "disconnect" -> when (host.disconnect(a.getString("sid"))) {
+                "disconnect" -> when (host.disconnect(a.getString("sid"), a.optBoolean("untrust", false))) {
                     MyDeskHost.Disconnect.NO_SESSION -> err("no such session")
                     MyDeskHost.Disconnect.UNTRUSTED -> """{"ok":true,"untrusted":true}"""
                     MyDeskHost.Disconnect.DISCONNECTED -> ok()

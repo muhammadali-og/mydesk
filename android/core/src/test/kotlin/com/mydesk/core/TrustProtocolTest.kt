@@ -532,13 +532,20 @@ class TrustProtocolTest {
     }
 
     /** M3: host-user Disconnect of a trusted device also removes its trust; a viewer bye does not. */
-    @Test fun hostDisconnectRemovesTrust() {
+    @Test fun hostDisconnectKeepsTrustUnlessAsked() {
         val h = Harness()
         val k = TestDeviceKey()
         h.trustDirect(k, "interactive")
+        val c0 = h.connect()
+        c0.auth(c0.proof(k, device()))
+        assertEquals(MyDeskHost.Disconnect.DISCONNECTED, h.host.disconnect(h.sid0())) // plain: the trust stays
+        c0.waitFor("bye")
+        c0.thread.join(5000)
+        assertNotNull(h.host.trust.lookup(k.spki))
+
         val c1 = h.connect()
         c1.auth(c1.proof(k, device()))
-        assertEquals(MyDeskHost.Disconnect.UNTRUSTED, h.host.disconnect(h.sid0()))
+        assertEquals(MyDeskHost.Disconnect.UNTRUSTED, h.host.disconnect(h.sid0(), untrust = true))
         assertEquals(-1L, c1.waitFor("trusted").getLong("until")) // told before the bye
         c1.waitFor("bye")
         c1.thread.join(5000)
@@ -560,7 +567,7 @@ class TrustProtocolTest {
         h.trustDirect(k, "password")
         val c4 = h.connect()
         c4.auth(c4.proof(k, passwordAuth(c4)))
-        assertEquals(MyDeskHost.Disconnect.UNTRUSTED, h.host.disconnect(h.sid0()))
+        assertEquals(MyDeskHost.Disconnect.UNTRUSTED, h.host.disconnect(h.sid0(), untrust = true))
         c4.thread.join(5000)
         assertNull(h.host.trust.lookup(k.spki))
 

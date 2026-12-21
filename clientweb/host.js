@@ -209,11 +209,19 @@ export function initHost(bridge, hooks) {
     const dc = el('button', { type: 'button', class: 'btn danger', text: 'Disconnect' });
     const wasTrusted = !!trustKeyFor(x.deviceId);
     dc.addEventListener('click', () => {
-      if (confirm(disconnectPrompt(x.name, wasTrusted))) run(() => bridge.disconnect(x.sid), wasTrusted ? 'Disconnected. That device is no longer trusted.' : 'Disconnected');
+      if (confirm(disconnectPrompt(x.name, wasTrusted))) run(() => bridge.disconnect(x.sid, false), wasTrusted ? 'Disconnected. It is still trusted.' : 'Disconnected');
     });
+    const actions = [dc];
+    if (wasTrusted) {
+      const forget = el('button', { type: 'button', class: 'btn ghost', text: 'Disconnect and remove trust' });
+      forget.addEventListener('click', () => {
+        if (confirm(disconnectPrompt(x.name, true, true))) run(() => bridge.disconnect(x.sid, true), 'Disconnected. That device is no longer trusted.');
+      });
+      actions.unshift(forget);
+    }
     const head = el('div', { class: 'sess-head' }, [
       el('div', { class: 'sess-who' }, [el('span', { class: 'sess-name', text: x.name }), sub]),
-      dc,
+      el('div', { class: 'sess-actions' }, actions),
     ]);
     const perms = el('div', { class: 'perms' });
     const defs = [['input', 'Control mouse and keyboard'], ['clipboard', 'Clipboard'], ['files', 'File transfer']];

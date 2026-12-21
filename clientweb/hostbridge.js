@@ -89,12 +89,14 @@ export const TRUST_ALWAYS_WARNING =
 export const TRUST_OFF_HINT = 'Trusted devices are off (Settings)';
 
 /**
- * Confirmation text for the host user's Disconnect. Hosts also stop trusting the session's device then
- * (PROTOCOL_V2 B3b): someone at this computer ending a session must not leave that device able to come back unasked.
+ * Confirmation text for the host user's Disconnect. A plain Disconnect keeps a trusted device trusted
+ * (PROTOCOL_V2 B3b); with untrust it also stops trusting it, so next time someone here has to accept it again.
  */
-export function disconnectPrompt(name, trusted) {
-  const q = 'Disconnect ' + (name || 'this device') + '?';
-  return trusted ? q + '\n\nThis also stops trusting that device: next time someone here has to accept it again.' : q;
+export function disconnectPrompt(name, trusted, untrust = false) {
+  const who = name || 'this device';
+  if (untrust) return 'Disconnect ' + who + ' and stop trusting it?\n\nNext time someone here has to accept it again.';
+  const q = 'Disconnect ' + who + '?';
+  return trusted ? q + '\n\nIt stays trusted and can connect again without asking.' : q;
 }
 /**
  * What trust control a pending request or session card may show (vm.trust, verified device ID):
@@ -242,7 +244,7 @@ export function desktopBridge(fetchFn) {
     saveSettings: (obj) => api('POST', '/settings', obj),
     respond: (rid, action, trustDays) => api('POST', '/pending/' + encodeURIComponent(rid), { action, trust_days: normTrustDays(trustDays) }),
     setPerm: (sid, perm) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/perm', perm),
-    disconnect: (sid) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/disconnect', {}),
+    disconnect: (sid, untrust) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/disconnect', { untrust: !!untrust }),
     trustSession: (sid, days) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/trust', { days: normTrustDays(days) }),
     untrust: (key) => api('POST', '/trusted/' + encodeURIComponent(key) + '/remove', {}),
     clearTrusted: () => api('POST', '/trusted/clear', {}),
@@ -269,7 +271,7 @@ export function androidBridge(native) {
     saveSettings: (obj) => call('saveSettings', obj),
     respond: (rid, action, trustDays) => call('respond', { rid, action, trust_days: normTrustDays(trustDays) }),
     setPerm: (sid, perm) => call('setPerm', { sid, perm }),
-    disconnect: (sid) => call('disconnect', { sid }),
+    disconnect: (sid, untrust) => call('disconnect', { sid, untrust: !!untrust }),
     trustSession: (sid, days) => call('trustSession', { sid, days: normTrustDays(days) }),
     untrust: (key) => call('untrust', { key }),
     clearTrusted: () => call('clearTrusted', {}),

@@ -409,14 +409,15 @@ class MyDeskHost(
     enum class Disconnect { NO_SESSION, DISCONNECTED, UNTRUSTED }
 
     /**
-     * Host-user Disconnect. Revokes the session's whole resume lineage and, if its verified device is trusted,
-     * removes that trust (any via) in the same action: [Disconnect.UNTRUSTED]. A viewer bye never untrusts.
+     * Host-user Disconnect. Revokes the session's whole resume lineage. With [untrust], a trusted verified device
+     * also loses its trust (any via) in the same action: [Disconnect.UNTRUSTED]; without it the trust stays and the
+     * device can connect again. A viewer bye never untrusts.
      */
-    fun disconnect(sid: String): Disconnect {
+    fun disconnect(sid: String, untrust: Boolean = false): Disconnect {
         val s = sessions[sid] ?: return Disconnect.NO_SESSION
         s.markNormalEnd()
         resume.revokeGrant(s.grant) // whole lineage, under the store lock, before the bye goes out
-        val removed = s.grant.device?.let { trust.removeDevice(it.spki) }
+        val removed = if (untrust) s.grant.device?.let { trust.removeDevice(it.spki) } else null
         if (removed != null) {
             log("trust removed on disconnect: ${removed.name} (${removed.id})")
             revokeDeviceGrants { removed.matches(it.spki) }

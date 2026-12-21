@@ -771,16 +771,23 @@ func (u *localUI) handleSessionDisconnect(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusNotFound, "session not found")
 		return
 	}
-	// The PC user throwing a viewer out also ends that device's trust (any
-	// via), or it could just come back. Its resume lineage dies first, as
-	// before; then the trust (the viewer is told -1 before the bye); then
-	// the bye. A viewer's own bye never untrusts.
+	// Disconnect ends this session; a trusted device stays trusted unless
+	// the PC user also asks to remove the trust ({"untrust":true}), which
+	// covers any via. The resume lineage always dies first, so the session
+	// can't simply resume; then the trust (the viewer is told -1 before the
+	// bye); then the bye. A viewer's own bye never untrusts.
+	var body struct{ Untrust bool }
+	_ = decodeBody(r, &body) // an empty body is a plain disconnect
 	ss.revokeGrant()
-	untrusted, err := u.srv.untrustDevice(ss.info.device)
-	if err != nil {
-		u.srv.logf("disconnect: removing trust: %v", err)
-	} else if untrusted {
-		u.srv.logf("trusted device %s (%s) removed: disconnected by the PC user", ss.info.Name, ss.info.device.id)
+	var untrusted bool
+	var err error
+	if body.Untrust {
+		untrusted, err = u.srv.untrustDevice(ss.info.device)
+		if err != nil {
+			u.srv.logf("disconnect: removing trust: %v", err)
+		} else if untrusted {
+			u.srv.logf("trusted device %s (%s) removed: disconnected by the PC user", ss.info.Name, ss.info.device.id)
+		}
 	}
 	ss.disconnectByHost()
 	if err != nil {

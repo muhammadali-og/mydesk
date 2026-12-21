@@ -433,3 +433,4 @@ textarea {
 }
 .svc-mode { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 14px; margin-top: 4px; border-top: 1px solid var(--line); }
 .svc-mode h3, .svc-mode p { margin: 0; }
+.sess-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }

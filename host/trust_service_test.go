@@ -391,12 +391,12 @@ func TestServiceTrustE2E(t *testing.T) {
 		t.Fatalf("second remove: %d", c)
 	}
 
-	// Disconnect from the control window also untrusts, through the service
+	// Disconnect and remove trust from the control window untrusts through the service
 	if err := svc.grantTrust(keyOf(dev), "Ali's phone", fullPerms, 0, viaInteractive, nil); err != nil {
 		t.Fatal(err)
 	}
 	helper.auth.reloadNow()
-	c, m := uiCall(t, p.helperUI, http.MethodPost, "/ui/api/sessions/"+ss.sid+"/disconnect", "")
+	c, m := uiCall(t, p.helperUI, http.MethodPost, "/ui/api/sessions/"+ss.sid+"/disconnect", `{"untrust":true}`)
 	if c != http.StatusOK || m["untrusted"] != true {
 		t.Fatalf("disconnect: %d %v", c, m)
 	}

@@ -193,7 +193,8 @@ assert.equal(fmtLastUsed(1e9 - 3 * 86400, 1e9), 'Last used 3 d ago');
 // host-side Disconnect of a trusted device also removes its trust: the prompt must say so
 assert.equal(disconnectPrompt('Phone', false), 'Disconnect Phone?');
 assert.ok(disconnectPrompt('Phone', true).startsWith('Disconnect Phone?\n\n'));
-assert.match(disconnectPrompt('Phone', true), /stops trusting/);
+assert.match(disconnectPrompt('Phone', true), /stays trusted/);
+assert.match(disconnectPrompt('Phone', true, true), /stop trusting/);
 assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
 
 // which trust control to show: switched off = hint only (hosts refuse grants), no verified key = nothing
