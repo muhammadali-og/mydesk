@@ -99,7 +99,7 @@ Status (2026-12-21): **v3.1.0 released** (Windows installer + exes, signed Andro
     * #6 privacy mode.
     * #7 device key encrypted with DPAPI.
     * #8 Android host video: libwebrtc encoder, hardware H.264 or VP8. The video hello waits for the first captured frame.
-  * **Release pipeline:** `release.yml` now also builds and publishes the signed APK (repo secrets `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`; skipped without them), `mydesk-console.exe` and the relay servers. Gradle: one version source, and env-based signing. Lint's task dependency now covers every lint task (the release lint failed before).
+  * **Release pipeline:** `release.yml` now also builds and publishes the signed APK (repo secrets `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`; skipped without them; both set on 2026-12-21, so from v3.1.1 on the APK is built by the workflow. v3.1.0's APK was uploaded by hand), `mydesk-console.exe` and the relay servers. Gradle: one version source, and env-based signing. Lint's task dependency now covers every lint task (the release lint failed before).
   * **Automated tests on merged main:**
     * Go `go test ./...` passes.
     * Web `ui.test.mjs` and `p2p.test.mjs` pass.
