@@ -236,8 +236,18 @@ func main() {
 	// control window instead of starting a second host. A -profile test
 	// instance has its own identity, so it may run beside the service.
 	if serviceRunning() && profileName == "" {
-		if *background || (gui && *minimized) {
+		if *background {
 			logger.Printf("the MyDesk service is running; not starting a user-mode host")
+			return
+		}
+		if gui { // stay as the service's tray icon (service mode has none of its own)
+			if !*minimized {
+				if err := openServiceUI(); err != nil {
+					guiError(err.Error())
+				}
+			}
+			logger.Printf("the MyDesk service is running; showing its tray icon")
+			runServiceTray(context.Background(), showSignal, logger)
 			return
 		}
 		fmt.Fprintln(out, "The MyDesk service is running on this PC; opening its control window.")

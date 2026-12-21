@@ -135,3 +135,20 @@ func TestGuiMode(t *testing.T) {
 		}
 	}
 }
+
+func TestTrayTooltip(t *testing.T) {
+	for _, c := range []struct {
+		id   string
+		n    int
+		want string
+	}{
+		{"", 0, "MyDesk"},
+		{"123 456 7890", 0, "MyDesk - 123 456 7890"},
+		{"123 456 7890", 1, "MyDesk - 123 456 7890\n1 device connected"},
+		{"", 3, "MyDesk\n3 devices connected"},
+	} {
+		if got := trayTooltip(c.id, c.n); got != c.want {
+			t.Errorf("trayTooltip(%q,%d) = %q, want %q", c.id, c.n, got, c.want)
+		}
+	}
+}
