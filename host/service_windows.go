@@ -690,7 +690,7 @@ func importUserConfig(dir, from string) (string, error) {
 		// Another administrator approved the elevation and can't read the
 		// user's encrypted key: the service starts with a new ID instead.
 		fmt.Fprintln(os.Stderr, "the desktop app's device key is encrypted for its own account; the service gets a new ID")
-		c.IdentityKeyDP, c.keyErr = nil, nil
+		c.IdentityKeyDP, c.keyErr, c.DeviceID = nil, nil, "" // the old server ID belongs to the old key
 	}
 	c.path = dst
 	unlock, err := lockConfigDir(dir)
