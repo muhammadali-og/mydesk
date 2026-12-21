@@ -195,6 +195,8 @@ type session struct {
 	normal   atomic.Bool // ended on purpose (bye, host user): the resume ticket dies with it
 
 	trustMu   sync.Mutex // serializes trust updates to the viewer (pushTrust)
+	pvMu      sync.Mutex // orders privacy on/off against permission changes and the session's end
+	pvEnded   bool       // the session is over: privacy may not be turned on any more
 	trustSent int64      // last trust state the viewer was told; -1 = not trusted
 
 	fs       fsState
@@ -287,7 +289,7 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 	if info.device != nil {
 		ss.trustSent = info.trustSent
 	}
-	defer setPrivacy(ss, false) // never outlive the session
+	defer ss.endPrivacy() // never outlive the session
 	if info.Video {
 		ss.settings.FPS = 30 // a video frame costs little; unchanged screens are skipped anyway
 	}
@@ -391,7 +393,9 @@ func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 	ss.perm = p
 	ss.mu.Unlock()
 	if !p.Input {
+		ss.pvMu.Lock()
 		_ = setPrivacy(ss, false)
+		ss.pvMu.Unlock()
 		ss.sendJSON(map[string]any{"t": "privacy", "on": false})
 	}
 	if !p.Files {
@@ -575,9 +579,24 @@ func (ss *session) ctrlAltDel() {
 	}
 }
 
+func (ss *session) endPrivacy() {
+	ss.pvMu.Lock()
+	ss.pvEnded = true
+	_ = setPrivacy(ss, false)
+	ss.pvMu.Unlock()
+}
+
 // setPrivacy blacks out the PC's own screen and input for this session
 // (privacy_windows.go). It ends with the session or with its input permission.
 func (ss *session) setPrivacy(on bool) {
+	ss.pvMu.Lock()
+	defer ss.pvMu.Unlock()
+	// Checked under pvMu: a message read just before the session ended, or
+	// before the PC's user took input away, must not turn it back on.
+	if on && (ss.pvEnded || !ss.permissions().Input) {
+		ss.sendJSON(map[string]any{"t": "privacy", "on": false})
+		return
+	}
 	if err := setPrivacy(ss, on); err != nil {
 		ss.sendJSON(map[string]string{"t": "error", "msg": "Privacy mode: " + err.Error()})
 		on = false
@@ -743,7 +762,7 @@ func (ss *session) captureLoop() {
 		ss.sendJSON(map[string]any{
 			"t": "hello", "host": ss.srv.deviceName(), "monitors": mons, "monitor": st.Monitor,
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
-			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "restart": ss.srv.restart != nil, "privacy": true,
+			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "restart": ss.srv.restart != nil, "privacy": privacySupported(),
 		})
 		return nil
 	}

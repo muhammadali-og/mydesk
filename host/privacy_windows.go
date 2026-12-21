@@ -5,14 +5,17 @@ package main
 // controls the desktop. A black, click-through, topmost window covers each
 // monitor and is left out of screen capture (WDA_EXCLUDEFROMCAPTURE,
 // Windows 10 2004+). Low-level hooks drop input that was not injected.
-// Ctrl+Alt+Del still reaches Windows, so the PC user is never locked out.
+// Ctrl+Alt+Del still reaches Windows and its secure screen (the Winlogon
+// desktop) is never covered, so the PC user is never locked out.
 
 import (
 	"errors"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -45,6 +48,14 @@ const (
 )
 
 var errPrivacyUnsupported = errors.New("privacy mode needs Windows 10 version 2004 or later")
+
+// privacySupported: WDA_EXCLUDEFROMCAPTURE exists from build 19041 (2004).
+// Older builds accept it as WDA_MONITOR, which capture sees as black.
+func privacySupported() bool {
+	return windows.RtlGetVersion().BuildNumber >= 19041
+}
+
+var pvDisplayChanged atomic.Bool // monitors were added, removed or resized
 
 // --- who wants it: on while any session does ---
 
@@ -128,6 +139,8 @@ var pvWndProc = syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
 		return 0
 	case 0x0021: // WM_MOUSEACTIVATE
 		return 3 // MA_NOACTIVATE
+	case 0x007E: // WM_DISPLAYCHANGE
+		pvDisplayChanged.Store(true)
 	}
 	r, _, _ := pTrDefWindowProc.Call(h, msg, wp, lp)
 	return r
@@ -164,7 +177,7 @@ func newPvCover() (*pvCover, error) {
 	if pvClassErr != nil {
 		return nil, pvClassErr
 	}
-	if pPvSetDisplayAffinity.Find() != nil {
+	if !privacySupported() {
 		return nil, errPrivacyUnsupported
 	}
 	c := &pvCover{}
@@ -197,12 +210,18 @@ func newPvCover() (*pvCover, error) {
 
 // raise keeps the covers above windows that became topmost later.
 func (c *pvCover) raise() {
+	if c == nil {
+		return
+	}
 	for _, h := range c.wins {
 		pSetWindowPos.Call(h, ^uintptr(0), 0, 0, 0, 0, pvRaise) // HWND_TOPMOST
 	}
 }
 
 func (c *pvCover) close() {
+	if c == nil {
+		return
+	}
 	for _, h := range c.hooks {
 		pPvUnhook.Call(h)
 	}
@@ -235,8 +254,13 @@ func privacyLoop(stop *atomic.Bool, ready chan<- uint32, errc chan<- error) {
 	}
 	ready <- windows.GetCurrentThreadId()
 	var m trayMsg
+	wait := uintptr(500)
+	if d != nil {
+		wait = 100 // a new input desktop stays uncovered until the next pass
+	}
+	raised := time.Now()
 	for !stop.Load() {
-		pPvMsgWait.Call(0, 0, 500, 0x04FF, 0x4) // QS_ALLINPUT, MWMO_INPUTAVAILABLE
+		pPvMsgWait.Call(0, 0, wait, 0x04FF, 0x4) // QS_ALLINPUT, MWMO_INPUTAVAILABLE
 		for {
 			if r, _, _ := pPvPeekMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0, 1); r == 0 { // PM_REMOVE
 				break
@@ -244,16 +268,24 @@ func privacyLoop(stop *atomic.Bool, ready chan<- uint32, errc chan<- error) {
 			pTrTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 			pTrDispatchMessage.Call(uintptr(unsafe.Pointer(&m)))
 		}
+		rebuild := pvDisplayChanged.Swap(false)
 		if d != nil {
 			if n := inputDesktopName(); n != "" && n != d.name && !isPromptDesktop(n) {
 				c.close() // a thread with windows or hooks can't change desktop
+				c = nil
 				d.sync()
-				if c, err = newPvCover(); err != nil {
-					c = &pvCover{}
-				}
 			}
 		}
-		c.raise()
+		// The secure desktop (Ctrl+Alt+Del, sign-in) is the PC user's way out: never cover it.
+		secure := d != nil && strings.EqualFold(d.name, "Winlogon")
+		if (rebuild || c == nil) && !secure {
+			c.close()
+			c, _ = newPvCover() // on failure c is nil and the next pass tries again
+		}
+		if time.Since(raised) >= 500*time.Millisecond { // not on every local mouse move
+			c.raise()
+			raised = time.Now()
+		}
 	}
 	c.close()
 	done()
