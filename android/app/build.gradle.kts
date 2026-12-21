@@ -39,7 +39,7 @@ val copyWebAssets by tasks.registering(Copy::class) {
     into(layout.buildDirectory.dir("generated/webAssets/web"))
 }
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach { dependsOn(copyWebAssets) }
-tasks.matching { it.name.startsWith("lintVital") || it.name.startsWith("lintAnalyze") }.configureEach { dependsOn(copyWebAssets) }
+tasks.matching { it.name.startsWith("lintVital") || it.name.startsWith("lintAnalyze") || it.name.endsWith("LintReportModel") }.configureEach { dependsOn(copyWebAssets) }
 
 dependencies {
     implementation(project(":core"))

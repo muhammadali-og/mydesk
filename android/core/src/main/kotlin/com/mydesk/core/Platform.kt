@@ -14,7 +14,17 @@ interface RtcFactory {
 interface RtcSession {
     /** Complete answer SDP after gathering. */
     val answerSdp: String
+    /** The screen's video track, when the offer asked for one and it was negotiated; else JPEG frames. */
+    val video: VideoOut? get() = null
     fun close()
+}
+
+/** The screen as a WebRTC video track (docs/PROTOCOL_P2P.md "Video track"). AND-app: libwebrtc's encoder. */
+interface VideoOut {
+    /** Frame size and bitrate cap (bits/s); called before the first frame and after every size change. */
+    fun configure(w: Int, h: Int, maxBitrate: Int)
+    /** One packed RGBA frame of the configured size. False if it could not be encoded. */
+    fun send(frame: ScreenFrame): Boolean
 }
 
 interface RtcEvents {

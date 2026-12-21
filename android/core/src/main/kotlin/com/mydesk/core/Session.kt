@@ -9,7 +9,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-class SessionInfo(val name: String, val ip: String, val perm: Perm, val grant: Grant = Grant(name), val resumed: Boolean = false)
+class SessionInfo(
+    val name: String, val ip: String, val perm: Perm, val grant: Grant = Grant(name), val resumed: Boolean = false,
+    val video: VideoOut? = null,
+)
 
 /**
  * One authenticated remote session (port of host/session.go): streams screen frames with ack flow control
@@ -48,8 +51,11 @@ class Session internal constructor(
     private val reconfig = AtomicBoolean(true)
     private val forceKey = AtomicBoolean(false)
     private val lock = Any()
+    private val video = info.video
+    /** The viewer asked for JPEG frames (it got no picture), or the encoder kept failing. */
+    private val noVideo = AtomicBoolean(info.video == null)
     private var quality = 60
-    private var fps = 15
+    private var fps = if (info.video != null) 30 else 15 // a video frame costs little; unchanged screens are skipped
     private var scale = 1.0
     private var lastX = 0f
     private var lastY = 0f
@@ -132,6 +138,10 @@ class Session internal constructor(
                 return
             }
             "refresh" -> { forceKey.set(true); return }
+            "novideo" -> {
+                if (!noVideo.getAndSet(true) && video != null) { host.log("video: the viewer shows no picture, back to JPEG frames"); reconfig.set(true) }
+                return
+            }
             "bye" -> { markNormalEnd(); host.revokeResume(sid); stop(); return }
             "chat" -> {
                 var text = m.optString("text")
@@ -238,6 +248,9 @@ class Session internal constructor(
         var outH = 0
         var seq = 0L
         val src = host.screen
+        var v: VideoOut? = null // this hello's mode: the video track, or JPEG frames with acks
+        var vFails = 0
+        var vLast = 0L
 
         fun setup(): Boolean {
             val sw = src.width
@@ -251,13 +264,20 @@ class Session internal constructor(
             val nw = if (sc >= 1.0) sw else maxOf(16, Math.round(sw * sc).toInt()) and 1.inv()
             val nh = if (sc >= 1.0) sh else maxOf(16, Math.round(sh * sc).toInt()) and 1.inv()
             if (enc == null || nw != outW || nh != outH) enc = TileEncoder(nw, nh)
+            v = if (noVideo.get()) null else video
+            // The viewer gives up on video 5 s after a video hello without a picture, and on a phone capture
+            // may still be waiting for the user to allow it: say "video" only once there is a frame.
+            if (v != null && src.frame() == null) return false
             outW = nw; outH = nh
+            v?.configure(outW, outH, maxBitrate(outW, outH, f, q))
             val p = perm
-            sendJson(JSONObject()
+            val hello = JSONObject()
                 .put("t", "hello").put("host", host.deviceName())
                 .put("monitors", JSONArray().put(JSONObject().put("i", 0).put("x", 0).put("y", 0).put("w", sw).put("h", sh).put("primary", true)))
                 .put("monitor", 0).put("w", outW).put("h", outH).put("quality", q).put("fps", f).put("scale", sc)
-                .put("viewOnly", !p.input).put("perm", p.toJson()))
+                .put("viewOnly", !p.input).put("perm", p.toJson())
+            if (v != null) hello.put("video", true)
+            sendJson(hello)
             forceKey.set(true)
             return true
         }
@@ -269,14 +289,25 @@ class Session internal constructor(
             val st: Triple<Int, Int, Double>
             synchronized(lock) { st = Triple(quality, fps, scale) }
             val start = System.nanoTime()
-            if (!waitForSlot()) return
+            val vo = v
+            if (vo == null && !waitForSlot()) return // video has no acks: the track paces itself
             val frame = src.frame()
             if (frame == null) { sleep(50); continue }
             if (src.width != screenW || src.height != screenH) { reconfig.set(true); continue }
             val e = enc ?: continue
             val packed = TileEncoder.pack(frame, outW, outH)
             val d = e.diff(packed, forceKey.getAndSet(false))
-            if (d.rects.isNotEmpty()) {
+            if (vo != null) {
+                // an unchanged screen is not encoded, but a frame still goes out every second
+                if (d.rects.isNotEmpty() || start - vLast >= 1_000_000_000L) {
+                    vLast = start
+                    if (vo.send(ScreenFrame(outW, outH, outW * 4, 4, java.nio.ByteBuffer.wrap(packed)))) vFails = 0
+                    else if (++vFails >= VIDEO_MAX_FAILS) {
+                        host.log("video: encoding keeps failing, back to JPEG frames")
+                        noVideo.set(true); reconfig.set(true)
+                    }
+                }
+            } else if (d.rects.isNotEmpty()) {
                 val pf = ScreenFrame(outW, outH, outW * 4, 4, java.nio.ByteBuffer.wrap(packed))
                 val jpegs = try { host.encodeRects(pf, d.rects, st.first) } catch (ex: Exception) { host.log("encode: ${ex.message}"); continue }
                 seq++
@@ -294,6 +325,14 @@ class Session internal constructor(
     }
 
     companion object {
+        const val VIDEO_MAX_FAILS = 5
+
+        /** Bitrate cap from the quality setting: about 0.02-0.12 bits per pixel and frame, at most 12 Mbit/s (as on Windows). */
+        fun maxBitrate(w: Int, h: Int, fps: Int, quality: Int): Int {
+            val bpp = 0.02 + (quality.coerceIn(10, 95) - 10) / 85.0 * 0.10
+            return minOf(12_000_000.0, w.toDouble() * h * fps * bpp).toInt()
+        }
+
         const val MAX_IN_FLIGHT = 2
         const val ACK_TIMEOUT_MS = 3000L
         private val INPUT_MSGS = setOf("mm", "md", "mu", "click", "wh", "text", "key", "kd", "ku", "combo", "action")
