@@ -1,0 +1,108 @@
+package com.mydesk.core
+
+import org.json.JSONObject
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import java.util.Collections
+
+class FakeVideo(@Volatile var ok: Boolean = true) : VideoOut {
+    val sizes: MutableList<Pair<Int, Int>> = Collections.synchronizedList(ArrayList())
+    @Volatile var bitrate = 0
+    override fun configure(w: Int, h: Int, maxBitrate: Int) { bitrate = maxBitrate }
+    override fun send(frame: ScreenFrame): Boolean { sizes.add(frame.w to frame.h); return ok }
+}
+
+class VideoSessionTest {
+    private class Conn(val ch: SecureChannel, val screen: ScreenSource) {
+        fun nextJson(t: String, ms: Long = 5000): JSONObject {
+            val dl = System.currentTimeMillis() + ms
+            while (System.currentTimeMillis() < dl) {
+                val (i, d) = try { ch.recv(500) } catch (e: PipeTimeoutException) { continue }
+                if (i == Mdp.INNER_JSON) JSONObject(String(d)).takeIf { it.getString("t") == t }?.let { return it }
+            }
+            fail<Unit>("no $t")
+            throw AssertionError()
+        }
+        /** Records other than JSON (frames) seen within [ms]. */
+        fun framesWithin(ms: Long): Int {
+            var n = 0
+            val dl = System.currentTimeMillis() + ms
+            while (System.currentTimeMillis() < dl) {
+                val (i, _) = try { ch.recv(100) } catch (e: PipeTimeoutException) { continue }
+                if (i == Mdp.INNER_FRAME) n++
+            }
+            return n
+        }
+    }
+
+    /** No frame until [ready]: capture waiting for the phone's user to allow it. */
+    private class LateScreen : ScreenSource {
+        @Volatile var ready = false
+        private val real = FakeScreen(200, 130)
+        override val width = 200
+        override val height = 130
+        override fun frame(): ScreenFrame? = if (ready) real.frame() else null
+    }
+
+    private fun connect(video: VideoOut, screen: ScreenSource = FakeScreen(200, 130)): Conn {
+        val store = FakeStore()
+        val ident = SoftwareIdentity.generate()
+        val host = MyDeskHost(store, ident, NoRtc, screen, FakeJpeg(), FakeInput(), null, FakeUi()) { "Test Phone" }
+        host.setPassword("correct horse 42")
+        val (hp, cp) = MemPipe.pair()
+        val tc = TestClient("viewer")
+        val ai = AuthInfo(true, true, Mdp.unb64(store.get("pass_salt")!!), 210000)
+        Thread {
+            val (ch, thash, hc) = hostHandshake(hp, ident, host.id, "Test Phone", ai, 5000)
+            host.authAndServe(ch, thash, cleanName(hc.name), "9.9.9.9", ai, hp, video)
+        }.apply { isDaemon = true; start() }
+        cp.write(tc.helloC())
+        val res = tc.finish(cp.read(5000), host.id, cp)
+        val auth = res.hello.getJSONObject("auth")
+        val pwKey = Mdp.pbkdf2("correct horse 42".toByteArray(), Mdp.unb64(auth.getString("salt")), auth.getInt("iter"), 32)
+        res.channel.sendJson(JSONObject().put("t", "auth").put("mode", "password").put("proof", Mdp.b64(Mdp.passwordProof(pwKey, res.th))))
+        val c = Conn(res.channel, screen)
+        c.nextJson("auth_ok")
+        return c
+    }
+
+    @Test fun screenGoesToTheTrackUntilNovideo() {
+        val v = FakeVideo()
+        val c = connect(v)
+        val hello = c.nextJson("hello")
+        assertTrue(hello.optBoolean("video"))
+        assertEquals(30, hello.getInt("fps"))
+        assertEquals(0, c.framesWithin(800), "no JPEG frames while video is on")
+        assertTrue(v.sizes.isNotEmpty() && v.sizes.all { it == 200 to 130 }, "track got ${v.sizes}")
+        assertTrue(v.bitrate > 0)
+
+        c.ch.sendJson(JSONObject().put("t", "novideo"))
+        assertFalse(c.nextJson("hello").has("video"))
+        assertTrue(c.framesWithin(2000) > 0, "JPEG frames after novideo")
+    }
+
+    @Test fun failingEncoderFallsBackToJpeg() {
+        val c = connect(FakeVideo(ok = false))
+        assertTrue(c.nextJson("hello").optBoolean("video"))
+        val changer = Thread { while (!Thread.interrupted()) { (c.screen as FakeScreen).shade++; try { Thread.sleep(40) } catch (e: InterruptedException) { break } } }
+        changer.start()
+        try {
+            assertFalse(c.nextJson("hello", 8000).has("video"))
+        } finally { changer.interrupt() }
+    }
+
+    @Test fun videoHelloWaitsForTheFirstFrame() {
+        val screen = LateScreen()
+        val c = connect(FakeVideo(), screen)
+        assertThrows(AssertionError::class.java) { c.nextJson("hello", 1500) } // the viewer's 5 s watchdog must not start yet
+        screen.ready = true
+        assertTrue(c.nextJson("hello").optBoolean("video"))
+    }
+
+    @Test fun bitrateFollowsQuality() {
+        val lo = Session.maxBitrate(1280, 720, 30, 10)
+        val hi = Session.maxBitrate(1280, 720, 30, 95)
+        assertTrue(lo in 500_000..600_000, "low $lo")
+        assertTrue(hi > lo && hi <= 12_000_000, "high $hi")
+    }
+}

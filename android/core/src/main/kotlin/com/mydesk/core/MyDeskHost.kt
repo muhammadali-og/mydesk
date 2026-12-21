@@ -589,7 +589,7 @@ class MyDeskHost(
                 ch.rebind(dc)
                 val ip = dc.remoteIp?.takeIf { it.isNotBlank() } ?: "p2p"
                 log("p2p: direct connection with ${cleanName(hc.name)} ($ip)")
-                authAndServe(ch, th, cleanName(hc.name), ip, ai, dc)
+                authAndServe(ch, th, cleanName(hc.name), ip, ai, dc, sess.video)
             } finally { incoming.decrementAndGet() }
         } catch (e: InterruptedException) {
             // stopping
@@ -604,7 +604,7 @@ class MyDeskHost(
 
     // ------------------------------------------------------------------ auth (host/incoming.go authAndServe)
 
-    internal fun authAndServe(ch: SecureChannel, th: ByteArray, name: String, ip: String, ai: AuthInfo, pipe: RecordPipe) {
+    internal fun authAndServe(ch: SecureChannel, th: ByteArray, name: String, ip: String, ai: AuthInfo, pipe: RecordPipe, video: VideoOut? = null) {
         val (inner, data) = ch.recv(3 * 60_000L) // the user may be typing
         val am = try { Json.parseObjectSafe(data) } catch (e: Exception) { return }
         if (inner != Mdp.INNER_JSON || am.optString("t") != "auth") return
@@ -735,7 +735,7 @@ class MyDeskHost(
         val g = grant ?: Grant(name, dev, lineage, passHash)
         val effName = g.name // a resumed or trusted session keeps the name the host user approved
         (pipe as? DcPipe)?.authed()
-        val s = Session(this, ch, pipe, SessionInfo(effName, ip, granted, g, resumed))
+        val s = Session(this, ch, pipe, SessionInfo(effName, ip, granted, g, resumed, video))
         // re-check revocation under the store lock right before registering (host-user Disconnect may have raced us)
         if (!resume.admit(g) { sessions[s.sid] = s }) {
             log("session aborted (disconnected by host): $effName ($ip)")
