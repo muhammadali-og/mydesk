@@ -97,6 +97,10 @@ async function connectTo(id, opts = {}) {
   const c = { id, abort, channel: null, hello: null, th: null, fp: '', phase: 'connecting', perm: { input: false, clipboard: false, files: false }, host: 'the remote device', ending: false, authMode: '', sentDevice: false, deviceId: '', noTrust: !!opts.noTrust };
   conn = c;
   const entry = book.findEntry(id);
+  // Bound "Finding device…": short when presence already says offline, else a little under the handshake's own 25 s.
+  const wasOffline = online[id] === false;
+  let notFound = false;
+  const findTimer = setTimeout(() => { notFound = true; abort.abort(); }, wasOffline ? 6000 : 15000);
   try {
     const hs = await connectP2P(id, {
       name: clientName(),
@@ -104,8 +108,9 @@ async function connectTo(id, opts = {}) {
       brokers: book.getBrokers(),
       iceServers: book.getIceServers(),
       signal: abort.signal,
-      onStatus: (t) => { if (my === attempt) showConnecting(t); },
+      onStatus: (t) => { if (t !== 'Finding device…') clearTimeout(findTimer); if (my === attempt) showConnecting(t); },
     });
+    clearTimeout(findTimer);
     if (my !== attempt) { hs.close(); return; }
     c.abort = null;
     c.channel = hs.channel;
@@ -118,10 +123,12 @@ async function connectTo(id, opts = {}) {
     hs.channel.onmessage = onInner;
     hs.channel.onclose = onChannelClose;
   } catch (e) {
+    clearTimeout(findTimer);
     if (my !== attempt) return;
     dropConnection();
     if (e instanceof KeyChangedError) { showKeyWarning(id, e.fingerprint); return; }
-    goHome(e && e.message ? e.message : 'Connection failed.');
+    const notFoundMsg = (wasOffline ? fmtId(id) + ' is offline. ' : 'Device not found: ') + 'It may be offline or the ID is wrong.';
+    goHome(notFound || (e && e.message === 'Handshake timed out') ? notFoundMsg : e && e.message ? e.message : 'Connection failed.', id);
     return;
   }
   // Trusted device (PROTOCOL_V2 B3b): no form, no Accept. A trusted entry always has a pinned key,
