@@ -21,8 +21,9 @@ type Config struct {
 	Iter     int    `json:"iter"`
 
 	// v2: network identity and rendezvous server
-	IdentityKey   []byte `json:"identity_key,omitempty"` // PKCS#8 ECDSA P-256
-	DeviceID      string `json:"device_id,omitempty"`    // assigned by the server
+	IdentityKey   []byte `json:"identity_key,omitempty"`       // PKCS#8 ECDSA P-256; on disk only from before v3.1 (see save)
+	IdentityKeyDP []byte `json:"identity_key_dpapi,omitempty"` // the same, DPAPI-encrypted for this Windows account (secret_windows.go)
+	DeviceID      string `json:"device_id,omitempty"`          // assigned by the server
 	DeviceName    string `json:"device_name,omitempty"`
 	ServerURL     string `json:"server_url,omitempty"`
 	ServerKey     string `json:"server_key,omitempty"`
@@ -45,7 +46,17 @@ type Config struct {
 
 	NoUpdateCheck bool `json:"no_update_check,omitempty"` // "Check for updates" switched off (default on); update.go
 
-	path string
+	path   string
+	keyErr error // the encrypted identity key can't be decrypted by this account (IdentityKey is empty)
+}
+
+// identityKeyReady reports whether IdentityKey can be used; with an error the
+// key exists but is unreadable here, and a new one must never replace it.
+func (c *Config) identityKeyReady() (bool, error) {
+	if c.keyErr != nil {
+		return false, errors.New("the device key in " + c.path + " can't be decrypted by this Windows account (copied from another account or PC, or the account's password was reset by an administrator: " + c.keyErr.Error() + "). To start with a new ID, remove its \"identity_key_dpapi\" line")
+	}
+	return len(c.IdentityKey) > 0, nil
 }
 
 func (c Config) updateCheckOn() bool { return !c.NoUpdateCheck }
@@ -77,12 +88,23 @@ func loadConfig(dir string) (*Config, error) {
 	if err := json.Unmarshal(data, c); err != nil {
 		return nil, errors.New("config.json is corrupt: " + err.Error())
 	}
+	if len(c.IdentityKeyDP) > 0 {
+		c.IdentityKey, c.keyErr = unprotectSecret(c.IdentityKeyDP)
+	}
 	c.Trusted = liveTrusted(c.Trusted, time.Now().Unix()) // expiry is wall clock: drop what ran out while we were off
 	return c, nil
 }
 
 func (c *Config) save() error {
-	data, err := json.MarshalIndent(c, "", "  ")
+	out := *c // the identity key is written encrypted; a key we can't decrypt stays as it was
+	if len(c.IdentityKey) > 0 {
+		blob, err := protectSecret(c.IdentityKey, isMachineConfig(c.path))
+		if err != nil {
+			return errors.New("encrypt the device key: " + err.Error())
+		}
+		out.IdentityKey, out.IdentityKeyDP = nil, blob
+	}
+	data, err := json.MarshalIndent(&out, "", "  ")
 	if err != nil {
 		return err
 	}
