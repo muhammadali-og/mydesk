@@ -43,8 +43,12 @@ type Config struct {
 	TrustRememberDays *int            `json:"trust_remember_days,omitempty"` // nil = 30; 0 = no expiry
 	Trusted           []trustedDevice `json:"trusted,omitempty"`
 
+	NoUpdateCheck bool `json:"no_update_check,omitempty"` // "Check for updates" switched off (default on); update.go
+
 	path string
 }
+
+func (c Config) updateCheckOn() bool { return !c.NoUpdateCheck }
 
 func configDir() (string, error) {
 	if d := os.Getenv("MYDESK_CONFIG_DIR"); d != "" { // portable / testing

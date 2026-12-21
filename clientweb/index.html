@@ -57,6 +57,14 @@
           <button id="connBannerEnd" type="button" class="btn small danger">Disconnect</button>
         </span>
       </div>
+      <div id="updNotice" class="notice update" hidden role="status">
+        <span id="updTxt" class="live-txt"></span>
+        <span class="live-actions">
+          <button id="updNotesBtn" type="button" class="btn small" aria-expanded="false" aria-controls="updNotes">What's new</button>
+          <button id="updGet" type="button" class="btn small primary">Download</button>
+        </span>
+        <pre id="updNotes" class="upd-notes" hidden></pre>
+      </div>
       <div id="cryptoWarn" class="notice bad" hidden role="alert">MyDesk needs HTTPS (or localhost).</div>
 
       <!-- Home -->
@@ -155,6 +163,11 @@
           <label id="hsAutoRow" class="switch-row" hidden>
             <span class="switch-text"><b>Start with Windows</b><small>Opens MyDesk in the tray when you sign in.</small></span>
             <input id="hsAutostart" type="checkbox" role="switch">
+            <span class="switch" aria-hidden="true"></span>
+          </label>
+          <label id="hsUpdRow" class="switch-row" hidden>
+            <span class="switch-text"><b>Check for updates</b><small>Once a day MyDesk asks GitHub if a newer version exists. Nothing is downloaded or installed for you.</small></span>
+            <input id="hsUpdate" type="checkbox" role="switch">
             <span class="switch" aria-hidden="true"></span>
           </label>
           <p id="hsService" class="note" hidden>MyDesk runs as a Windows service on this PC. An administrator manages these settings.</p>
