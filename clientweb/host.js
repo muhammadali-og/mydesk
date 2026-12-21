@@ -85,13 +85,34 @@ export function initHost(bridge, hooks) {
     $('navStatus').hidden = false;
     setPill($('navPill'), pillState());
     const n = vm.sessions.length;
-    $('navBadge').hidden = unread === 0;
-    $('navBadge').textContent = unread > 99 ? '99+' : String(unread);
+    renderLive();
     $('hostCard').hidden = false;
     $('aboutVer').textContent = vm.version ? 'MyDesk ' + vm.version : '';
     $('noSessions').hidden = n > 0;
     if (typeof hooks.onState === 'function') hooks.onState(vm);
   }
+
+  // Always-visible "someone is connected" banner + Sessions tab badge (unread chat wins, in red; else the count, in green).
+  function renderLive() {
+    const n = vm.sessions.length;
+    const badge = $('navBadge');
+    const shown = unread || n;
+    badge.hidden = shown === 0;
+    badge.classList.toggle('ok', !unread);
+    badge.textContent = shown > 99 ? '99+' : String(shown);
+    const one = n === 1 ? vm.sessions[0] : null;
+    $('connBanner').hidden = n === 0;
+    $('connBannerTxt').textContent = !n ? '' : one ? 'Connected: ' + one.name + ' \u00b7 ' + permSummary(one.perm).join(', ')
+      : n + ' devices connected';
+    $('connBannerEnd').hidden = !one;
+  }
+  $('connBannerOpen').addEventListener('click', () => document.querySelector('.tab[data-tab="sessions"]').click());
+  $('connBannerEnd').addEventListener('click', () => {
+    const x = vm.sessions[0];
+    if (vm.sessions.length !== 1) return;
+    const trusted = !!trustKeyFor(x.deviceId);
+    if (confirm(disconnectPrompt(x.name, trusted))) run(() => bridge.disconnect(x.sid, false), trusted ? 'Disconnected. It is still trusted.' : 'Disconnected');
+  });
 
   function renderCard() {
     $('hostId').textContent = vm.idText || '—';
@@ -623,7 +644,7 @@ export function initHost(bridge, hooks) {
   return {
     /** Called by the shell whenever the visible tab changes. */
     setTab(name) {
-      if (name === 'sessions') { unread = 0; hooks.onUnread(0); $('navBadge').hidden = true; const l = $('hostChatLog'); l.scrollTop = l.scrollHeight; }
+      if (name === 'sessions') { unread = 0; hooks.onUnread(0); renderLive(); const l = $('hostChatLog'); l.scrollTop = l.scrollHeight; }
     },
     refresh: poll,
     fmtHostId,
