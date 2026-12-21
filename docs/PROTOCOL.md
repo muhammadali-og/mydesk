@@ -70,6 +70,6 @@ Coordinates are **normalized floats 0..1** relative to the current monitor.
 | `{"t":"refresh"}` | force keyframe |
 | `{"t":"clipget"}` | ask for PC clipboard → server replies `clip` |
 | `{"t":"clipset","text":"..."}` | set PC clipboard |
-| `{"t":"action","a":"lock"}` | actions: `lock` (lock PC), `taskmgr` (Ctrl+Shift+Esc), `desktop` (Win+D) |
+| `{"t":"action","a":"lock"}` | actions: `lock` (lock PC), `taskmgr` (Ctrl+Shift+Esc), `desktop` (Win+D), `cad` (Ctrl+Alt+Del, service mode), `restart` (restart Windows after a 5 s notice; only when `hello` has `"restart": true`, i.e. service mode, which comes back at boot before anyone signs in). Actions need the input permission |
 
 Key names follow DOM `KeyboardEvent.key`: `Enter, Backspace, Tab, Escape, Delete, Insert, Home, End, PageUp, PageDown, ArrowUp/Down/Left/Right, F1..F24, Shift, Control, Alt, Meta (Win key), CapsLock, PrintScreen, ContextMenu, " "` (space), and any single character `a`–`z`, `0`–`9`, and punctuation.
