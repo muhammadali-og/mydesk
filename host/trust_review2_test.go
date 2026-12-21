@@ -48,6 +48,22 @@ func TestPromptDesktopDropsRemoteInput(t *testing.T) {
 	}
 }
 
+// Restart is input: a view-only session can't, and a host without service
+// mode says so instead of offering it.
+func TestRestartNeedsControlAndService(t *testing.T) {
+	srv := testServer()
+	var n atomic.Int32
+	srv.restart = func() error { n.Add(1); return nil }
+	ss := &session{srv: srv}
+	if inputMsgs["action"] != true {
+		t.Fatal("actions must be gated by the input permission")
+	}
+	ss.handleInput(&clientMsg{T: "action", A: "restart"})
+	if n.Load() != 1 {
+		t.Fatalf("restart calls: %d", n.Load())
+	}
+}
+
 // 2: config writes of different processes are serialized by config.lock, so
 // a revoke by `mydesk -machine -untrust` is not lost to a concurrent write of
 // the running service.

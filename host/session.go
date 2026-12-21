@@ -525,6 +525,10 @@ func (ss *session) handleInput(m *clientMsg) {
 		ss.ctrlAltDel()
 		return
 	}
+	if m.T == "action" && m.A == "restart" {
+		ss.restartPC()
+		return
+	}
 	if m.T == "combo" {
 		var ks []string
 		if json.Unmarshal(m.K, &ks) == nil && isCtrlAltDel(ks) {
@@ -558,6 +562,19 @@ func (ss *session) ctrlAltDel() {
 	}
 	if err := ss.srv.sas(); err != nil {
 		ss.sendJSON(map[string]string{"t": "error", "msg": "Ctrl+Alt+Del failed: " + err.Error()})
+	}
+}
+
+// restartPC needs service mode: only the service is sure to come back after
+// the restart, before anyone signs in. The hello offers it only then.
+func (ss *session) restartPC() {
+	if ss.srv.restart == nil {
+		ss.sendJSON(map[string]string{"t": "error", "msg": "Restart needs MyDesk's service mode on this PC"})
+		return
+	}
+	ss.srv.logf("restart requested by %s (%s)", ss.info.Name, ss.info.IP)
+	if err := ss.srv.restart(); err != nil {
+		ss.sendJSON(map[string]string{"t": "error", "msg": "Restart failed: " + err.Error()})
 	}
 }
 
@@ -707,7 +724,7 @@ func (ss *session) captureLoop() {
 		ss.sendJSON(map[string]any{
 			"t": "hello", "host": ss.srv.deviceName(), "monitors": mons, "monitor": st.Monitor,
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
-			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil,
+			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "restart": ss.srv.restart != nil,
 		})
 		return nil
 	}

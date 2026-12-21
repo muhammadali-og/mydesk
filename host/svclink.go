@@ -63,8 +63,9 @@ const sasMinGap = 2 * time.Second
 
 // svcLink is the service's connection to the current desktop helper.
 type svcLink struct {
-	srv *server
-	sas func() error // Ctrl+Alt+Del (SendSAS); nil in tests
+	srv     *server
+	sas     func() error // Ctrl+Alt+Del (SendSAS); nil in tests
+	restart func() error // restarts the PC (restartPC); nil in tests
 
 	mu      sync.Mutex
 	pc      *pipeConn
@@ -118,6 +119,14 @@ func (l *svcLink) handleCtrl(pc *pipeConn, b []byte) {
 	case "untrust", "untrust_all", "history_clear":
 		if m.Rid != "" {
 			go l.configOp(pc, m)
+		}
+	case "restart": // a remote session with control asked; the helper pipe is SYSTEM-only
+		if l.restart != nil {
+			go func() {
+				if err := l.restart(); err != nil {
+					l.srv.logf("restart: %v", err)
+				}
+			}()
 		}
 	case "sas":
 		l.mu.Lock()
@@ -458,6 +467,7 @@ func serveHelperConn(ctx context.Context, srv *server, pc *pipeConn) error {
 		}
 	}
 	srv.sas = func() error { return pc.sendCtrl(ctrlMsg{T: "sas"}) }
+	srv.restart = func() error { return pc.sendCtrl(ctrlMsg{T: "restart"}) }
 	srv.setServiceOp(ops.do)
 	return pc.run()
 }

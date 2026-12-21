@@ -396,7 +396,8 @@ function onChannelClose(err) {
   if (c.phase === 'authfail') { c.channel = null; return; }   // keep the failure message on screen
   if (c.phase === 'session') {
     const msg = 'Connection to ' + (c.host || 'the remote device') + ' was lost' + (err && err.message && err.message !== 'Channel closed' ? ' (' + err.message + ')' : '') + '.';
-    if (canResume(c)) startReconnect(c, msg);
+    if (c.restarting) startReconnect(c, msg, true);
+    else if (canResume(c)) startReconnect(c, msg);
     else goHome(msg, c.id);
   } else if (c.phase === 'resumewait') {
     // the new connection died before the host answered (or right after resume_failed won the race)
@@ -423,6 +424,10 @@ function onChannelClose(err) {
 // ticket only lives in memory, and the host key must still match the pinned one.
 const RESUME_TOTAL_MS = 90000;
 const RESUME_DELAYS = [1000, 2000, 4000, 8000];
+// A restart (PROTOCOL_P2P "restart"): the host is gone for a few minutes and its resume tickets with it,
+// so once it answers again we sign in afresh: a trusted device with its key, others with the form.
+const RESTART_TOTAL_MS = 5 * 60000;
+const RESTART_FIRST_MS = 20000;   // past the 5 s notice and the shutdown, so we don't reach the old process
 
 function ticketOf(m) {
   return typeof m.resume === 'string' && /^[A-Za-z0-9+/=]{40,64}$/.test(m.resume) ? m.resume : '';
@@ -438,18 +443,19 @@ function showReconnecting(text) {
   if (text) $('reconnTxt').textContent = text;
 }
 
-function startReconnect(c, lostMsg) {
+function startReconnect(c, lostMsg, restart = false) {
   c.phase = 'reconnecting';
   c.channel = null;
-  c.lostMsg = lostMsg;
+  c.lostMsg = restart ? (c.host || 'The remote device') + ' did not come back after the restart.' : lostMsg;
   c.resumeTry = 0;
   c.resumeCloses = 0;
   viewer.suspend();
   files.reset();
-  showReconnecting('Connection to ' + (c.host || 'the remote device') + ' lost. Reconnecting…');
+  showReconnecting(restart ? (c.host || 'The remote device') + ' is restarting. MyDesk reconnects when it is back; this can take a few minutes.'
+    : 'Connection to ' + (c.host || 'the remote device') + ' lost. Reconnecting…');
   clearTimeout(c.resumeDeadlineTimer);
-  c.resumeDeadlineTimer = setTimeout(() => { if (conn === c && c.phase !== 'session') giveUpResume(c, ''); }, RESUME_TOTAL_MS);
-  scheduleResume(c, 0);
+  c.resumeDeadlineTimer = setTimeout(() => { if (conn === c && c.phase !== 'session') giveUpResume(c, ''); }, restart ? RESTART_TOTAL_MS : RESUME_TOTAL_MS);
+  scheduleResume(c, restart ? RESTART_FIRST_MS : 0);
 }
 
 function scheduleResume(c, delay) {
@@ -480,6 +486,7 @@ async function resumeAttempt(c) {
   }
   if (c.abort === abort) c.abort = null;
   if (conn !== c || c.phase !== 'reconnecting') { hs.close(); return; }
+  if (c.restarting) { hs.close(); signInAgain(c); return; }   // back after the restart: no ticket survives it
   if (!(hs.hello && hs.hello.auth && hs.hello.auth.resume === true)) { hs.close(); giveUpResume(c, ''); return; }
   c.channel = hs.channel;
   c.hello = hs.hello;
@@ -502,6 +509,9 @@ function onResumeAuth(c, m) {
     resumeSession(p);
   } else if (m.t === 'auth_fail') {
     c.ending = true; // the host closes next; don't treat that as another drop
+    const entry = book.findEntry(c.id);
+    // The host restarted (its tickets are gone): a trusted device signs in again with its key, no password.
+    if (m.reason === 'resume_failed' && entry && entry.pub && book.trustActive(entry.trustedUntil)) { signInAgain(c); return; }
     giveUpResume(c, m.reason === 'resume_failed' ? 'The device needs you to sign in again.' : '');
   }
 }
@@ -519,6 +529,15 @@ function resumeSession(perm) {
   applyPerm(perm, false);
   renderStatus();
   toast('Reconnected to ' + (c.host || 'the remote device'), true);
+}
+
+// signInAgain replaces a lost session with a fresh connection (trusted device: no form).
+function signInAgain(c) {
+  clearTimeout(c.resumeTimer);
+  clearTimeout(c.resumeDeadlineTimer);
+  showReconnecting('');
+  viewer.reset();
+  connectTo(c.id);
 }
 
 function giveUpResume(c, why) {
@@ -610,6 +629,7 @@ function onSessionMessage(m) {
     case 'perm': if (m.perm && typeof m.perm === 'object') applyPerm(m.perm, false); break;
     case 'trusted': onTrustedMessage(m); break;
     case 'bye': {
+      if (conn.restarting) break;   // the host is going down for the restart we asked for
       const why = typeof m.reason === 'string' && m.reason ? ' (' + m.reason.slice(0, 100) + ')' : '';
       const id = conn.id, host = conn.host;
       conn.ending = true;
@@ -632,7 +652,15 @@ function renderStatus() {
   statusEl.textContent = [conn.host, fmtId(conn.id), s.fps + ' fps', s.kbs + ' kB/s', s.w + '×' + s.h + (s.video ? ' H.264' : ''), '\u{1F512} End-to-end encrypted · direct (P2P)'].join(' · ');
   statusEl.className = 'status ok';
 }
-viewer.setHooks({ renderTools: () => { if (conn && conn.phase === 'session') renderTools(); }, onStatus: () => { if (!stageSheet.hidden) renderStatus(); } });
+viewer.setHooks({
+  renderTools: () => { if (conn && conn.phase === 'session') renderTools(); },
+  onStatus: () => { if (!stageSheet.hidden) renderStatus(); },
+  onRestart: () => {   // the drop that follows is expected: wait for the PC to come back
+    if (!conn || conn.phase !== 'session') return;
+    conn.restarting = true;
+    toast('Restarting ' + (conn.host || 'the remote device') + '…', true);
+  },
+});
 viewer.setSender((o) => sendJSON(o));
 
 // ---------------------------------------------------------------- toolbar / sheet
