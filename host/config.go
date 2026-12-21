@@ -21,9 +21,9 @@ type Config struct {
 	Iter     int    `json:"iter"`
 
 	// v2: network identity and rendezvous server
-	IdentityKey   []byte `json:"identity_key,omitempty"` // PKCS#8 ECDSA P-256; on disk only from before v3.1 (see save)
+	IdentityKey   []byte `json:"identity_key,omitempty"`       // PKCS#8 ECDSA P-256; on disk only from before v3.1 (see save)
 	IdentityKeyDP []byte `json:"identity_key_dpapi,omitempty"` // the same, DPAPI-encrypted for this Windows account (secret_windows.go)
-	DeviceID      string `json:"device_id,omitempty"`    // assigned by the server
+	DeviceID      string `json:"device_id,omitempty"`          // assigned by the server
 	DeviceName    string `json:"device_name,omitempty"`
 	ServerURL     string `json:"server_url,omitempty"`
 	ServerKey     string `json:"server_key,omitempty"`
@@ -52,7 +52,7 @@ type Config struct {
 // key exists but is unreadable here, and a new one must never replace it.
 func (c *Config) identityKeyReady() (bool, error) {
 	if c.keyErr != nil {
-		return false, errors.New("the device key in config.json is encrypted for another Windows account or PC: " + c.keyErr.Error())
+		return false, errors.New("the device key in " + c.path + " can't be decrypted by this Windows account (copied from another account or PC, or the account's password was reset by an administrator: " + c.keyErr.Error() + "). To start with a new ID, remove its \"identity_key_dpapi\" line")
 	}
 	return len(c.IdentityKey) > 0, nil
 }

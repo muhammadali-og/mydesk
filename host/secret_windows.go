@@ -8,6 +8,7 @@ package main
 // copied config.json is useless on another PC.
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"unsafe"
@@ -25,8 +26,11 @@ func dpapiBlob(b []byte) *windows.DataBlob {
 }
 
 func dpapiOut(out *windows.DataBlob) []byte {
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
-	return append([]byte(nil), unsafe.Slice(out.Data, out.Size)...)
+	b := unsafe.Slice(out.Data, out.Size)
+	cp := append([]byte(nil), b...)
+	clear(b) // the decrypted key must not linger in freed memory
+	windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
+	return cp
 }
 
 func protectSecret(plain []byte, machine bool) ([]byte, error) {
@@ -41,8 +45,13 @@ func protectSecret(plain []byte, machine bool) ([]byte, error) {
 	return dpapiOut(&out), nil
 }
 
-// isMachineConfig: the config lives in the service's folder.
+// isMachineConfig: the config lives in the service's folder. A
+// MYDESK_CONFIG_DIR folder (portable, tests) is anyone's, so it keeps user
+// scope: machine scope would let any local program decrypt it.
 func isMachineConfig(path string) bool {
+	if os.Getenv("MYDESK_CONFIG_DIR") != "" {
+		return false
+	}
 	d, err := machineConfigDir()
 	return err == nil && strings.EqualFold(filepath.Clean(filepath.Dir(path)), filepath.Clean(d))
 }
