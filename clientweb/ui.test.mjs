@@ -122,6 +122,12 @@ assert.equal(await detectBridge(), null);
   assert.equal(h[1].id, '');                         // leading zero: not a MyDesk ID
   assert.equal(h[1].name.length, 64);
   assert.deepEqual(viewModel({}).history, []);
+// update notice: only a well-formed version is kept; hosts without the field (Android) report none
+assert.equal(viewModel({}).update, null);
+assert.equal(viewModel({}).updateCheck, null);
+assert.deepEqual(viewModel({ update: { version: '3.1.0', url: 'x', notes: 'a<b>' }, update_check: true }).update, { version: '3.1.0', notes: 'a<b>' });
+assert.equal(viewModel({ update: { version: '<img>', notes: '' } }).update, null);
+assert.equal(viewModel({ update_check: false }).updateCheck, false);
   assert.equal(viewModel({ platform: { captureMode: 'always' } }).platform.captureMode, 'always');
   assert.equal(viewModel({ platform: { captureMode: 'weird' } }).platform.captureMode, 'connect');
 }

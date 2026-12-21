@@ -47,9 +47,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'go-winres failed' }
 } finally { Pop-Location }
 
+# one version source: AppVersion in the installer script (host/update.go has a default for plain `go build`)
+$ver = [regex]::Match((Get-Content (Join-Path $root 'installer\mydesk.iss') -Raw), '#define AppVersion "([^"]+)"').Groups[1].Value
+if (-not $ver) { throw 'AppVersion not found in installer\mydesk.iss' }
 $desktop = @('build', '-tags', 'desktop,production', '-trimpath')
-Invoke-Go $hostDir ($desktop + @('-ldflags', '-s -w -H=windowsgui', '-o', (Join-Path $dist 'mydesk.exe'), '.'))
-Invoke-Go $hostDir ($desktop + @('-ldflags', '-s -w', '-o', (Join-Path $dist 'mydesk-console.exe'), '.'))
+Invoke-Go $hostDir ($desktop + @('-ldflags', "-s -w -H=windowsgui -X main.version=$ver", '-o', (Join-Path $dist 'mydesk.exe'), '.'))
+Invoke-Go $hostDir ($desktop + @('-ldflags', "-s -w -X main.version=$ver", '-o', (Join-Path $dist 'mydesk-console.exe'), '.'))
 Invoke-Go $serverDir @('build', '-trimpath', '-ldflags', '-s -w', '-o', (Join-Path $dist 'mydesk-server.exe'), '.')
 foreach ($arch in 'amd64', 'arm64') {
     $env:GOOS = 'linux'; $env:GOARCH = $arch; $env:CGO_ENABLED = '0'

@@ -187,8 +187,11 @@ export function viewModel(raw) {
         ts: Number(h.ts) || 0, mode: str(h.mode), viewOnly: !!h.view_only,
       };
     });
+  const up = s.update && typeof s.update === 'object' && /^\d+\.\d+\.\d+$/.test(str(s.update.version)) ? s.update : null;
   return {
     version: str(s.version),
+    updateCheck: typeof s.update_check === 'boolean' ? s.update_check : null,   // null = this host has no update check (Android)
+    update: up ? { version: up.version, notes: str(up.notes).slice(0, 4096) } : null,
     id: String(s.id || '').replace(/\D/g, ''),
     idText: fmtHostId(s.id),
     name: str(s.name),
@@ -251,6 +254,7 @@ export function desktopBridge(fetchFn) {
     setAutostart: (on) => api('POST', '/autostart', { on: !!on }),
     setServiceMode: (on) => api('POST', '/service', { on: !!on }),
     clearHistory: () => api('POST', '/history/clear', {}),
+    openUpdate: () => api('POST', '/update/open', {}),   // the host opens the release page itself; the window never navigates
   };
 }
 
