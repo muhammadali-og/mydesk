@@ -166,8 +166,8 @@ func openLogFile(path string) (*log.Logger, io.Closer, error) {
 // key first if there is none (locked, see updateConfigFile).
 func loadWithIdentity(dir string) (*Config, *identity, error) {
 	cfg, err := updateConfigFile(dir, func(c *Config) (bool, error) {
-		if len(c.IdentityKey) > 0 {
-			return false, nil
+		if ok, err := c.identityKeyReady(); ok || err != nil {
+			return ok && len(c.IdentityKeyDP) == 0, err // a key still in plain text gets encrypted now
 		}
 		ident, err := newIdentity()
 		if err != nil {
@@ -686,6 +686,12 @@ func importUserConfig(dir, from string) (string, error) {
 	// The same goes for trusted devices and their settings: none may come
 	// from a user-writable file (an admin sets them with -machine -trust...).
 	c.Trusted, c.TrustRemember, c.TrustRememberDays, c.TrustOff = nil, false, nil, false
+	if c.keyErr != nil {
+		// Another administrator approved the elevation and can't read the
+		// user's encrypted key: the service starts with a new ID instead.
+		fmt.Fprintln(os.Stderr, "the desktop app's device key is encrypted for its own account; the service gets a new ID")
+		c.IdentityKeyDP, c.keyErr, c.DeviceID = nil, nil, "" // the old server ID belongs to the old key
+	}
 	c.path = dst
 	unlock, err := lockConfigDir(dir)
 	if err != nil {
