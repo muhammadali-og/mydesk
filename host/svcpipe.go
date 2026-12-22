@@ -352,6 +352,14 @@ func (st *pipeStream) SendVideo(ctx context.Context, au []byte) error {
 	return st.send(innerVideo, au)
 }
 
+// SendAudio hands an Opus packet to the service, which owns the WebRTC track.
+func (st *pipeStream) SendAudio(ctx context.Context, ts uint32, pkt []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return st.send(innerAudio, append(binary.LittleEndian.AppendUint32(nil, ts), pkt...))
+}
+
 // VideoFeedback is what the service last reported from the track (innerVideoCtl).
 func (st *pipeStream) VideoFeedback() (bool, int) {
 	return st.vkey.Swap(false), int(st.vbr.Load())

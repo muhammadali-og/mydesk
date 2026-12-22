@@ -11,7 +11,10 @@ import * as book from './book.js';
 import * as devicekey from './devicekey.js';
 import * as viewer from './viewer.js';
 import * as files from './files.js';
-import { detectBridge, visibleTabs } from './hostbridge.js';
+import * as clip from './clipsync.js';
+import { wake } from './wake.js';
+import { icon } from './icons.js';
+import { detectBridge, visibleTabs, supportCodeOf } from './hostbridge.js';
 import { initHost } from './host.js';
 
 const hasCrypto = !!(globalThis.crypto && globalThis.crypto.subtle);
@@ -60,6 +63,7 @@ function goHome(msg, reconnectId) {
   dropConnection();
   viewer.reset();
   files.reset();
+  clip.reset();
   closeSheet();
   setBanner('');
   showReconnecting('');
@@ -119,7 +123,7 @@ async function connectTo(id, opts = {}) {
     c.fp = hs.fingerprint;
     c.host = (hs.hello && typeof hs.hello.name === 'string' && hs.hello.name) || c.host;
     c.phase = 'auth';
-    viewer.setVideo(hs.video, hs.videoRx);
+    viewer.setVideo(hs.video, hs.videoRx); attachSound(hs.audio);
     hs.channel.onmessage = onInner;
     hs.channel.onclose = onChannelClose;
   } catch (e) {
@@ -137,6 +141,7 @@ async function connectTo(id, opts = {}) {
   if (entry && entry.trustedUntil !== null && !book.trustActive(entry.trustedUntil)) book.setTrusted(id, null);   // expired
   else if (!c.noTrust && au.device === true && entry && entry.pub && book.trustActive(entry.trustedUntil)) { trustedAuth(c); return; }
   showAuth(opts.notice || '');
+  if (opts.support && au.support) { $('authPw').value = opts.support; $('authForm').requestSubmit(); }
 }
 
 async function trustedAuth(c) {
@@ -198,6 +203,8 @@ $('kwTrust').addEventListener('click', () => {
 // ---------------------------------------------------------------- authentication
 const AUTH_FAIL = {
   wrong_password: 'Wrong password.',
+  wrong_code: 'Wrong support code. Ask for the code shown there now.',
+  code_required: 'This device now also asks for a two-step code. Try again.',
   rejected: 'The person at the PC declined the request.',
   unavailable: 'The remote device cannot accept connections right now.',
 };
@@ -212,9 +219,12 @@ function authView(state, text) {
   const form = state === 'form';
   const au = conn && conn.hello && conn.hello.auth || {};
   $('authForm').hidden = !form;
-  $('pwBox').hidden = !(form && au.password);
+  $('pwBox').hidden = !(form && (au.password || au.support));
+  const pwName = !au.support ? 'Password' : au.password ? 'Password or support code' : 'Support code';
+  $('authPwLbl').textContent = pwName;
+  showCodeField();
   $('authReq').hidden = !(form && au.interactive);
-  $('orSep').hidden = !(form && au.password && au.interactive);
+  $('orSep').hidden = !(form && (au.password || au.support) && au.interactive);
   // "Remember this device" only when the host allows it and this browser can keep a device key
   const canRemember = !!(form && au.password && au.device === true && au.remember === true && devicekey.available());
   $('rememberRow').hidden = !canRemember;
@@ -229,6 +239,13 @@ function authView(state, text) {
   $('authDev').textContent = devId ? 'This device appears there as ' + fmtId(devId) : '';
 }
 
+/** The two-step code goes with a password; a support code needs none. */
+function showCodeField() {
+  const au = conn && conn.hello && conn.hello.auth || {};
+  $('authCodeLbl').hidden = $('authCode').hidden = !(au.password && au.totp === true) || !!(au.support && supportCodeOf($('authPw').value));
+}
+$('authPw').addEventListener('input', showCodeField);
+
 /** Fill the auth screen's header (also before a trusted-device sign-in, whose failure lands there). */
 function fillAuthHeader(c) {
   $('authHost').textContent = c.hello.name || c.host || 'Remote device';
@@ -239,13 +256,13 @@ function fillAuthHeader(c) {
 function showAuth(notice) {
   const c = conn;
   fillAuthHeader(c);
-  $('authPw').value = '';
+  $('authPw').value = $('authCode').value = '';
   $('authRemember').checked = false;               // remembering is never the default
   const au = c.hello.auth || {};
-  if (!au.password && !au.interactive) authView('fail', (notice ? notice + ' ' : '') + 'This device does not accept any sign-in method.');
+  if (!au.password && !au.interactive && !au.support) authView('fail', (notice ? notice + ' ' : '') + 'This device does not accept any sign-in method.');
   else authView('form', notice || '');
   show('auth');
-  if (au.password) setTimeout(() => { try { $('authPw').focus(); } catch { /* ignore */ } }, 50);
+  if (au.password || au.support) setTimeout(() => { try { $('authPw').focus(); } catch { /* ignore */ } }, 50);
 }
 
 $('authForm').addEventListener('submit', async (e) => {
@@ -253,27 +270,31 @@ $('authForm').addEventListener('submit', async (e) => {
   const c = conn;
   if (!c || c.phase !== 'auth' || $('pwBox').hidden) return;
   const pw = $('authPw').value;
-  if (!pw) { authView('form', 'Enter the password.'); return; }
   const au = c.hello.auth;
-  const iter = Number(au.iter);
+  const support = au.support ? supportCodeOf(pw) : '';
+  if (!pw || (!support && !au.password)) { authView('form', au.password ? 'Enter the password.' : 'Enter the 8-character support code shown on the other device.'); return; }
+  const code = $('authCode').hidden ? '' : $('authCode').value.trim();
+  if (!code && !$('authCode').hidden) { authView('form', 'Enter the code from your authenticator app.'); $('authCode').focus(); return; }
+  const { salt, iter: it } = support ? au.support : au;
+  const iter = Number(it);
   // A low iteration count would let an impostor crack the proof offline.
   if (!(iter >= 100000 && iter <= 2000000)) { authView('fail', 'The device sent unsafe password settings. Not sending your password.'); return; }
   if (!confirmFirstContact(c)) return;
-  const wantRemember = !$('rememberRow').hidden && $('authRemember').checked;
+  const wantRemember = !support && !$('rememberRow').hidden && $('authRemember').checked;
   c.phase = 'authwait';
-  c.authMode = 'password';
+  c.authMode = support ? 'support' : 'password';
   authView('wait', 'Verifying…');
   try {
-    const proof = await mdpPasswordProof(pw, au.salt, iter, c.th);
+    const proof = await mdpPasswordProof(support || pw, salt, iter, c.th);
     const dev = await deviceFields(c);
     if (conn !== c) return;
     // remember is only meaningful with a device proof (the host stores that key)
     const extra = wantRemember && dev.dpub && au.remember === true ? { remember: true } : {};
-    c.channel.sendJSON(authMsg(Object.assign({ mode: 'password', proof }, dev, extra)));
+    c.channel.sendJSON(authMsg(Object.assign({ mode: c.authMode, proof }, code ? { code } : {}, dev, extra)));
   } catch {
     if (conn === c) { c.phase = 'auth'; authView('form', 'Could not verify the password.'); }
   }
-  $('authPw').value = '';        // never kept
+  $('authPw').value = $('authCode').value = '';        // never kept
 });
 
 // On the first connection to a device nothing proves the key is genuine yet
@@ -328,6 +349,7 @@ function onAuthMessage(m) {
     if (r === 'not_trusted') { onNotTrusted(c); return; }
     c.phase = 'authfail';
     let msg = r === 'rejected' ? 'Nobody accepted on ' + (c.host || 'the remote device') + '. The request was declined or not answered in time.' : AUTH_FAIL[r] || 'Authentication failed.';
+    if (r === 'wrong_password' && c.hello.auth && c.hello.auth.totp === true) msg = 'Wrong password or code. Each code works only once.';
     if (r === 'locked') {
       const s = Number(m.retry_after) || 0;
       msg = 'Too many failed attempts. Try again' + (s > 0 ? ' in ' + (s >= 120 ? Math.ceil(s / 60) + ' min' : Math.ceil(s) + ' s') : ' later') + '.';
@@ -493,7 +515,7 @@ async function resumeAttempt(c) {
   c.th = hs.th;
   c.fp = hs.fingerprint;
   c.phase = 'resumewait';
-  viewer.setVideo(hs.video, hs.videoRx);
+  viewer.setVideo(hs.video, hs.videoRx); attachSound(hs.audio);
   hs.channel.onmessage = onInner;
   hs.channel.onclose = onChannelClose;
   hs.channel.sendJSON(authMsg({ mode: 'resume', ticket: c.ticket })).catch(() => { /* reported by onclose */ });
@@ -574,7 +596,7 @@ async function disconnect(msg) {
 // ---------------------------------------------------------------- session
 const stageSheet = $('sheet'), fab = $('fab'), statusEl = $('status');
 let openPanel = '';
-const panelIds = ['quality', 'monitor', 'keys', 'clip', 'chat', 'files'];
+const panelIds = ['quality', 'monitor', 'keys', 'clip', 'chat', 'files', 'draw', 'power', 'system'];
 let unread = 0;
 
 function startSession() {
@@ -584,8 +606,7 @@ function startSession() {
   bindFiles(c);
   $('chatLog').textContent = '';
   unread = 0;
-  openPanel = '';
-  for (const p of panelIds) $('p-' + p).hidden = true;
+  showPanel('');
   $('clipOut').value = ''; $('clipIn').value = '';
   setBanner('');
   show('app');
@@ -599,6 +620,7 @@ function startSession() {
 
 function bindFiles(c) {
   files.reset();
+  clip.reset();
   files.bind({
     sendJSON: (o) => sendJSON(o),
     sendChunk: (payload) => { if (c.channel && !c.channel.closed) c.channel.send(INNER_CHUNK, payload).catch(() => {}); },
@@ -622,8 +644,9 @@ function applyPerm(perm, initial) {
 
 function onSessionMessage(m) {
   switch (m.t) {
-    case 'hello': conn.privacyCap = m.privacy === true; viewer.handleHello(m); if (typeof m.host === 'string' && m.host) { conn.host = m.host; renderStatus(); } break;
-    case 'clip': $('clipOut').value = typeof m.text === 'string' ? m.text : ''; toast('PC clipboard received', true); break;
+    case 'hello': onHello(m); break;
+    case 'clip': clip.onClip(m); break;
+    case 'sysinfo': renderSystem(m.items); break;
     case 'status': setBanner(typeof m.msg === 'string' ? m.msg : ''); break;
     case 'error': toast(typeof m.msg === 'string' ? m.msg : 'Error'); break;
     case 'chat': if (typeof m.text === 'string') addChat(m.text.slice(0, 4000), false); break;
@@ -646,6 +669,20 @@ function onSessionMessage(m) {
   }
 }
 
+function onHello(m) {
+  const c = conn;
+  c.caps = {
+    privacy: m.privacy === true, draw: m.draw === true, sysinfo: m.sysinfo === true, switch: m.switch === true,
+    power: Array.isArray(m.power) ? m.power.filter((k) => k in POWER) : m.restart === true ? ['restart'] : [],
+  };
+  if (typeof m.host === 'string' && m.host) c.host = m.host;
+  clip.setCaps(m);
+  onSoundCap(m.audio === true);
+  if (Array.isArray(m.macs) && m.macs.length) book.upsert(c.id, { macs: m.macs });   // to wake it later
+  viewer.handleHello(m);                 // renders the tools
+  renderStatus();
+}
+
 function setBanner(msg) {
   const b = $('banner');
   if (msg) { b.textContent = msg; b.hidden = false; } else { b.hidden = true; b.textContent = ''; }
@@ -655,37 +692,55 @@ function setBanner(msg) {
 function renderStatus() {
   if (!conn || conn.phase !== 'session') return;
   const s = viewer.getStats();
-  statusEl.textContent = [conn.host, fmtId(conn.id), s.fps + ' fps', s.kbs + ' kB/s', s.w + '×' + s.h + (s.video ? ' H.264' : ''), '\u{1F512} End-to-end encrypted · direct (P2P)'].join(' · ');
-  statusEl.className = 'status ok';
+  if (!openPanel) $('sheetTitle').textContent = conn.host;
+  statusEl.textContent = '';
+  for (const t of ['ID ' + fmtId(conn.id), s.w + ' × ' + s.h, s.fps + ' fps', s.kbs + ' kB/s', s.video ? 'H.264 video' : 'JPEG frames']) statusEl.appendChild(el('span', { text: t }));
+  statusEl.appendChild(el('span', { class: 'enc', text: 'Encrypted end to end, connected directly' }));
 }
 let keyBridge = null, keyCap = Promise.resolve();   // in order: a late "on" must not win over "off"
 viewer.setHooks({
   renderTools: () => { if (conn && conn.phase === 'session') renderTools(); },
   onStatus: () => { if (!stageSheet.hidden) renderStatus(); },
   keyCapture: (on) => { keyCap = keyCap.then(() => keyBridge?.setKeyCapture?.(on)).catch(() => {}); },
-  onRestart: () => {   // the drop that follows is expected: wait for the PC to come back
-    if (!conn || conn.phase !== 'session') return;
-    conn.restarting = true;
-    toast('Restarting ' + (conn.host || 'the remote device') + '…', true);
-  },
+  beforePaste: (dt) => clip.beforePaste(dt),
+  copied: () => clip.copiedThere(),
 });
 viewer.setSender((o) => sendJSON(o));
+clip.bind({ send: (o) => sendJSON(o), perm: () => (conn && conn.phase === 'session' ? conn.perm : {}), host: () => (conn && conn.host) || 'the remote device' });
+clip.initDrop($('app'), () => { openSheet(); if (openPanel !== 'files') togglePanel('files'); });
+$('clipAuto').checked = clip.enabled();
+$('clipAuto').addEventListener('change', () => clip.setEnabled($('clipAuto').checked));
 
 // ---------------------------------------------------------------- toolbar / sheet
 function openSheet() { stageSheet.hidden = false; fab.hidden = true; renderStatus(); renderTools(); }
 function closeSheet() { stageSheet.hidden = true; fab.hidden = false; }
 $('sheetClose').addEventListener('click', closeSheet);
+$('sheetClose').appendChild(icon('close'));
+$('panelBack').addEventListener('click', () => { if (openPanel) togglePanel(openPanel); });
+$('panelBack').appendChild(icon('back'));
+$('disconnectBtn').addEventListener('click', () => { if (conn && confirm('Disconnect from ' + conn.host + '?')) disconnect(''); });
 stageSheet.addEventListener('mousedown', (e) => {
   const t = e.target;
   if (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.tagName === 'SELECT') return;
   e.preventDefault();               // keep focus (and the soft keyboard) where it is
 });
 
-function togglePanel(name) {
-  openPanel = openPanel === name ? '' : name;
+const PANEL_TITLES = {
+  quality: 'Quality', monitor: 'Monitors', keys: 'Keys', clip: 'Clipboard', chat: 'Chat', files: 'Files', draw: 'Draw on their screen', power: 'Power', system: 'System',
+};
+function showPanel(name) {
+  openPanel = name;
   for (const p of panelIds) $('p-' + p).hidden = p !== openPanel;
+  stageSheet.classList.toggle('has-panel', !!openPanel);
+  stageSheet.scrollTop = 0;
+  $('sheetTitle').textContent = PANEL_TITLES[openPanel] || (conn && conn.host) || '';
+}
+function togglePanel(name) {
+  showPanel(openPanel === name ? '' : name);
   if (openPanel === 'files' && !files.isLoaded()) files.load('');
   if (openPanel === 'chat') { unread = 0; updateUnread(); scrollChat(); }
+  if (openPanel === 'power') renderPower();
+  if (openPanel === 'system') { renderSystem(null); sendJSON({ t: 'sysinfo' }); }
   renderTools();
 }
 
@@ -706,38 +761,119 @@ function toggleFullscreen() {
 function renderTools() {
   if (!conn || conn.phase !== 'session') return;
   const toolsEl = $('tools');
+  const had = toolsEl.contains(document.activeElement) ? document.activeElement.dataset.tool : '';   // rebuilt below: keep the keyboard's place
   toolsEl.textContent = '';
-  const perm = conn.perm;
-  const add = (label, on, fn, cls, sub, badge) => {
-    const b = el('button', { type: 'button', class: 'btn' + (on ? ' on' : '') + (cls ? ' ' + cls : '') });
-    b.appendChild(document.createTextNode(label));
-    if (sub) b.appendChild(el('small', { text: sub }));
+  const perm = conn.perm, caps = conn.caps || {};
+  let box = null;
+  const group = (title) => { box = el('div', { class: 'tgroup', role: 'group', 'aria-label': title }, [el('h3', { text: title })]); toolsEl.appendChild(box); };
+  // on: true/false for something that is switched on or off, null for a button that just does something
+  const add = (pic, label, on, fn, { sub = '', badge = 0, warn = false } = {}) => {
+    const text = el('span', { text: label });
+    if (sub) text.appendChild(el('small', { text: sub }));
+    const b = el('button', { type: 'button', class: 'tool' + (warn ? ' warn' : ''), 'data-tool': pic }, [icon(pic), text]);
+    if (on !== null) b.setAttribute('aria-pressed', String(!!on));
     if (badge) b.appendChild(el('span', { class: 'bdg', text: String(badge) }));
     b.addEventListener('click', fn);
-    toolsEl.appendChild(b);
+    box.appendChild(b);
   };
+  const panel = (pic, label, name, opts) => add(pic, label, null, () => togglePanel(name), opts);
+
   if (perm.input) {
-    add('Keyboard', viewer.kbdFocused(), () => { if (viewer.toggleKeyboard()) closeSheet(); else renderTools(); });
-    add('Keys', openPanel === 'keys', () => togglePanel('keys'));
-    add(viewer.getMode() === 'touch' ? 'Touch' : 'Trackpad', false, () => {
-      const m = viewer.toggleMode();
-      toast('Mode: ' + (m === 'touch' ? 'Touch' : 'Trackpad'), true);
+    group('Control');
+    add('keyboard', 'Keyboard', viewer.kbdFocused(), () => { if (viewer.toggleKeyboard()) closeSheet(); else renderTools(); });
+    panel('keys', 'Keys', 'keys');
+    const touch = viewer.getMode() === 'touch';
+    add(touch ? 'touch' : 'trackpad', touch ? 'Touch' : 'Trackpad', null, () => {
+      toast(viewer.toggleMode() === 'touch' ? 'Touch: tap where you want to click' : 'Trackpad: slide to move the pointer, tap to click', true);
       renderTools();
-    }, '', 'mode');
+    });
+    if (navigator.maxTouchPoints > 0) add('rightclick', 'Right-click', viewer.isRightNext(), () => { viewer.setRightNext(!viewer.isRightNext()); if (viewer.isRightNext()) { closeSheet(); toast('Your next tap is a right-click', true); } });
+    if (caps.draw) add('draw', 'Draw', viewer.isDrawing(), toggleDrawing);
   }
-  if (viewer.getMonitors().list.length > 1) add('Monitor', openPanel === 'monitor', () => togglePanel('monitor'), '', String(viewer.getMonitors().cur + 1));
-  add('Quality', openPanel === 'quality', () => togglePanel('quality'));
-  add('Refresh', false, () => { viewer.requestRefresh(); toast('Refreshing', true); });
-  if (perm.input) add('View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, 'warn');
-  if (perm.input && conn.privacyCap) add('Privacy', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }), 'warn', conn.privacy ? 'on' : 'black screen');
-  if (perm.clipboard) add('Clipboard', openPanel === 'clip', () => togglePanel('clip'));
-  if (perm.files) add('Files', openPanel === 'files', () => togglePanel('files'));
-  add('Chat', openPanel === 'chat', () => togglePanel('chat'), '', '', unread);
-  if (recSupported()) add(recorder ? 'Stop rec' : 'Record', !!recorder, toggleRecording, 'warn');
-  add('Reset zoom', false, () => viewer.resetView());
-  if (host && host.hasImmersive()) add('Fullscreen', immersive, () => { immersive = !immersive; host.setImmersive(immersive); renderTools(); });
-  else if (fullscreenSupported()) add('Fullscreen', false, toggleFullscreen);
-  add('Disconnect', false, () => { if (confirm('Disconnect from ' + conn.host + '?')) disconnect(''); });
+
+  group('Picture');
+  if (viewer.getMonitors().list.length > 1) panel('monitor', 'Monitor ' + (viewer.getMonitors().cur + 1), 'monitor');
+  panel('quality', 'Quality', 'quality');
+  add('zoom', 'Reset zoom', null, () => viewer.resetView());
+  add('refresh', 'Refresh', null, () => { viewer.requestRefresh(); toast('Refreshing', true); });
+  if (host && host.hasImmersive()) add('fullscreen', 'Fullscreen', immersive, () => { immersive = !immersive; host.setImmersive(immersive); renderTools(); });
+  else if (fullscreenSupported()) add('fullscreen', 'Fullscreen', !!(document.fullscreenElement || document.webkitFullscreenElement), toggleFullscreen);
+  if (perm.input) add('eye', 'View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, { warn: true });
+
+  group('Share');
+  if (perm.clipboard) panel('clip', 'Clipboard', 'clip');
+  if (perm.files) panel('files', 'Files', 'files');
+  panel('chat', 'Chat', 'chat', { badge: unread });
+  if (conn.audioCap) add('sound', 'Sound', soundOn, () => { soundOn = !soundOn; LS.set('sound', soundOn ? 1 : 0); applySound(); renderTools(); });
+  if (recSupported()) add('record', recorder ? 'Stop recording' : 'Record', !!recorder, toggleRecording, { warn: true });
+
+  if (caps.sysinfo || perm.input) group('That device');
+  if (caps.sysinfo) panel('system', 'System', 'system');
+  if (perm.input) panel('power', 'Power', 'power');
+  if (perm.input && caps.privacy) add('privacy', 'Privacy', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }), { warn: true, sub: 'black screen' });
+  if (caps.switch && host) add('swap', 'Switch sides', null, switchSides);
+
+  if (had) toolsEl.querySelector('[data-tool="' + had + '"]')?.focus();
+}
+document.addEventListener('fullscreenchange', renderTools);
+
+// ---------------------------------------------------------------- drawing, power, system, switching sides
+function toggleDrawing() {
+  const on = !viewer.isDrawing();
+  viewer.setDrawing(on);
+  if (on !== (openPanel === 'draw')) togglePanel('draw'); else renderTools();
+}
+viewer.DRAW_COLORS.forEach((name, i) => {
+  const b = el('button', { type: 'button', class: 'btn swatch c' + i, 'aria-pressed': String(i === 0) }, [el('span', { class: 'sw', 'aria-hidden': 'true' })]);
+  b.append(name);
+  b.addEventListener('click', () => {
+    viewer.setDrawColor(i);
+    [...$('drawRow').children].forEach((x, k) => x.setAttribute('aria-pressed', String(k === i)));
+  });
+  $('drawRow').appendChild(b);
+});
+$('drawClear').addEventListener('click', () => viewer.clearDrawing());
+$('drawDone').addEventListener('click', () => { if (viewer.isDrawing()) toggleDrawing(); });
+
+const POWER = {
+  lock: { label: 'Lock', ask: (h) => 'Lock ' + h + '?' },
+  signout: { label: 'Sign out', ask: (h) => 'Sign out on ' + h + '? Apps there are closed, so unsaved work is lost.' },
+  restart: { label: 'Restart', ask: (h) => 'Restart ' + h + '? Apps there are closed, so unsaved work is lost. MyDesk reconnects when it is back.' },
+  shutdown: { label: 'Shut down', ask: (h) => 'Shut down ' + h + '? Unsaved work is lost, and you can’t connect again until someone switches it on or wakes it.' },
+};
+function renderPower() {
+  const row = $('powerRow');
+  row.textContent = '';
+  for (const kind of ['lock', 'signout', 'restart', 'shutdown']) {
+    if (kind !== 'lock' && !conn.caps.power.includes(kind)) continue;
+    const b = el('button', { type: 'button', class: 'btn' + (kind === 'shutdown' ? ' danger' : ''), text: POWER[kind].label });
+    b.addEventListener('click', () => {
+      const c = conn;
+      if (viewer.isViewOnly()) { toast('You are in view-only mode'); return; }
+      if (!confirm(POWER[kind].ask(c.host)) || !sendJSON({ t: 'action', a: kind })) return;
+      if (kind === 'restart') { c.restarting = true; toast('Restarting ' + c.host + '…', true); }   // the drop that follows is expected
+    });
+    row.appendChild(b);
+  }
+  $('powerNote').hidden = conn.caps.power.length > 0;
+}
+
+function renderSystem(items) {
+  const box = $('sysList');
+  box.textContent = '';
+  const rows = (Array.isArray(items) ? items : [['Reading…', '']]).filter((r) => Array.isArray(r)).slice(0, 40);
+  for (const [k, v] of rows) box.appendChild(el('div', null, [el('dt', { text: String(k) }), el('dd', { text: String(v) })]));
+}
+
+async function switchSides() {
+  const c = conn;
+  if (!confirm('Show your own screen to the person at ' + c.host + '?\n\nThey can then see and control this device until you end the session. This session closes when they accept.')) return;
+  try {
+    const code = await host.supportCode();
+    if (conn !== c || !sendJSON({ t: 'switch', id: host.self().id, code })) return;
+    sendJSON({ t: 'chat', text: 'I want to show you my screen. Open MyDesk, go to Sessions and choose “See their screen”.' });
+    toast(c.host + ' was asked to open your screen', true);
+  } catch (e) { toast(e.message); }
 }
 
 // ---------------------------------------------------------------- clipboard panel
@@ -755,7 +891,7 @@ $('clipCopy').addEventListener('click', async () => {
 });
 $('clipSend').addEventListener('click', () => {
   if (!conn || !conn.perm.clipboard) { toast('Clipboard is not permitted'); return; }
-  if (sendJSON({ t: 'clipset', text: $('clipIn').value })) toast('Sent to PC clipboard', true); else toast('Not connected');
+  if (sendJSON({ t: 'clipset', text: $('clipIn').value })) toast('Sent to the other clipboard', true); else toast('Not connected');
 });
 $('clipPaste').addEventListener('click', async () => {
   try { $('clipIn').value = await navigator.clipboard.readText(); } catch { toast('Paste blocked - long-press the box to paste'); }
@@ -783,11 +919,31 @@ $('chatForm').addEventListener('submit', (e) => {
   if (sendJSON({ t: 'chat', text })) { addChat(text, true); inp.value = ''; } else toast('Not connected');
 });
 
+// ---------------------------------------------------------------- sound of the remote device
+let soundOn = LS.get('sound', '1') === '1';
+const soundEl = $('remoteSound');
+function attachSound(track) {
+  soundEl.srcObject = track ? new MediaStream([track]) : null;
+  if (conn) conn.audioCap = false;                   // a new connection: the host starts silent
+}
+function onSoundCap(can) {                           // hello comes again after every change of the picture
+  const had = conn.audioCap;
+  conn.audioCap = can && !!soundEl.srcObject;
+  if (conn.audioCap && !had && soundOn) applySound();
+}
+function applySound() {
+  sendJSON({ t: 'audio', on: soundOn });
+  if (!soundOn) { soundEl.pause(); return; }
+  soundEl.play().catch(() => {                       // browsers want a tap first, e.g. after an automatic reconnect
+    document.addEventListener('pointerup', () => { if (soundOn) soundEl.play().catch(() => { /* stays silent */ }); }, { once: true });
+  });
+}
+
 // ---------------------------------------------------------------- recording
 let recorder = null, recChunks = [], recMime = '';
 function recSupported() { return typeof MediaRecorder !== 'undefined' && typeof viewer.canvas.captureStream === 'function'; }
-function pickMime() {
-  for (const m of ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4']) {
+function pickMime(sound) {
+  for (const m of sound ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'] : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4']) {
     try { if (MediaRecorder.isTypeSupported(m)) return m; } catch { /* ignore */ }
   }
   return '';
@@ -797,7 +953,9 @@ function startRecording() {
   if (!conn) return;
   try {
     const stream = viewer.canvas.captureStream(15);
-    recMime = pickMime();
+    const sound = conn.audioCap && soundOn ? soundEl.srcObject.getAudioTracks()[0] : null;
+    if (sound) stream.addTrack(sound.clone());
+    recMime = pickMime(!!sound);
     const rec = new MediaRecorder(stream, recMime ? { mimeType: recMime, videoBitsPerSecond: 4000000 } : { videoBitsPerSecond: 4000000 });
     const id = conn.id;
     const chunks = [];
@@ -888,27 +1046,19 @@ $('connectForm').addEventListener('submit', (e) => {
 $('homeReconnect').addEventListener('click', () => { const id = $('homeReconnect').dataset.id; if (id) connectTo(id); });
 
 function renderHome() {
-  const entries = book.getBook().sort((a, b) => (a.alias || a.id).localeCompare(b.alias || b.id));
+  // groups first, by name; devices without one at the end
+  const entries = book.getBook().sort((a, b) => !a.group - !b.group || a.group.localeCompare(b.group) || (a.alias || a.id).localeCompare(b.alias || b.id));
+  const grouped = entries.some((e) => e.group);
+  let group = null;
+  $('bookExport').hidden = entries.length === 0;
   const list = $('bookList');
   list.textContent = '';
   $('bookEmpty').hidden = entries.length > 0;
   for (const e of entries) {
-    const dot = el('span', { class: 'dot' + (online[e.id] ? ' on' : ''), title: online[e.id] ? 'Online' : 'Offline' });
-    dot.dataset.id = e.id;
-    const trusted = book.trustActive(e.trustedUntil);
-    const nameLine = el('span', { class: 'bline' }, [el('span', { class: 'bname', text: e.alias || fmtId(e.id) })]);
-    if (trusted) nameLine.appendChild(el('span', { class: 'tbadge', text: 'Trusted', title: 'Connects without approval ' + fmtTrust(e.trustedUntil) }));
-    const meta = el('span', { class: 'bmeta' }, [
-      nameLine,
-      el('span', { class: 'bsub', text: fmtId(e.id) + ' · ' + (e.lastConnected ? timeAgo(e.lastConnected) : 'never connected') + (trusted ? ' · trusted ' + fmtTrust(e.trustedUntil) : '') }),
-    ]);
-    const main = el('button', { type: 'button', class: 'bmain' }, [dot, meta]);
-    main.addEventListener('click', () => connectTo(e.id));
-    const ren = el('button', { type: 'button', class: 'bact', text: 'Rename' });
-    ren.addEventListener('click', () => {
-      const v = prompt('Name for this device', e.alias || '');
-      if (v !== null) { book.upsert(e.id, { alias: v.trim().slice(0, 64) }); renderHome(); }
-    });
+    if (grouped && e.group !== group) { group = e.group; list.appendChild(el('h3', { class: 'bgroup', text: group || 'No group' })); }
+    const main = deviceButton(e);
+    const ren = el('button', { type: 'button', class: 'bact', text: 'Edit', 'aria-label': 'Edit ' + (e.alias || fmtId(e.id)) });
+    ren.addEventListener('click', () => editDevice(e));
     const del = el('button', { type: 'button', class: 'bact del', text: 'Remove' });
     del.addEventListener('click', () => {
       if (confirm('Remove ' + (e.alias || fmtId(e.id)) + ' from the address book? Its saved key and this device\'s trusted-device key for it are forgotten too.')) {
@@ -917,21 +1067,82 @@ function renderHome() {
         renderHome();
       }
     });
-    list.appendChild(el('div', { class: 'brow' }, [main, ren, del]));
+    const row = [main, ...wakeButton(e), ren, del];
+    list.appendChild(el('div', { class: 'brow' }, row));
   }
-  const rec = book.recent(5);
-  $('recentSec').hidden = rec.length === 0;
+  // home: what is online first, then the last used
+  const rec = book.recent(100).sort((a, b) => !!online[b.id] - !!online[a.id]).slice(0, 8);
+  $('recentEmpty').hidden = rec.length > 0;
   const row = $('recentRow');
   row.textContent = '';
-  for (const e of rec) {
-    const chip = el('button', { type: 'button', class: 'chip' }, [
-      el('span', { class: 'dot' + (online[e.id] ? ' on' : '') }),
-      el('span', { class: 't', text: e.alias || fmtId(e.id) }),
-    ]);
-    chip.addEventListener('click', () => connectTo(e.id));
-    row.appendChild(chip);
-  }
+  for (const e of rec) row.appendChild(el('div', { class: 'brow' }, [deviceButton(e), ...wakeButton(e)]));
 }
+
+/** One line of the device register: name, ID, last use, and whether it answers now. */
+function deviceButton(e) {
+  const trusted = book.trustActive(e.trustedUntil);
+  const nameLine = el('span', { class: 'bline' }, [el('span', { class: 'bname', text: e.alias || fmtId(e.id) })]);
+  if (trusted) nameLine.appendChild(el('span', { class: 'tbadge', text: 'Trusted', title: 'Connects without approval ' + fmtTrust(e.trustedUntil) }));
+  const sub = el('span', { class: 'bsub' }, [el('span', { text: fmtId(e.id) }), el('span', { text: e.lastConnected ? 'Used ' + timeAgo(e.lastConnected) : 'Never connected' })]);
+  const on = online[e.id];
+  const state = el('span', { class: 'bstate' + (on ? ' on' : ''), text: on ? 'Online' : on === false ? 'Offline' : '' });
+  const main = el('button', { type: 'button', class: 'bmain' }, [el('span', { class: 'bmeta' }, [nameLine, sub]), state]);
+  main.addEventListener('click', () => connectTo(e.id));
+  return main;
+}
+
+/** The Wake button of an offline device whose network address is known, else nothing. */
+function wakeButton(e) {
+  if (online[e.id] || !e.macs.length) return [];
+  const w = el('button', { type: 'button', class: 'bact', text: waking.has(e.id) ? 'Waking…' : 'Wake', 'aria-label': 'Wake ' + (e.alias || fmtId(e.id)) });
+  w.disabled = waking.has(e.id);
+  w.addEventListener('click', () => wakeDevice(e));
+  return [w];
+}
+
+const waking = new Set();
+async function wakeDevice(e) {
+  const name = e.alias || fmtId(e.id);
+  waking.add(e.id);
+  renderHome();
+  try {
+    const by = await wake(e, { online, local: host && host.wake, name: clientName() });
+    toast(by.length ? 'Wake-up signal sent to ' + name + ' by ' + by.join(', ') + '. It can take a minute to come online.' : 'No device could send the wake-up signal to ' + name + '.', by.length > 0);
+  } catch (err) { toast(err.message); }
+  waking.delete(e.id);
+  if (currentScreen === 'home') renderHome();
+}
+
+function editDevice(e) {
+  const d = $('devEdit');
+  d.dataset.id = e.id;
+  $('devName').value = e.alias;
+  $('devGroup').value = e.group;
+  $('devGroups').textContent = '';
+  for (const g of new Set(book.getBook().map((x) => x.group).filter(Boolean))) $('devGroups').appendChild(el('option', { value: g }));
+  d.showModal();
+}
+$('devEditCancel').addEventListener('click', () => $('devEdit').close());
+$('devEditForm').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  book.upsert($('devEdit').dataset.id, { alias: $('devName').value.trim().slice(0, 64), group: book.cleanGroup($('devGroup').value) });
+  $('devEdit').close();
+  renderHome();
+});
+$('bookExport').addEventListener('click', () => saveBlob(new Blob([book.exportBook()], { type: 'application/json' }), 'MyDesk address book.json'));
+$('bookImport').addEventListener('click', () => $('bookFile').click());
+$('bookFile').addEventListener('change', async () => {
+  const f = $('bookFile').files[0];
+  $('bookFile').value = '';
+  if (!f) return;
+  try {
+    if (f.size > 2 << 20) throw new Error('This file is too large for an address book.');
+    const n = book.importBook(await f.text());
+    renderHome();
+    startPresence();
+    toast(n === 0 ? 'Every device in that file was already here' : n + (n === 1 ? ' device' : ' devices') + ' added', true);
+  } catch (e) { toast(e.message); }
+});
 
 function renderIncoming() {
   const hist = host ? host.history() : [];
@@ -939,8 +1150,8 @@ function renderIncoming() {
   const list = $('inList');
   list.textContent = '';
   for (const h of hist) {
-    const sub = (h.id ? fmtId(h.id) + ' · ' : 'web browser · ') + (h.ts ? timeAgo(h.ts * 1000) : '') + (h.viewOnly ? ' · view only' : '') + (h.mode === 'trusted' ? ' · trusted device' : '');
-    const meta = el('span', { class: 'bmeta' }, [el('span', { class: 'bname', text: h.name }), el('span', { class: 'bsub', text: sub })]);
+    const sub = [h.id ? fmtId(h.id) : 'Web browser', h.ts ? timeAgo(h.ts * 1000) : '', h.viewOnly ? 'View only' : '', h.mode === 'trusted' ? 'Trusted device' : ''].filter(Boolean);
+    const meta = el('span', { class: 'bmeta' }, [el('span', { class: 'bname', text: h.name }), el('span', { class: 'bsub' }, sub.map((t) => el('span', { text: t })))]);
     const main = el('button', { type: 'button', class: 'bmain', title: h.id ? 'Connect to ' + h.name : 'Browsers have no ID to connect back to' }, [meta]);
     if (h.id) main.addEventListener('click', () => { setTab('home'); connectTo(h.id); });
     else main.disabled = true;
@@ -1059,6 +1270,7 @@ detectBridge().then((bridge) => {
   const sessionsTab = document.querySelector('.tab[data-tab="sessions"]');
   host = initHost(bridge, {
     onUnread: () => {},
+    onSwitch: (id, code) => connectTo(id, { support: code }),
     isSessionsTabOpen: () => currentTab === 'sessions' && currentScreen === 'home',
     onState: (vm) => {
       const sig = vm.history.map((h) => h.id + '~' + h.name + '~' + h.ts).join('|');

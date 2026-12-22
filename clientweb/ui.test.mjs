@@ -4,7 +4,10 @@ import {
   fmtHostId, fmtDuration, countdownLeft, countdownFraction, onlineStatus, permSummary,
   validatePassword, viewModel, visibleTabs, desktopBridge, androidBridge, detectBridge, MIN_PASSWORD,
   normTrustDays, fmtExpiry, fmtLastUsed, trustOffer, TRUST_OFF_HINT, TRUST_PROMPT_HINT, disconnectPrompt, TRUST_REQUEST_CHOICES, TRUST_SESSION_CHOICES, REMEMBER_DAYS_CHOICES, TRUST_ALWAYS_WARNING,
+  supportCodeOf, fmtSupportCode,
 } from './hostbridge.js';
+import { qrMatrix } from './qr.js';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { b64decode, mdpDeriveID } from './mdp.js';
 import { parseTrustedUntil, trustActive } from './book.js';
@@ -30,7 +33,7 @@ assert.equal(countdownFraction(5, 0), 0);
 assert.equal(countdownFraction(90, 60), 1);
 
 // online pill
-assert.deepEqual(onlineStatus({ p2p: { brokers: 3, total: 3 } }), { kind: 'ok', text: 'Online · 3/3 brokers' });
+assert.deepEqual(onlineStatus({ p2p: { brokers: 3, total: 3 } }), { kind: 'ok', text: 'Online' });
 assert.equal(onlineStatus({ p2p: { brokers: 0, total: 3 } }).kind, 'warn');
 assert.equal(onlineStatus({ p2p: { brokers: 0, total: 3 }, server: { error: 'x' } }).kind, 'bad');
 assert.equal(onlineStatus({ server: { connected: true } }).text, 'Online');
@@ -42,6 +45,25 @@ assert.deepEqual(permSummary({}), ['View only']);
 assert.match(validatePassword('short', 'short'), /10/);
 assert.match(validatePassword('longenough1', 'different11'), /match/);
 assert.equal(validatePassword('x'.repeat(MIN_PASSWORD), 'x'.repeat(MIN_PASSWORD)), '');
+
+// support codes: never confused with a password (10 characters or more)
+assert.equal(supportCodeOf('k7qm-3xpd'), 'K7QM3XPD');
+assert.equal(supportCodeOf(' K7QM 3XPD '), 'K7QM3XPD');
+assert.equal(supportCodeOf('K7QM3XP0'), '');      // 0 is not used in codes
+assert.equal(supportCodeOf('K7QM-3XPD-22'), '');
+assert.equal(supportCodeOf('K7QM  3XPD'), '');    // ten characters: may be a password
+assert.equal(supportCodeOf(null), '');
+assert.equal(fmtSupportCode('K7QM3XPD'), 'K7QM-3XPD');
+
+// QR code: this matrix was compared bit by bit with rsc.io/qr (version 6-L, mask 0)
+assert.equal(createHash('sha256').update(qrMatrix('otpauth://totp/MyDesk:My%20PC?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=MyDesk')
+  .map((r) => r.join('')).join('\n')).digest('hex'), 'd384a93367b932734f5b99021bd5fa1d1af8e40df03835e0a65ae17123838f5e');
+assert.throws(() => qrMatrix('x'.repeat(135)));
+
+// new host settings: missing on older hosts, not "off"
+assert.deepEqual([viewModel({}).idleMinutes, viewModel({}).lockOnEnd, viewModel({}).totp, viewModel({}).support], [null, null, null, null]);
+const vs = viewModel({ idle_minutes: 15, lock_on_end: true, totp: { enabled: true, backup_left: 7 }, support: { code: 'K7QM3XPD', expires_in: 60 } });
+assert.deepEqual([vs.idleMinutes, vs.lockOnEnd, vs.totp, vs.support], [15, true, { enabled: true, backupLeft: 7 }, { code: 'K7QM3XPD', expiresIn: 60 }]);
 
 // view model tolerates junk and normalises the Go schema
 const vm = viewModel({
@@ -360,6 +382,30 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   const fetchStub = async (url, init) => { calls.push([url, init.method, init.body]); return { ok: true, status: 202, json: async () => ({ ok: true }) }; };
   await desktopBridge(fetchStub).setServiceMode(1);
   assert.deepEqual(calls.at(-1), ['/ui/api/service', 'POST', '{"on":true}']);
+}
+
+// address book: export and import. What is saved here wins, above all the pinned key; trust never travels.
+{
+  const mem = new Map();
+  globalThis.localStorage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) };
+  const book = await import('./book.js');
+  book.upsert('1234567890', { alias: 'Office', pub: 'KEY', fp: 'FP', trustedUntil: 0, group: 'Work', macs: ['00:11:22:33:44:55', 'junk'] });
+  const file = book.exportBook();
+  assert.ok(!file.includes('trusted'));
+  assert.equal(book.importBook(file), 0);
+  assert.equal(book.findEntry('1234567890').trustedUntil, 0);
+  assert.equal(book.importBook(file.replace('KEY', 'EVIL')), 0);
+  assert.equal(book.findEntry('1234567890').pub, 'KEY');
+  mem.clear();
+  assert.equal(book.importBook(file), 1);
+  assert.deepEqual(book.findEntry('1234567890'), { id: '1234567890', alias: 'Office', pub: 'KEY', fp: 'FP', group: 'Work', macs: ['00:11:22:33:44:55'], lastConnected: 0, trustedUntil: null });
+  assert.throws(() => book.importBook('{}'), /address book/);
+  assert.throws(() => book.importBook('nope'), /address book/);
+  // who can wake a device: online, trusted and not the sleeping one
+  const { helpersFor } = await import('./wake.js');
+  const d = (id, trustedUntil, lastConnected) => ({ id, pub: 'K', trustedUntil, lastConnected });
+  const ids = helpersFor('1', [d('1', 0, 9), d('2', 0, 1), d('3', 0, 5), d('4', null, 9), d('5', 0, 9)], { 1: true, 2: true, 3: true, 4: true, 5: false }).map((e) => e.id);
+  assert.deepEqual(ids, ['3', '2']);
 }
 
 console.log('ui.test.mjs: all passed');

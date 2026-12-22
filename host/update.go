@@ -1,15 +1,21 @@
 package main
 
 // Update check: asks GitHub whether a newer release exists and tells the
-// control window. It never downloads or installs anything.
+// control window. On the user's click it downloads that release's installer,
+// checks it against the SHA-256 GitHub lists for it, and starts it; Windows
+// then asks for permission as for any installer.
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,7 +24,7 @@ import (
 )
 
 // version is the app version; scripts/build.ps1 sets it from installer\mydesk.iss (-X main.version=...).
-var version = "3.1.0"
+var version = "3.2.0"
 
 const (
 	releaseAPI      = "https://api.github.com/repos/muhammadali-og/mydesk/releases/latest"
@@ -26,17 +32,20 @@ const (
 	updateEvery     = 24 * time.Hour
 	updateFirstWait = 30 * time.Second
 	updateNotesMax  = 4096
+	updateSetupMax  = 200 << 20
 )
 
 type updateInfo struct {
 	Version string `json:"version"`
 	URL     string `json:"url"`
 	Notes   string `json:"notes"`
+
+	setupURL, setupSum string // the installer and its SHA-256 (hex); "" = open the page instead
 }
 
 var semverRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)$`)
 
-// parseSemver reads "3.1.0" or "v3.1.0"; anything else (pre-release suffixes included) is not a version.
+// parseSemver reads "3.2.0" or "v3.1.0"; anything else (pre-release suffixes included) is not a version.
 func parseSemver(s string) (v [3]int, ok bool) {
 	m := semverRe.FindStringSubmatch(strings.TrimSpace(s))
 	if m == nil {
@@ -88,6 +97,11 @@ func fetchUpdate(ctx context.Context, client *http.Client, apiURL, current strin
 		Body   string `json:"body"`
 		Draft  bool   `json:"draft"`
 		Prerel bool   `json:"prerelease"`
+		Assets []struct {
+			Name   string `json:"name"`
+			URL    string `json:"browser_download_url"`
+			Digest string `json:"digest"`
+		} `json:"assets"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
 		return nil, err
@@ -102,7 +116,95 @@ func fetchUpdate(ctx context.Context, client *http.Client, apiURL, current strin
 	if len(notes) > updateNotesMax {
 		notes = strings.ToValidUTF8(notes[:updateNotesMax], "") + "\u2026"
 	}
-	return &updateInfo{Version: strings.TrimPrefix(strings.TrimSpace(rel.Tag), "v"), URL: rel.URL, Notes: notes}, nil
+	info := &updateInfo{Version: strings.TrimPrefix(strings.TrimSpace(rel.Tag), "v"), URL: rel.URL, Notes: notes}
+	for _, a := range rel.Assets {
+		sum, ok := strings.CutPrefix(a.Digest, "sha256:")
+		if ok && len(sum) == 64 && a.Name == "MyDesk-Setup-"+info.Version+".exe" && strings.HasPrefix(a.URL, releasePrefix) {
+			info.setupURL, info.setupSum = a.URL, sum
+		}
+	}
+	return info, nil
+}
+
+// downloadSetup fetches the installer into a new folder under dir and returns
+// its path. A file that doesn't match the published checksum is deleted.
+func downloadSetup(ctx context.Context, client *http.Client, info *updateInfo, dir string) (path string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.setupURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "MyDesk-update-check")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", errors.New("The download failed. Check the internet connection and try again.")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("The download failed (HTTP %d). Try again later.", resp.StatusCode)
+	}
+	if dir, err = os.MkdirTemp(dir, "MyDesk update "); err != nil {
+		return "", err
+	}
+	defer func() {
+		if err != nil {
+			os.RemoveAll(dir)
+		}
+	}()
+	path = filepath.Join(dir, "MyDesk-Setup-"+info.Version+".exe")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, updateSetupMax))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", errors.New("The download was interrupted. Try again.")
+	}
+	if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), info.setupSum) {
+		return "", errors.New("The downloaded file is damaged, so it was not started. Try again.")
+	}
+	return path, nil
+}
+
+// handleUpdateInstall downloads and starts the installer. Without a checksum
+// to compare with it opens the release page, as "What's new" does.
+func (u *localUI) handleUpdateInstall(w http.ResponseWriter, r *http.Request) {
+	info := u.updateState()
+	if info == nil || info.setupURL == "" {
+		u.handleUpdateOpen(w, r)
+		return
+	}
+	if !u.updating.CompareAndSwap(false, true) {
+		writeErr(w, http.StatusConflict, "The update is already being downloaded.")
+		return
+	}
+	defer u.updating.Store(false)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	path, err := "", error(nil)
+	fetch := func() {
+		path, err = downloadSetup(ctx, &http.Client{Transport: u.upd.client.Transport}, info, userTempDir())
+	}
+	if u.srv.userFS == nil {
+		fetch()
+	} else if worker, werr := u.srv.userFS(); werr != nil { // service mode: the file belongs to the signed-in user
+		err = werr
+	} else {
+		worker.do(fetch)
+		worker.stop()
+	}
+	if err == nil {
+		u.srv.logf("update: starting %s", path)
+		err = u.start("explorer.exe", path) // like a double click: Windows asks for permission
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "started": true})
 }
 
 type updateChecker struct {

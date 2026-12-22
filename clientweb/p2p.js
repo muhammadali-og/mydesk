@@ -3,7 +3,7 @@
 // module only provides "pipes" (WebSocket-shaped transports) for it.
 import { mdpClientHandshake, mdpVerifyHostHello, INNER_JSON, mdpDecodeJSON } from './mdp.js';
 
-const MAX_HELLO_CHECKS = 6;   // bound the verification work an attacker can trigger
+const MAX_HELLO_CHECKS = 40;  // bound the verification work an attacker can trigger, without letting a few fakes end the attempt
 import { mqttConnect, randomHex } from './mqtt.js';
 
 export const DEFAULT_BROKERS = [
@@ -137,7 +137,9 @@ class SignalPipe extends PipeBase {
     this.hostTopic = 'mydesk/v1/h/' + id;
     this.id = id;
     this.helloCRec = null;           // our raw HELLO_C, to verify answers against
-    this.checks = 0;                 // candidate answers verified so far (bounded)
+    this.checks = 0;                 // candidate answers so far (bounded)
+    this.verifying = Promise.resolve();
+    this.public = true;              // MdpChannel ignores records it can't open here
     this.hooks = hooks;                 // {onHelloH(), fail(err)}
     this.slots = brokers.map((url) => ({ url, client: null, ready: false }));
     this.locked = -1;
@@ -182,7 +184,7 @@ class SignalPipe extends PipeBase {
       // proves ownership of this ID (derived key + valid signature) counts.
       if (!this.helloCRec || this.checks >= MAX_HELLO_CHECKS) return;
       this.checks++;
-      mdpVerifyHostHello(this.helloCRec, rec, this.id).then((pub) => {
+      this.verifying = this.verifying.then(() => (this.stopped ? null : mdpVerifyHostHello(this.helloCRec, rec, this.id, this.hooks.pinnedPub))).then((pub) => {
         if (!pub || this.stopped) return;                   // forged/garbage: ignore
         if (this.pub === null) {
           this.pub = pub;
@@ -288,7 +290,7 @@ function waitIceComplete(pc) {
 /**
  * Connect to device `id`. Resolves once the WebRTC data channel is open and the MdpChannel is
  * rebound to it; the caller then performs auth (PROTOCOL_V2 B3) exactly as before.
- * @returns {Promise<{channel:any, hello:any, th:Uint8Array, fingerprint:string, video:MediaStreamTrack|null, videoRx:RTCRtpReceiver|null, close:()=>void}>}
+ * @returns {Promise<{channel:any, hello:any, th:Uint8Array, fingerprint:string, video:MediaStreamTrack|null, videoRx:RTCRtpReceiver|null, audio:MediaStreamTrack|null, close:()=>void}>}
  */
 export async function connectP2P(id, { name = 'MyDesk web client', pinnedPub = null, brokers = DEFAULT_BROKERS, iceServers, onStatus = () => {}, signal } = {}) {
   if (!/^[1-9]\d{9}$/.test(String(id))) throw new Error('Invalid device ID');
@@ -303,6 +305,7 @@ export async function connectP2P(id, { name = 'MyDesk web client', pinnedPub = n
 
   let pc = null, dcPipe = null, channel = null, finished = false;
   const sig = new SignalPipe(String(id), brokers, {
+    pinnedPub,
     onHelloH: () => onStatus('Securing…'),
     fail: (e) => failFn(e),
   });
@@ -330,11 +333,12 @@ export async function connectP2P(id, { name = 'MyDesk web client', pinnedPub = n
     const dc = pc.createDataChannel('mydesk', { ordered: true });
     dcPipe = new DcPipe(pc, dc);
     // Ask for the screen as a video track; a host without it answers inactive and sends JPEG frames.
-    let video = null, videoRx = null;
+    let video = null, videoRx = null, audio = null;
     if (pc.addTransceiver) {
-      try { pc.addTransceiver('video', { direction: 'recvonly' }); } catch { /* data channel only */ }
+      try { pc.addTransceiver('video', { direction: 'recvonly' }); pc.addTransceiver('audio', { direction: 'recvonly' }); } catch { /* data channel only */ }
     }
     pc.ontrack = (e) => {
+      if (e.track.kind === 'audio') { audio = e.track; return; }
       video = e.track; videoRx = e.receiver;
       try { e.receiver.jitterBufferTarget = 0; } catch { /* older browsers: default buffering */ }
     };
@@ -348,7 +352,9 @@ export async function connectP2P(id, { name = 'MyDesk web client', pinnedPub = n
       };
     });
 
-    await race2(pc.setLocalDescription(await pc.createOffer()));
+    const offer = await pc.createOffer();
+    // browsers play received Opus in mono unless our own description asks for stereo
+    await race2(pc.setLocalDescription({ type: 'offer', sdp: offer.sdp.replace(/useinbandfec=1/g, 'useinbandfec=1;stereo=1') }));
     await race2(waitIceComplete(pc));
     const sdp = pc.localDescription && pc.localDescription.sdp;
     if (!sdp) throw new Error('Could not create a WebRTC offer.');
@@ -365,7 +371,7 @@ export async function connectP2P(id, { name = 'MyDesk web client', pinnedPub = n
     channel.rebind(dcPipe);
     finished = true;
     sig.shutdown();
-    return { channel, hello: hs.hello, th: hs.th, fingerprint: hs.fingerprint, video, videoRx, close: () => channel.close() };
+    return { channel, hello: hs.hello, th: hs.th, fingerprint: hs.fingerprint, video, videoRx, audio, close: () => channel.close() };
   } catch (e) {
     cleanup();
     throw e;

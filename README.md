@@ -31,8 +31,17 @@ Install MyDesk on two devices and connect by **ID** over the internet, **free**:
 | Accept window (accept / view only / reject) | ✅ |
 | Unattended password | ✅ password never sent (proof only), lockout |
 | Screen, mouse, keyboard, multi-monitor | ✅ touch and trackpad modes on phones |
-| File manager, chat, clipboard, recording | ✅ |
-| Address book with online dots | ✅ (presence via the brokers) |
+| File manager, chat, recording | ✅ drag files onto the picture to upload them |
+| Clipboard | ✅ Ctrl+C / Ctrl+V between the devices: text, pictures and files (Windows) |
+| Hear the remote PC | ✅ Windows and Android 10+ hosts |
+| One-time support code | ✅ helps someone once, without their password |
+| Two-step codes for the password | ✅ any authenticator app, with backup codes |
+| Draw on the remote screen | ✅ show someone where to click |
+| Wake a sleeping PC | ✅ Wake-on-LAN through another of your devices on its network |
+| Lock, sign out, shut down, system info | ✅ (sign out, shut down and restart need service mode) |
+| End idle sessions, lock when a session ends | ✅ Settings |
+| Switch sides, several viewers at once | ✅ |
+| Address book: who is online, groups, export and import | ✅ (presence via the brokers) |
 | PC user controls permissions and disconnects | ✅ |
 | UAC / lock / login screen | ✅ with service mode (see "Service mode" below) |
 | Smooth video | ✅ H.264 WebRTC video track with bandwidth estimation (Windows: Media Foundation + DXGI capture; Android: hardware H.264 or VP8). Falls back to JPEG pictures |
@@ -40,7 +49,7 @@ Install MyDesk on two devices and connect by **ID** over the internet, **free**:
 | Remote restart, then auto-reconnect | ✅ in service mode |
 | Trusted devices (connect with no one present) | ✅ |
 | Device key protected at rest | ✅ Windows DPAPI |
-| Update check | ✅ Windows, from GitHub Releases |
+| Updates | ✅ Windows: a daily check of GitHub Releases, installed with one click |
 | Control an **Android phone** | ✅ Android app (sideload the APK) |
 
 How AnyDesk was reverse-engineered: [docs/ANYDESK_RE.md](docs/ANYDESK_RE.md). Protocols: [docs/PROTOCOL_P2P.md](docs/PROTOCOL_P2P.md), [docs/PROTOCOL_V2.md](docs/PROTOCOL_V2.md).
@@ -67,11 +76,12 @@ Run **`MyDesk-Setup-<version>.exe`** from the [releases](https://github.com/muha
 * *Install as Windows service* (off by default): lets you see and control the lock screen and UAC prompts.
 
 The **MyDesk app** then:
-* shows your **ID** (for example `1 968 122 273`), "Online · 3/3 brokers" and your fingerprint;
-* has a box to connect to another device;
-* has tabs for **Sessions** (who is connected, permissions, disconnect, chat) and **Settings** (unattended password, device name, network).
+* shows your **ID** (for example `1 968 122 273`), "Online" and your fingerprint;
+* has a box to connect to another device, and a list of your devices showing who is online;
+* can create a **support code** (one connection, no password);
+* has tabs for **Sessions** (who is connected, permissions, disconnect, chat) and **Settings** (unattended password, two-step codes, idle timeout, sound, device name, network).
 
-Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy my ID, Start with Windows, Quit). Incoming requests pop up with **Accept / View only / Reject**. Without the installer: `dist\mydesk.exe` (GUI) or `dist\mydesk-console.exe -headless` (console).
+Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy my ID, Start with Windows, Quit). Incoming requests pop up with **Allow full control / Allow viewing only / Reject**. Without the installer: `dist\mydesk.exe` (GUI) or `dist\mydesk-console.exe -headless` (console).
 
 ## 2b. Install on Android (sideload, no Play Store)
 1. Download `MyDesk-<version>.apk` from the [releases](https://github.com/muhammadali-og/mydesk/releases/latest) on the phone and open it, or with USB debugging on run `adb install -r MyDesk-<version>.apk`. Allow *Install unknown apps* for your browser or file manager if asked.
@@ -79,15 +89,18 @@ Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy
 2. Open **MyDesk** → **Allow** notifications. The app shows the phone's own 10-digit ID.
 3. **To control other devices:** type their ID on Home → **Connect**. This is the same viewer as the web app.
 4. **To let your PC control this phone:**
-   1. Turn on **Start sharing this phone**, then tap **Start now** on Android's screen-recording prompt (one consent; sharing stays on until you stop it or reboot).
-   2. On the **Accessibility** chip tap **Enable** → *Installed apps* → **MyDesk** → On → **Allow**. Without this, the phone is view-only.
-   3. Optional: on the **Battery** chip, tap **Allow** so Android doesn't kill MyDesk in the background.
+   1. Turn on **Share this phone**, then tap **Start now** on Android's screen-recording prompt (one consent; sharing stays on until you stop it or reboot).
+   2. In the **Remote control** row tap **Enable** → *Installed apps* → **MyDesk** → On → **Allow**. Without this, the phone is view-only.
+   3. Optional: in the **Battery** row, tap **Allow** so Android doesn't kill MyDesk in the background.
 5. Incoming requests show a notification with **Accept / View only / Reject**. Accept requires unlocking the phone. Set an unattended password in Settings to connect without anyone at the phone.
 
-Android limits: no file transfer yet, and after a reboot you must tap **Tap to resume sharing** (Android requires a new screen-capture consent). iPhones can't be controlled; Apple doesn't allow it.
+6. **Files:** Settings → *Shared folders* → **Share a folder**. Connected devices reach only the folders you pick; until you add one, file transfer is off.
+7. **Sound** (Android 10+): Android asks for the *microphone* permission, because it covers playback capture too. MyDesk sends only what the phone plays, never the microphone. Apps may refuse to be captured.
+
+Android limits: after a reboot you must tap **Tap to resume sharing** (Android requires a new screen-capture consent). iPhones can't be controlled; Apple doesn't allow it.
 
 ## 3. Connect
-* **From another PC with MyDesk:** type the other device's ID under *Remote desk* in the MyDesk window and click **Connect**. The web app is built into `mydesk.exe`, so no website is needed.
+* **From another PC with MyDesk:** type the other device's ID under *Connect to a device* in the MyDesk window and click **Connect**. The web app is built into `mydesk.exe`, so no website is needed.
 * **From a phone (or any computer without MyDesk):** open **https://muhammadali-og.github.io/mydesk/** and tap **Add to Home screen**.
   * It's the web app from `clientweb/`, published for free with GitHub Pages by `.github/workflows/pages.yml` on every push. It's only static files and runs no server.
   * HTTPS is required because browsers only allow the encryption on secure pages.
@@ -95,7 +108,7 @@ Android limits: no file transfer yet, and after a reboot you must tap **Tap to r
 * Then:
   1. Type the ID and tap **Connect**.
   2. The first time, check that the **fingerprint** matches the one in the PC's MyDesk window.
-  3. Enter the password, or tap **Request access**.
+  3. Enter the password, or tap **Ask them to accept**.
 
 | Gesture | Action |
 |---|---|
@@ -104,6 +117,8 @@ Android limits: no file transfer yet, and after a reboot you must tap **Tap to r
 | Hold, then drag | Drag |
 | Two-finger drag | Scroll (pan when zoomed) |
 | Pinch | Zoom |
+| Three-finger tap | Show or hide the keyboard |
+| *Right-click* in the toolbar | Your next tap is a right-click |
 
 ## Service mode (UAC / lock / login screen)
 A normal program can't see or control the **lock screen, the sign-in screen or UAC prompts**: Windows puts them on a separate *secure desktop*. Installed as a service, MyDesk works like an installed AnyDesk, and the PC is reachable from boot, before anyone signs in.
@@ -155,9 +170,15 @@ Notes:
 If something fails, check `C:\ProgramData\MyDesk\service.log` and `helper.log`.
 
 ## Settings (web app ⚙)
+Under *Settings → This app → Advanced: network servers*:
 * **Brokers:** the free MQTT brokers used to find devices. The defaults work; add your own if you like.
 * **STUN:** NAT-traversal helpers (Google, Cloudflare by default).
 * **TURN (optional):** a relay for networks where direct connection is impossible. Free tiers exist, for example metered.ca's Open Relay; paste its `urls`, `username` and `credential`.
+
+## Clipboard, files and wake-up
+* **Clipboard:** in a session, Ctrl+C on the remote PC also copies here, and Ctrl+V pastes what you copied here. Pictures and files work with Windows hosts. Switch it off under *Clipboard* in the toolbar.
+* **Drop files** on the picture to upload them: into the folder open under *Files*, or else into *Downloads* on the other device.
+* **Wake-on-LAN:** connect to the PC once while it is on, so your address book learns its network address. When it is asleep, press **Wake** next to it. The signal must come from its own network: this device if it is there, or another trusted MyDesk device that is online there (an Android phone left at home works). The PC's BIOS and network card must allow Wake-on-LAN.
 
 ## Security
 * **End-to-end encryption:**
@@ -171,7 +192,8 @@ If something fails, check `C:\ProgramData\MyDesk\service.log` and `helper.log`.
   * If two devices answer for one ID, the connection is aborted.
 * **Password:**
   * It never leaves your device. The client sends an `HMAC(PBKDF2(password), handshake)` proof bound to that session.
-  * Lockout: 5 failures, then 5 min, doubling. Each failure costs 1 s, and the minimum length is 10.
+  * Lockout: 5 failures, then 5 min, doubling. Each failure costs 1 s, and the minimum length is 10. Common and easily guessed passwords are refused.
+  * Add **two-step codes** (Settings) so a leaked password alone lets nobody in.
 * **Permissions are enforced on the PC.** The fallback accept dialog defaults to *Reject*.
 * **What public services learn:**
   * Brokers see that an ID is online and that someone knocked.

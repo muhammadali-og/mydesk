@@ -16,6 +16,8 @@ interface RtcSession {
     val answerSdp: String
     /** The screen's video track, when the offer asked for one and it was negotiated; else JPEG frames. */
     val video: VideoOut? get() = null
+    /** The sound's audio track, when the offer asked for one and this device can send sound. */
+    val sound: SoundOut? get() = null
     fun close()
 }
 
@@ -25,6 +27,13 @@ interface VideoOut {
     fun configure(w: Int, h: Int, maxBitrate: Int)
     /** One packed RGBA frame of the configured size. False if it could not be encoded. */
     fun send(frame: ScreenFrame): Boolean
+}
+
+/** The device's sound as a WebRTC audio track (docs/PROTOCOL_P2P.md "Audio track"); starts switched off. */
+interface SoundOut {
+    /** Whether sound can be captured right now (permission given, screen capture running). Cheap. */
+    fun available(): Boolean
+    fun setOn(on: Boolean)
 }
 
 interface RtcEvents {
@@ -72,6 +81,12 @@ interface InputSink {
     fun text(s: String)
     fun key(name: String)
     fun available(): Boolean
+    /** Locks the screen; false if this device can't. */
+    fun lock(): Boolean = false
+    /** Whether viewers' drawings can be shown on the screen. */
+    fun canDraw(): Boolean = false
+    /** [board] changed: show what is on it. */
+    fun drawing(board: DrawBoard) {}
 }
 
 interface ClipboardSink {
@@ -85,6 +100,8 @@ interface HostUi {
     /** State changed (sessions/pending/chat/presence); re-read stateJson(). May be called from any thread. */
     fun changed()
     fun log(s: String)
+    /** Tell the device owner something they should see (a session started, sign-in was locked). */
+    fun notice(title: String, text: String) {}
 }
 
 interface Store {

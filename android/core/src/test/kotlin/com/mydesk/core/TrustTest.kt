@@ -196,7 +196,7 @@ class TrustStoreTest {
             .put(5)
         val out = TrustStore.parse(arr.toString())
         assertEquals(1, out.size)
-        assertEquals(Perm(input = true, clipboard = false, files = false), out[0].perm)
+        assertEquals(Perm(input = true, clipboard = false, files = true), out[0].perm)
     }
 
     @Test fun keyPrefixCollisionNeverMatchesAnotherDevice() {

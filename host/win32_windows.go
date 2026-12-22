@@ -174,6 +174,8 @@ const (
 // messageBoxAsk shows a topmost Yes/No/Cancel box that closes itself after
 // timeout. Returns IDYES, IDNO, IDCANCEL or 32000 (timed out).
 func messageBoxAsk(title, text string, timeout time.Duration) int {
+	promptDesks.Add(1) // a remote viewer must not answer it: input and capture pause
+	defer promptDesks.Add(-1)
 	t, _ := syscall.UTF16PtrFromString(text)
 	c, _ := syscall.UTF16PtrFromString(title)
 	// YESNOCANCEL|ICONQUESTION|DEFBUTTON3|TOPMOST|SETFOREGROUND|SYSTEMMODAL - a stray Enter must reject

@@ -51,6 +51,9 @@ type authManager struct {
 	now       func() time.Time
 	failDelay time.Duration
 
+	totpLast   int64           // last two-step time step used; each code works once (loginMu)
+	backupUsed map[string]bool // backup codes used since the start (loginMu)
+
 	// onSecurityChange runs when the password or the interactive setting
 	// changed, so that resume tickets issued under the old rules die with them.
 	onSecurityChange func()
@@ -135,7 +138,7 @@ func (a *authManager) reloadIfChanged() error {
 	a.cfg = c
 	a.mu.Unlock()
 	a.notifySecurityChange(cur, *c)
-	if passwordChanged(cur, *c) {
+	if passwordChanged(cur, *c) || totpChanged(cur, *c) {
 		a.revokeAll()
 	}
 	if a.onTrustChange != nil && trustChanged(cur, *c) {
@@ -158,10 +161,10 @@ func (a *authManager) refresh() {
 }
 
 // notifySecurityChange fires onSecurityChange if the password was set,
-// changed or cleared, or interactive mode was switched on or off.
+// changed or cleared, or interactive mode or two-step codes were switched.
 func (a *authManager) notifySecurityChange(old, cur Config) {
 	changed := !bytes.Equal(old.PassHash, cur.PassHash) || !bytes.Equal(old.Salt, cur.Salt) ||
-		old.NoInteractive != cur.NoInteractive
+		old.NoInteractive != cur.NoInteractive || totpChanged(old, cur)
 	if changed && a.onSecurityChange != nil {
 		a.onSecurityChange()
 	}
@@ -229,7 +232,7 @@ func (a *authManager) apply(fn func(c *Config) error) (old, cur Config, err erro
 	a.mu.Unlock()
 	a.cfgMTime = a.configMTime()
 	a.notifySecurityChange(old, c)
-	if !bytes.Equal(old.PassHash, c.PassHash) {
+	if !bytes.Equal(old.PassHash, c.PassHash) || totpChanged(old, c) {
 		a.revokeAll()
 	}
 	return old, c, nil

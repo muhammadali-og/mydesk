@@ -3,14 +3,20 @@ package com.mydesk.app
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.os.Bundle
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.mydesk.core.DrawBoard
 import com.mydesk.core.InputSink
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -21,13 +27,83 @@ class MyDeskAccessibilityService : AccessibilityService() {
         AppCore.fire("changed")
     }
 
+    // ---------------- viewers' drawings (main thread) ----------------
+
+    private var overlay: View? = null
+
+    /** Shows [board] over everything; the window only exists while something is on it. */
+    fun showDrawing(board: DrawBoard, screen: ScreenCapturer) {
+        overlay?.let { it.invalidate(); return }
+        if (board.lines().isEmpty()) return
+        val view = DrawView(board, screen)
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        )
+        if (Build.VERSION.SDK_INT >= 30) {
+            lp.fitInsetsTypes = 0
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        try {
+            getSystemService(WindowManager::class.java).addView(view, lp)
+            overlay = view
+        } catch (e: Exception) {
+            android.util.Log.w("MyDesk", "drawing overlay: ${e.message}")
+        }
+    }
+
+    private fun removeDrawing() {
+        overlay?.let { try { getSystemService(WindowManager::class.java).removeView(it) } catch (_: Exception) {} }
+        overlay = null
+    }
+
+    private inner class DrawView(private val board: DrawBoard, private val screen: ScreenCapturer) : View(this) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 6 * resources.displayMetrics.density
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val origin = IntArray(2)
+        private val path = Path()
+
+        override fun onDraw(canvas: Canvas) {
+            val lines = board.lines()
+            if (lines.isEmpty()) {
+                post { if (board.lines().isEmpty()) removeDrawing() else invalidate() }
+                return
+            }
+            getLocationOnScreen(origin)
+            fun x(p: FloatArray) = p[0] * screen.realW - origin[0]
+            fun y(p: FloatArray) = p[1] * screen.realH - origin[1]
+            for (l in lines) {
+                paint.color = DRAW_COLORS[l.color]
+                paint.alpha = (l.alpha * 255).toInt()
+                val first = l.points[0]
+                if (l.points.size == 1) { canvas.drawPoint(x(first), y(first), paint); continue }
+                path.rewind()
+                path.moveTo(x(first), y(first))
+                for (p in l.points) path.lineTo(x(p), y(p))
+                canvas.drawPath(path, paint)
+            }
+            postInvalidateDelayed(50)
+        }
+    }
+
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        removeDrawing()
         if (instance === this) instance = null
         AppCore.fire("changed")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        removeDrawing()
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -36,6 +112,7 @@ class MyDeskAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     companion object {
+        private val DRAW_COLORS = intArrayOf(0xFFE5484D.toInt(), 0xFFF5B800.toInt(), 0xFF30A46C.toInt(), 0xFF3E63DD.toInt())
         @Volatile var instance: MyDeskAccessibilityService? = null
     }
 }
@@ -63,6 +140,15 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
     private var stroke: StrokeDescription? = null
 
     override fun available(): Boolean = MyDeskAccessibilityService.instance != null
+
+    override fun canDraw(): Boolean = available()
+
+    override fun drawing(board: DrawBoard) {
+        main.post { svc()?.showDrawing(board, cap) }
+    }
+
+    override fun lock(): Boolean = Build.VERSION.SDK_INT >= 28 &&
+        svc()?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true
 
     private fun svc() = MyDeskAccessibilityService.instance
 

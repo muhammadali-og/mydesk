@@ -18,3 +18,6 @@ android/**/build/
 android/.gradle/
 android/local.properties
 installer/Output/
+
+# Hallmark design records
+.hallmark/

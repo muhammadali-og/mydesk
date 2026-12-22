@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -143,5 +146,47 @@ func TestStateExposesUpdateOnlyWhenNewer(t *testing.T) {
 	c.run(t.Logf)
 	if c.get() != nil {
 		t.Fatal("checked again within 24 h")
+	}
+}
+
+func TestInstallUpdate(t *testing.T) {
+	setup := []byte("installer bytes")
+	sum := fmt.Sprintf("%x", sha256.Sum256(setup))
+	body := func(name, prefix, digest string) string {
+		return `{"tag_name":"v99.0.0","html_url":"https://github.com/muhammadali-og/mydesk/releases/tag/v99.0.0","assets":[{"name":"` + name +
+			`","browser_download_url":"` + prefix + name + `","digest":"` + digest + `"}]}`
+	}
+	const good = "https://github.com/muhammadali-og/mydesk/releases/download/v99.0.0/"
+	for _, c := range []struct {
+		name, prefix, digest string
+		ok                   bool
+	}{
+		{"MyDesk-Setup-99.0.0.exe", good, "sha256:" + sum, true},
+		{"MyDesk-Setup-99.0.0.exe", good, "", false},
+		{"MyDesk-Setup-99.0.0.exe", "https://example.com/", "sha256:" + sum, false},
+		{"other.exe", good, "sha256:" + sum, false},
+	} {
+		srv := releaseServer(t, 200, body(c.name, c.prefix, c.digest), nil)
+		info, err := fetchUpdate(context.Background(), srv.Client(), srv.URL, "3.0.0")
+		srv.Close()
+		if err != nil || info == nil || (info.setupURL != "") != c.ok {
+			t.Errorf("%+v: %+v %v", c, info, err)
+		}
+	}
+
+	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(setup) }))
+	defer files.Close()
+	dir := t.TempDir()
+	info := &updateInfo{Version: "99.0.0", setupURL: files.URL, setupSum: sum}
+	path, err := downloadSetup(context.Background(), files.Client(), info, dir)
+	if got, _ := os.ReadFile(path); err != nil || !bytes.Equal(got, setup) {
+		t.Fatalf("%q %v", got, err)
+	}
+	info.setupSum = strings.Repeat("0", 64)
+	if path, err = downloadSetup(context.Background(), files.Client(), info, dir); err == nil {
+		t.Errorf("started a file with the wrong checksum: %s", path)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("%d folders left, want only the good one", len(left))
 	}
 }
