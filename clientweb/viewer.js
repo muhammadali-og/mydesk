@@ -31,16 +31,17 @@ const view = { z: 1, ox: 0, oy: 0 };
 let base = { w: 0, h: 0, sw: 0, sh: 0 };
 const stats = { frames: 0, bytes: 0, fps: 0, kbs: 0 };
 
-// fps is for JPEG frames; vfps when the screen comes as a video track (cheap per frame, so smoother).
-// quality + scale must differ between presets: presetOf() tells them apart by it.
+// fps and scale are for JPEG frames; vfps and vscale when the screen comes as a video track: a coarser picture of full
+// size reads better than a small one, and sharpens when it stands still. quality differs between presets: presetOf()
+// tells them apart by it.
 export const QUALITY = {
-  smooth: { label: 'Smooth', desc: 'Best for motion, a little softer', quality: 50, fps: 20, vfps: 60, scale: 0.75 },
+  smooth: { label: 'Smooth', desc: 'Best for motion, a little softer', quality: 50, fps: 20, vfps: 60, scale: 0.75, vscale: 1 },
   balanced: { label: 'Balanced', desc: 'Fluid and clear', quality: 60, fps: 15, vfps: 60, scale: 1 },
-  high: { label: 'Sharp', desc: 'Best for small text, less fluid', quality: 85, fps: 15, vfps: 30, scale: 1 },
-  saver: { label: 'Data saver', desc: 'For slow connections', quality: 35, fps: 8, vfps: 15, scale: 0.5 },
+  high: { label: 'Sharp', desc: 'Finest picture, uses more data', quality: 85, fps: 15, vfps: 60, scale: 1 },
+  saver: { label: 'Data saver', desc: 'For slow connections', quality: 35, fps: 8, vfps: 15, scale: 0.5, vscale: 1 },
 };
 /** The preset the host says it uses, or ''. Not by fps: older hosts allow 30 at most. */
-export const presetOf = (c) => Object.keys(QUALITY).find((k) => QUALITY[k].quality === c.quality && QUALITY[k].scale === c.scale) || '';
+export const presetOf = (c) => Object.keys(QUALITY).find((k) => QUALITY[k].quality === c.quality && [QUALITY[k].scale, QUALITY[k].vscale].includes(c.scale)) || '';
 const preset = () => QUALITY[qualityName] || QUALITY.balanced;
 export const qualityLabel = () => (ease ? preset().label + ', reduced' : (QUALITY[presetOf(cfgState)] || { label: 'Custom' }).label);
 
@@ -53,7 +54,7 @@ let ease = 0, lag = 0;             // lag: bad seconds in a row; below 0 while t
 let paused = false;                // nobody sees the picture: one frame a second
 /** What to ask the host for. */
 export const wanted = (p, video, level, idle) => ({
-  quality: p.quality, fps: idle ? 1 : Math.min(video ? p.vfps : p.fps, EASE[level].fps), scale: Math.max(0.25, p.scale * EASE[level].scale),
+  quality: p.quality, fps: idle ? 1 : Math.min(video ? p.vfps : p.fps, EASE[level].fps), scale: Math.max(0.25, (video && p.vscale || p.scale) * EASE[level].scale),
 });
 /** Did decoding fall behind between two samples { got, decoded, dropped }? */
 export function fellBehind(a, b) {
@@ -117,7 +118,11 @@ function showVideo(on) {
   videoEl.classList.toggle('on', on);
 }
 /** Copies the picture to the canvas, for a recording. */
-export function paintVideo() { if (videoShown) ctx.drawImage(videoEl, 0, 0); }   // a padded (even) size is cropped by the canvas
+export function paintVideo() {
+  if (!videoShown) return;
+  ctx.drawImage(videoEl, 0, 0);
+  if (shape && pointer.known) ctx.drawImage(shape.img, cursor.x * streamW - shape.hx, cursor.y * streamH - shape.hy);
+}   // a padded (even) size is cropped by the canvas
 let presented = 0;                   // the browser shows more frames than it calls us for
 function drawVideo(now, meta) {
   const shown = meta?.presentedFrames ? Math.max(1, meta.presentedFrames - presented) : 1;
@@ -179,6 +184,7 @@ export function reset() {
   releaseAll();
   monitors = []; curMonitor = 0;
   setDrawing(false);
+  resetPointer();
   videoOn = false; stopWatch();
   cfgState = { quality: 0, fps: 0, scale: 0 };
   presetFor = null; ease = 0; lag = 0;
@@ -228,6 +234,7 @@ export function handleHello(m) {
     const p = wanted(preset(), videoOn, ease, paused);
     if (p.quality !== m.quality || p.fps !== m.fps || p.scale !== m.scale) sendQuality();
   }
+  if (m.cursor === true) send({ t: 'cursor' });          // the pointer's shape instead of a pointer in the picture
   renderMonitors();
   renderQuality();
   hooks.renderTools();
@@ -343,6 +350,11 @@ function watchKeyboard(w, h) {
   else if (h > room.low + 100 && h > room.h - 40) kbd.blur();
   else room.low = Math.min(room.low, h);
 }
+let stretch = LS.get('stretch', '') === '1';
+export const isStretched = () => stretch;
+/** Fill the whole window, without borders, when the two screens have different shapes. */
+export function setStretch(on) { stretch = !!on; LS.set('stretch', stretch ? '1' : ''); layout(); }
+export const hasBorders = () => { const w = stage.clientWidth, h = stage.clientHeight; return h > 0 && Math.abs(w / h - streamW / streamH) > 0.02; };
 export function layout() {
   if (!app.hidden) fit();
   const sw = stage.clientWidth, sh = stage.clientHeight;
@@ -350,11 +362,13 @@ export function layout() {
   const ar = streamW / streamH;
   let bw = sw, bh = sw / ar;
   if (bh > sh) { bh = sh; bw = sh * ar; }
+  if (stretch) { bw = sw; bh = sh; }
   base = { w: bw, h: bh, sw, sh };
   wrap.style.width = bw + 'px';
   wrap.style.height = bh + 'px';
   clampView();
   applyView();
+  placePointer();
 }
 function clampView() {
   view.z = clamp(view.z, 1, 8);
@@ -391,6 +405,56 @@ document.addEventListener('webkitfullscreenchange', () => setTimeout(layout, 50)
 document.addEventListener('gesturestart', (e) => e.preventDefault());
 document.addEventListener('gesturechange', (e) => e.preventDefault());
 
+// ---------------------------------------------------------------- the remote pointer
+// The host sends its shape and leaves it out of the picture, where it would trail behind this device's mouse as a second
+// pointer. The mouse wears the shape; without a mouse, or when the remote side moves it, it is drawn on the picture.
+const pointerEl = el('img', { class: 'remote-pointer', alt: '' });
+pointerEl.hidden = true;
+wrap.appendChild(pointerEl);
+const POINTER_MS = 2000;           // how long a pointer moved by the remote side stays beside the mouse
+const shapes = new Map();
+const pointer = { known: false, byMouse: false, mine: true, timer: 0 };   // known: cursor says where it is
+let shape = null;                  // null = the remote side hides it
+function resetPointer() {
+  clearTimeout(pointer.timer);
+  Object.assign(pointer, { known: false, byMouse: false, mine: true });
+  shape = null; shapes.clear();
+  pointerEl.hidden = true;
+  wrap.style.cursor = '';
+}
+/** mine: this device moved it (else the remote side did). */
+function pointerMoved(mine) {
+  pointer.known = true; pointer.mine = mine;
+  clearTimeout(pointer.timer);
+  if (!mine && pointer.byMouse && !isViewOnly()) pointer.timer = setTimeout(() => { pointer.mine = true; placePointer(); }, POINTER_MS);
+  placePointer();
+  if (hooks.recording()) paintVideo();   // shortcut: a recording of JPEG frames has no pointer; draw it on a copy if anyone needs that
+}
+function placePointer() {
+  const inside = cursor.x >= 0 && cursor.x <= 1 && cursor.y >= 0 && cursor.y <= 1;
+  pointerEl.hidden = !shape || !pointer.known || !inside || (pointer.mine && pointer.byMouse);
+  if (pointerEl.hidden) return;
+  pointerEl.style.transform = 'translate(' + (cursor.x * base.w - shape.hx) + 'px,' + (cursor.y * base.h - shape.hy) + 'px)';
+}
+/** { t:'cur', id, png?, hx, hy }: a shape, known by its id from then on; id 0 = hidden. */
+export function handleCursor(m) {
+  if (typeof m.png === 'string' && m.id && shapes.size < 500) {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + m.png;
+    shapes.set(m.id, { img, hx: m.hx | 0, hy: m.hy | 0 });
+  }
+  shape = shapes.get(m.id) || null;
+  if (shape) pointerEl.src = shape.img.src;
+  wrap.style.cursor = shape ? 'url(' + shape.img.src + ') ' + shape.hx + ' ' + shape.hy + ', default' : '';
+  placePointer();
+}
+/** { t:'curpos', x, y }: the remote side moved it. */
+export function handleCursorPos(m) {
+  if (!Number.isFinite(m.x) || !Number.isFinite(m.y) || pendingMove) return;
+  cursor.x = m.x; cursor.y = m.y;
+  pointerMoved(false);
+}
+
 // ---------------------------------------------------------------- input primitives
 let rafId = 0, pendingMove = null;
 const wheelAcc = { dx: 0, dy: 0 };
@@ -417,7 +481,7 @@ function flush() {
     sendInput({ t: 'wh', dy, dx });
   }
 }
-function moveTo(x, y) { cursor.x = x; cursor.y = y; pendingMove = { x, y }; scheduleFlush(); }
+function moveTo(x, y) { if (isViewOnly()) return; cursor.x = x; cursor.y = y; pointerMoved(true); pendingMove = { x, y }; scheduleFlush(); }
 
 /** Zoomed in, the picture follows the pointer so it never leaves the screen (trackpad mode). */
 export function follow(v, b, c) {
@@ -428,7 +492,7 @@ export function follow(v, b, c) {
   };
   return { ox: axis(v.ox, b.w * v.z, b.sw, c.x), oy: axis(v.oy, b.h * v.z, b.sh, c.y) };
 }
-function moveNow(x, y) { cursor.x = x; cursor.y = y; pendingMove = null; sendInput({ t: 'mm', x, y }); }
+function moveNow(x, y) { if (isViewOnly()) return; cursor.x = x; cursor.y = y; pointerMoved(true); pendingMove = null; sendInput({ t: 'mm', x, y }); }
 function wheel(dx, dy) { wheelAcc.dx += dx; wheelAcc.dy += dy; scheduleFlush(); }
 function buttonDown(b) { heldButtons.add(b); sendInput({ t: 'md', b }); }
 function buttonUp(b) { heldButtons.delete(b); sendInput({ t: 'mu', b }); }
@@ -486,7 +550,8 @@ function withMods(fn) {
   clearMods();
 }
 function clickAt(b, x, y) {
-  cursor.x = x; cursor.y = y; pendingMove = null;
+  if (isViewOnly()) return;
+  cursor.x = x; cursor.y = y; pointerMoved(true); pendingMove = null;
   withMods(() => sendInput({ t: 'click', b, x, y, n: 1 }));
 }
 function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch { /* ignore */ } }
@@ -532,6 +597,7 @@ function findTouch(list, id) {
 
 stage.addEventListener('touchstart', (e) => {
   e.preventDefault();
+  if (pointer.byMouse) { pointer.byMouse = false; placePointer(); }
   lastTouchAt = now();
   const n = e.touches.length;
   if (n === 1) {
@@ -591,6 +657,7 @@ function moveOne(e) {
     if (g.dragging) { const p = toNorm(t.clientX, t.clientY); moveTo(p.x, p.y); }
     else if (g.pan) panBy(dx, dy);
   } else {
+    if (isViewOnly()) { panBy(dx, dy); return; }
     const r = canvas.getBoundingClientRect();
     if (!r.width || !r.height) return;
     const speed = Math.hypot(dx, dy) / dt;
@@ -713,6 +780,7 @@ const inCanvas = (e) => {
 
 stage.addEventListener('mousemove', (e) => {
   if (recentTouch() || !inCanvas(e)) return;
+  pointer.byMouse = true;
   const p = toNorm(e.clientX, e.clientY);
   if (drawing) { if (stroke) addPoint(p); return; }
   moveTo(p.x, p.y);

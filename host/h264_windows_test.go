@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"testing"
 	"time"
 )
@@ -47,7 +48,7 @@ func testH264Encoder(t *testing.T, hw bool) {
 		noHardwareH264()
 	}
 	const w, h = 1366, 767 // odd height: padded to even
-	enc, err := newH264Encoder(w, h, 30, 2_000_000)
+	enc, err := newH264Encoder(w, h, 30, 2_000_000, false)
 	if err != nil {
 		t.Skipf("no Media Foundation H.264 encoder here: %v", err)
 	}
@@ -68,7 +69,7 @@ func testH264Encoder(t *testing.T, hw bool) {
 				pix[i], pix[i+1], pix[i+2], pix[i+3] = byte(x+f*7), byte(y), byte(x^y), 255
 			}
 		}
-		au, err := enc.Encode(pix, w, h, f == 0 || f == 8, 0)
+		au, err := enc.Encode(pix, w, h, f == 0 || f == 8, 0, qpRef)
 		if err != nil {
 			t.Fatalf("frame %d: %v", f, err)
 		}
@@ -123,5 +124,10 @@ func TestBGRAToNV12(t *testing.T) {
 		if dst[i] < 127 || dst[i] > 129 {
 			t.Fatalf("UV[%d]=%d, want ~128", i-16, dst[i])
 		}
+	}
+	// pure red as BT.709 has it (BT.601 would be 82, 90, 240)
+	bgraToNV12(dst, bytes.Repeat([]byte{0, 0, 255, 255}, 16), 4, 4, 4, 4)
+	if y, u, v := dst[0], dst[16], dst[17]; y != 63 || u != 102 || v != 240 {
+		t.Errorf("red = %d %d %d, want 63 102 240", y, u, v)
 	}
 }
