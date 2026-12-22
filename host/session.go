@@ -203,6 +203,9 @@ type session struct {
 	fsMu     sync.Mutex
 	fsw      fsWorker // service mode: impersonates the signed-in user
 	fsClosed bool     // closeFS ran: no file operation may run any more
+
+	heldMu sync.Mutex
+	held   map[any]bool // keys (keyCode) and mouse buttons (int) the viewer pressed and hasn't released
 }
 
 var errFSClosed = errors.New("session is closing")
@@ -290,6 +293,7 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 		ss.trustSent = info.trustSent
 	}
 	defer ss.endPrivacy() // never outlive the session
+	defer ss.releaseHeld()
 	if info.Video {
 		ss.settings.FPS = 30 // a video frame costs little; unchanged screens are skipped anyway
 	}
@@ -393,6 +397,7 @@ func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 	ss.perm = p
 	ss.mu.Unlock()
 	if !p.Input {
+		ss.releaseHeld()
 		ss.pvMu.Lock()
 		_ = setPrivacy(ss, false)
 		ss.pvMu.Unlock()
@@ -619,11 +624,48 @@ func (ss *session) restartPC() {
 	}
 }
 
+func (ss *session) trackHeld(k any, down bool) {
+	ss.heldMu.Lock()
+	defer ss.heldMu.Unlock()
+	if !down {
+		delete(ss.held, k)
+		return
+	}
+	if ss.held == nil {
+		ss.held = map[any]bool{}
+	}
+	ss.held[k] = true
+}
+
+// releaseHeld lifts every key and mouse button the viewer left pressed, so a
+// dropped session or removed Input permission can't leave Win or Ctrl stuck
+// down for the person at the PC.
+func (ss *session) releaseHeld() {
+	ss.heldMu.Lock()
+	held := ss.held
+	ss.held = nil
+	ss.heldMu.Unlock()
+	if len(held) == 0 {
+		return
+	}
+	onInputDesktop(func() {
+		for k := range held {
+			switch k := k.(type) {
+			case keyCode:
+				keyEvent(k, false)
+			case int:
+				mouseButton(k, false)
+			}
+		}
+	})
+}
+
 func (ss *session) injectInput(m *clientMsg) {
 	switch m.T {
 	case "mm":
 		mouseMoveTo(toScreen(ss.currentMon(), m.X, m.Y))
 	case "md", "mu":
+		ss.trackHeld(m.B, m.T == "md")
 		mouseButton(m.B, m.T == "md")
 	case "click":
 		mouseMoveTo(toScreen(ss.currentMon(), m.X, m.Y))
@@ -642,6 +684,7 @@ func (ss *session) injectInput(m *clientMsg) {
 		if m.T == "key" {
 			pressKey(k)
 		} else if kc, ok := resolveKey(k); ok {
+			ss.trackHeld(kc, m.T == "kd")
 			keyEvent(kc, m.T == "kd")
 		}
 	case "combo":

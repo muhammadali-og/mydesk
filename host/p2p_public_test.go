@@ -154,4 +154,37 @@ func TestP2PDialDevice(t *testing.T) {
 		}
 	}
 	t.Logf("accepted; %d frames received and acknowledged", frames)
+	if os.Getenv("MYDESK_DIAL_FULL") == "" {
+		return
+	}
+	// With full control (Accept on the device): chat, clipboard both ways, and a Home key press.
+	const clip = "MyDesk dial test ✓ 42"
+	r.ch.SendJSON(ctx, map[string]any{"t": "chat", "text": "hello from the dial test"})
+	r.ch.SendJSON(ctx, map[string]any{"t": "clipset", "text": clip})
+	time.Sleep(500 * time.Millisecond)
+	r.ch.SendJSON(ctx, map[string]any{"t": "clipget"})
+	r.ch.SendJSON(ctx, map[string]any{"t": "key", "k": "Home"})
+	for {
+		inner, data, err := r.ch.Recv(ctx)
+		if err != nil {
+			t.Fatalf("recv: %v (no clipboard answer)", err)
+		}
+		if inner == innerFrame {
+			r.ch.SendJSON(ctx, map[string]any{"t": "ack", "seq": binary.LittleEndian.Uint32(data[2:])})
+			continue
+		}
+		var m struct{ T, Text string }
+		json.Unmarshal(data, &m)
+		if m.T == "clip" {
+			if m.Text != clip {
+				t.Fatalf("clipboard read back %q, want %q", m.Text, clip)
+			}
+			t.Logf("clipboard round trip ok; chat and Home sent")
+			time.Sleep(time.Second) // let the key land before the session ends
+			return
+		}
+		if m.T == "error" || m.T == "perm" {
+			t.Logf("host: %s", data)
+		}
+	}
 }

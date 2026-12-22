@@ -261,7 +261,7 @@ func main() {
 	// device identity: the server binds our ID to this key
 	cfg, err := updateConfigFile(dir, func(c *Config) (bool, error) {
 		if ok, err := c.identityKeyReady(); ok || err != nil {
-			return ok && len(c.IdentityKeyDP) == 0, err // a key still in plain text gets encrypted now
+			return ok && (len(c.IdentityKeyDP) == 0 || c.passPlain), err // a key or password hash still in plain text gets encrypted now
 		}
 		id, err := newIdentity()
 		if err != nil {
