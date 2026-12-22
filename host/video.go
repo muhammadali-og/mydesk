@@ -9,6 +9,7 @@ package main
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -30,12 +31,15 @@ const (
 
 const (
 	videoMinBitrate   = 150_000
-	videoMaxBitrate   = 20_000_000
+	videoMaxBitrate   = 40_000_000
 	videoStartBitrate = 4_000_000
 	videoHeartbeat    = time.Second // resend the (unchanged) screen this often
 	videoMTU          = 1200        // RTP packet size, as pion's own tracks use
 	videoMaxFails     = 5           // encoder errors in a row before falling back to JPEG
 )
+
+// h264High finds an offer to decode the High profile in packets of the kind we send.
+var h264High = regexp.MustCompile(`(?i)packetization-mode=1;profile-level-id=6400`)
 
 var errNoVideo = errors.New("no video track on this connection")
 
@@ -61,6 +65,7 @@ type videoTrack struct {
 	pk       rtp.Packetizer
 	t0       time.Time
 	estimate func() cc.BandwidthEstimator
+	high     bool        // the viewer decodes High profile
 	key      atomic.Bool // the receiver asked for a key frame (PLI/FIR)
 }
 
@@ -112,9 +117,14 @@ func attachVideo(pc *webrtc.PeerConnection, estimate func() cc.BandwidthEstimato
 	if rd := pc.RemoteDescription(); !wants || rd == nil || !strings.Contains(strings.ToUpper(rd.SDP), "H264/90000") {
 		return nil, nil
 	}
+	profile := "42e01f"
+	high := h264High.MatchString(pc.RemoteDescription().SDP)
+	if high {
+		profile = "64001f"
+	}
 	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
 		MimeType: webrtc.MimeTypeH264, ClockRate: 90000,
-		SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+		SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=" + profile,
 	}, "screen", "mydesk")
 	if err != nil {
 		return nil, err
@@ -123,7 +133,7 @@ func attachVideo(pc *webrtc.PeerConnection, estimate func() cc.BandwidthEstimato
 	if err != nil {
 		return nil, err
 	}
-	v := &videoTrack{track: track, estimate: estimate, t0: time.Now(),
+	v := &videoTrack{track: track, high: high, estimate: estimate, t0: time.Now(),
 		pk: rtp.NewPacketizer(videoMTU, 0, 0, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), 90000)}
 	go func() { // RTCP: key-frame requests; the interceptors consume the rest
 		for {

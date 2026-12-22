@@ -126,6 +126,11 @@ Android limits: after a reboot you must tap **Tap to resume sharing** (Android r
 
 Every button in the toolbar shows its current state, for example *Input: Touch*, *Quality: Balanced* or *Sound: On, silent* ("silent": the PC isn't playing anything right now).
 
+**On a PC:**
+* ***Fullscreen*** fills the whole monitor: no window frame, no taskbar. Leave it with the round MyDesk button → *Fullscreen*, or with **Ctrl+Alt+Shift+F11**. Esc goes to the remote PC. Ending the session leaves it too.
+* ***Fill screen*** removes the black borders when the two screens have different shapes (the picture is stretched a little). It shows only when there are borders, and MyDesk remembers it.
+* **Quality:** *Balanced* suits most connections. *Sharp* is finest while things move, *Smooth* and *Data saver* use less data. With all four, the picture turns fully sharp a moment after it stops moving.
+
 ## Service mode (UAC / lock / login screen)
 A normal program can't see or control the **lock screen, the sign-in screen or UAC prompts**: Windows puts them on a separate *secure desktop*. Installed as a service, MyDesk works like an installed AnyDesk, and the PC is reachable from boot, before anyone signs in.
 
@@ -159,7 +164,7 @@ Afterwards:
 How it works: the service (SYSTEM, session 0) holds the device key and does the encrypted handshake and password check. A helper runs in the signed-in user's session and follows whichever desktop has the input (the normal desktop, the lock/sign-in screen, or a UAC prompt), so the screen and input keep working. The two talk over a SYSTEM-only named pipe. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), "Service mode".
 
 Notes:
-* The password and the other settings are machine-wide, so Windows asks for administrator approval each time you change one in the window.
+* The password and the other settings are machine-wide, so Windows asks for administrator approval each time you change one in the window. *Check for updates* is the exception.
 * **The window, the tray icon and the bar belong to a program you can see and end** (`mydesk.exe` in the Task Manager). When it ends, all sessions end. The PC stays reachable: the next connection starts it again. At the sign-in screen, where no program of yours runs, sessions work without it.
 * Incoming requests are **allowed only in the MyDesk prompt box**. It belongs to SYSTEM, so other programs on the PC can't click it. The control window can reject requests, chat, disconnect and reduce a session's permissions, but not grant them.
 * **Trusted devices** reconnect with no prompt and no password, even at the sign-in screen. Only the MyDesk prompt on the PC or an administrator can grant trust. The control window can remove trusted devices or give them less time (and Disconnect removes that device's trust), but can't add any.

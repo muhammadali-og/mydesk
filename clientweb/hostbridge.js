@@ -290,6 +290,10 @@ export function desktopBridge(fetchFn) {
     setKeyCapture: (on) => api('POST', '/keycapture', { on: !!on }),
     openUpdate: () => api('POST', '/update/open', {}),   // the host opens the release page itself; the window never navigates
     installUpdate: () => api('POST', '/update/install', {}),
+    checkUpdate: () => api('POST', '/update/check', {}),   // { current, latest }
+    setUpdateCheck: (on) => api('POST', '/update/auto', { on: !!on }),
+    // only in the app's window: its frame and the taskbar go too, which a page can't do there
+    setFullscreen: globalThis.location?.hostname === 'wails.localhost' ? (on) => api('POST', '/window/fullscreen', { on: !!on }) : null,
     wake: (mac) => api('POST', '/wake', { mac }),
     clip: clipBridge(api, f),
   };

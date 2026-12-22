@@ -73,6 +73,27 @@ func appHandler() http.Handler {
 	})
 }
 
+// windowAPI adds what only the window itself can do to the page's API.
+func (a *guiApp) windowAPI(h http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/", h)
+	mux.HandleFunc("POST /ui/api/window/fullscreen", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ On bool }
+		c := a.ctx.Load()
+		if decodeBody(r, &body) != nil || c == nil {
+			writeErr(w, http.StatusBadRequest, "bad request")
+			return
+		}
+		if body.On { // the page's own full screen ends at the window's frame
+			runtime.WindowFullscreen(*c)
+		} else {
+			runtime.WindowUnfullscreen(*c)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	return mux
+}
+
 // guiConfig is what differs between the desktop app (which hosts this PC
 // itself) and the front of service mode (servicefront_windows.go).
 type guiConfig struct {
@@ -217,7 +238,7 @@ func (a *guiApp) run(ctx context.Context) error {
 		MinWidth:                         800,
 		MinHeight:                        560,
 		BackgroundColour:                 &wailsopts.RGBA{R: 3, G: 9, B: 27, A: 255},
-		AssetServer:                      &assetserver.Options{Handler: a.cfg.Handler},
+		AssetServer:                      &assetserver.Options{Handler: a.windowAPI(a.cfg.Handler)},
 		OnStartup: func(c context.Context) {
 			a.ctx.Store(&c)
 			if a.quitting.Load() {

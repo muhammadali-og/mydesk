@@ -3,9 +3,12 @@
 package main
 
 import (
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // Thin Win32 bindings via syscall (no CGO). Only what MyDesk needs.
@@ -19,6 +22,7 @@ var (
 	pReleaseDC                     = user32.NewProc("ReleaseDC")
 	pEnumDisplayMonitors           = user32.NewProc("EnumDisplayMonitors")
 	pGetMonitorInfoW               = user32.NewProc("GetMonitorInfoW")
+	pGetObjectW                    = gdi32.NewProc("GetObjectW")
 	pGetCursorInfo                 = user32.NewProc("GetCursorInfo")
 	pGetIconInfo                   = user32.NewProc("GetIconInfo")
 	pDrawIconEx                    = user32.NewProc("DrawIconEx")
@@ -191,6 +195,18 @@ func init() {
 		panic("INPUT union size mismatch")
 	}
 }
+
+// raisePriority puts the picture ahead of busy browsers, on the processor and
+// (where Windows allows it) on the graphics chip: each frame needs little, but
+// at once.
+var raisePriority = sync.OnceFunc(func() {
+	const gpuHigh = 4 // D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH
+	p := windows.CurrentProcess()
+	_ = windows.SetPriorityClass(p, windows.ABOVE_NORMAL_PRIORITY_CLASS)
+	if f := gdi32.NewProc("D3DKMTSetProcessSchedulingPriorityClass"); f.Find() == nil {
+		f.Call(uintptr(p), gpuHigh)
+	}
+})
 
 // setDPIAware makes GDI report physical pixels so captures and cursor
 // positions line up on scaled (125%/150%) displays.

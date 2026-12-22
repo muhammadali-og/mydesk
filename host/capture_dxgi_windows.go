@@ -161,10 +161,11 @@ func duplicate(ad, out comObj, mon Monitor) (_ *dupl, err error) {
 
 // frame waits up to wait for the desktop to change and writes it into dst
 // (dw x dh BGRA), scaled when the sizes differ. When nothing changed, dst is
-// left alone if it is current (holds the last image), else filled again. Until
+// left alone if it is current (holds the last image), else filled again; with
+// noCursor a pointer that moves is no change. Until
 // the first real image arrives (a still screen sends none) it returns
 // errNoDesktopFrame.
-func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current bool) (changed bool, err error) {
+func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current, noCursor bool) (changed bool, err error) {
 	var fi dxgiFrameInfo
 	var res comObj
 	hr := d.dd.call(vDuplAcquireNextFrame, uintptr(wait.Milliseconds()), uintptr(unsafe.Pointer(&fi)), uintptr(unsafe.Pointer(&res)))
@@ -185,6 +186,9 @@ func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current bool) (
 		d.dd.call(vDuplReleaseFrame)
 		if err != nil {
 			return false, err
+		}
+		if fi.LastPresentTime == 0 && noCursor && d.have && current {
+			return false, nil
 		}
 	}
 	if !d.have {
