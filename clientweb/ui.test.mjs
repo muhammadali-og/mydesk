@@ -384,4 +384,28 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.deepEqual(calls.at(-1), ['/ui/api/service', 'POST', '{"on":true}']);
 }
 
+// address book: export and import. What is saved here wins, above all the pinned key; trust never travels.
+{
+  const mem = new Map();
+  globalThis.localStorage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) };
+  const book = await import('./book.js');
+  book.upsert('1234567890', { alias: 'Office', pub: 'KEY', fp: 'FP', trustedUntil: 0, group: 'Work', macs: ['00:11:22:33:44:55', 'junk'] });
+  const file = book.exportBook();
+  assert.ok(!file.includes('trusted'));
+  assert.equal(book.importBook(file), 0);
+  assert.equal(book.findEntry('1234567890').trustedUntil, 0);
+  assert.equal(book.importBook(file.replace('KEY', 'EVIL')), 0);
+  assert.equal(book.findEntry('1234567890').pub, 'KEY');
+  mem.clear();
+  assert.equal(book.importBook(file), 1);
+  assert.deepEqual(book.findEntry('1234567890'), { id: '1234567890', alias: 'Office', pub: 'KEY', fp: 'FP', group: 'Work', macs: ['00:11:22:33:44:55'], lastConnected: 0, trustedUntil: null });
+  assert.throws(() => book.importBook('{}'), /address book/);
+  assert.throws(() => book.importBook('nope'), /address book/);
+  // who can wake a device: online, trusted and not the sleeping one
+  const { helpersFor } = await import('./wake.js');
+  const d = (id, trustedUntil, lastConnected) => ({ id, pub: 'K', trustedUntil, lastConnected });
+  const ids = helpersFor('1', [d('1', 0, 9), d('2', 0, 1), d('3', 0, 5), d('4', null, 9), d('5', 0, 9)], { 1: true, 2: true, 3: true, 4: true, 5: false }).map((e) => e.id);
+  assert.deepEqual(ids, ['3', '2']);
+}
+
 console.log('ui.test.mjs: all passed');

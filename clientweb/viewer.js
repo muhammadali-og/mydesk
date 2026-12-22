@@ -11,8 +11,7 @@ const ctx = canvas.getContext('2d', { alpha: false });
 export { canvas };
 
 let sender = () => false;
-const hooks = { renderTools() {}, onStatus() {}, onRestart() {}, keyCapture() {} };
-let restartBtn = null;   // shown when the host offers restart (service mode: it comes back on its own)
+const hooks = { renderTools() {}, onStatus() {}, keyCapture() {}, async beforePaste() {}, copied() {} };
 export function setSender(fn) { sender = fn; }
 export function setHooks(h) { Object.assign(hooks, h); }
 
@@ -114,7 +113,7 @@ export function reset() {
   frameQ.length = 0;
   releaseAll();
   monitors = []; curMonitor = 0;
-  if (restartBtn) restartBtn.hidden = true;
+  setDrawing(false); rightNext = false;
   videoOn = false; clearTimeout(videoWatch);
   cfgState = { quality: 0, fps: 0, scale: 0 };
   appliedPreset = false;
@@ -154,7 +153,6 @@ export function handleHello(m) {
     if (want !== curMonitor && monitors.some((x) => x && x.i === want)) send({ t: 'mon', i: want });
   }
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
-  if (restartBtn) restartBtn.hidden = m.restart !== true;
   videoOn = !!m.video && !!videoEl.srcObject;
   clearTimeout(videoWatch);
   if (m.video && !videoOn) send({ t: 'novideo' });   // the host sends video we never received
@@ -315,6 +313,16 @@ function flush() {
   }
 }
 function moveTo(x, y) { cursor.x = x; cursor.y = y; pendingMove = { x, y }; scheduleFlush(); }
+
+/** Zoomed in, the picture follows the pointer so it never leaves the screen (trackpad mode). */
+export function follow(v, b, c) {
+  const axis = (o, size, screen, at) => {
+    const edge = screen * 0.2, pos = o + at * size;
+    if (size <= screen) return o;
+    return pos < edge ? o + edge - pos : pos > screen - edge ? o + screen - edge - pos : o;
+  };
+  return { ox: axis(v.ox, b.w * v.z, b.sw, c.x), oy: axis(v.oy, b.h * v.z, b.sh, c.y) };
+}
 function moveNow(x, y) { cursor.x = x; cursor.y = y; pendingMove = null; sendInput({ t: 'mm', x, y }); }
 function wheel(dx, dy) { wheelAcc.dx += dx; wheelAcc.dy += dy; scheduleFlush(); }
 function buttonDown(b) { heldButtons.add(b); sendInput({ t: 'md', b }); }
@@ -377,6 +385,11 @@ function endDrag() { if (g && g.dragging) { g.dragging = false; flush(); buttonU
 
 function startOne(t) {
   const tm = now();
+  if (drawing) {
+    g = { kind: 'one', id: t.identifier, stroke: true, hold: 0, lp: 0 };
+    startStroke(toNorm(t.clientX, t.clientY));
+    return;
+  }
   g = {
     kind: 'one', id: t.identifier, sx: t.clientX, sy: t.clientY, lx: t.clientX, ly: t.clientY,
     lt: tm, t0: tm, moved: false, holdReady: false, dragging: false, pan: false, fired: false,
@@ -413,14 +426,15 @@ stage.addEventListener('touchstart', (e) => {
     if (g) { clearGestureTimers(); endDrag(); }
     startOne(e.touches[0]);
   } else if (n === 2) {
-    if (g && g.kind === 'one') { clearGestureTimers(); endDrag(); startTwo(e.touches[0], e.touches[1]); }
+    if (g && g.kind === 'one') { clearGestureTimers(); endDrag(); if (g.stroke) endStroke(); startTwo(e.touches[0], e.touches[1]); }
     else if (g && g.kind === 'two') g = { kind: 'ignore' };
     else if (!g) startTwo(e.touches[0], e.touches[1]);
   } else {
-    if (g) { clearGestureTimers(); endDrag(); }
-    g = { kind: 'ignore' };
+    if (g) { clearGestureTimers(); endDrag(); if (g.stroke) endStroke(); }
+    g = n === 3 && !drawing ? { kind: 'three', t0: now(), at: spot(e.touches), moved: false } : { kind: 'ignore' };
   }
 }, { passive: false });
+const spot = (l) => ({ x: (l[0].clientX + l[1].clientX + l[2].clientX) / 3, y: (l[0].clientY + l[1].clientY + l[2].clientY) / 3 });
 
 stage.addEventListener('touchmove', (e) => {
   e.preventDefault();
@@ -428,11 +442,16 @@ stage.addEventListener('touchmove', (e) => {
   if (!g) return;
   if (g.kind === 'one') moveOne(e);
   else if (g.kind === 'two') moveTwo(e);
+  else if (g.kind === 'three' && e.touches.length === 3) {
+    const p = spot(e.touches);
+    if (Math.hypot(p.x - g.at.x, p.y - g.at.y) > SLOP * 2) g.moved = true;
+  }
 }, { passive: false });
 
 function moveOne(e) {
   const t = findTouch(e.touches, g.id);
   if (!t) return;
+  if (g.stroke) { addPoint(toNorm(t.clientX, t.clientY)); return; }
   const tm = now();
   const dx = t.clientX - g.lx, dy = t.clientY - g.ly;
   const dt = Math.max(1, tm - g.lt);
@@ -466,6 +485,7 @@ function moveOne(e) {
     const speed = Math.hypot(dx, dy) / dt;
     const gain = 1.5 + Math.min(speed * 1.2, 3);
     moveTo(clamp01(cursor.x + (dx / r.width) * gain), clamp01(cursor.y + (dy / r.height) * gain));
+    if (view.z > 1.02) { Object.assign(view, follow(view, base, cursor)); clampView(); applyView(); }
   }
 }
 
@@ -490,7 +510,7 @@ function moveTwo(e) {
   if (g.mode === 'pinch') {
     view.ox += dmx; view.oy += dmy;
     if (g.ld > 0 && d > 0) zoomAt(mx, my, d / g.ld); else { clampView(); applyView(); }
-  } else if (view.z > 1.02) panBy(dmx, dmy);
+  } else if (view.z > 1.02 && inputMode === 'touch') panBy(dmx, dmy);
   else wheel(-dmx * 2, -dmy * 2);
   g.lmx = mx; g.lmy = my; g.ld = d;
 }
@@ -503,10 +523,12 @@ function onTouchEnd(e) {
   if (g.kind === 'one') {
     clearGestureTimers();
     const cur = g;
-    if (cur.dragging) endDrag();
+    if (cur.stroke) endStroke();
+    else if (cur.dragging) endDrag();
     else if (e.type === 'touchend' && !cur.moved && !cur.fired && now() - cur.t0 < TAP_MAX_MS) {
       const p = inputMode === 'touch' ? toNorm(cur.sx, cur.sy) : { x: cursor.x, y: cursor.y };
-      clickAt(0, p.x, p.y);
+      clickAt(rightNext ? 2 : 0, p.x, p.y);
+      if (rightNext) setRightNext(false);
       lastTap = cur.second ? { t: 0, x: 0, y: 0 } : { t: now(), x: cur.sx, y: cur.sy };
     }
     g = remaining ? { kind: 'ignore' } : null;
@@ -516,12 +538,52 @@ function onTouchEnd(e) {
       clickAt(2, p.x, p.y);
     }
     g = remaining ? { kind: 'ignore' } : null;
+  } else if (g.kind === 'three') {
+    if (!remaining) {
+      if (e.type === 'touchend' && !g.moved && now() - g.t0 < TAP_MAX_MS && !isViewOnly()) toggleKeyboard();
+      g = null;
+    }
   } else if (!remaining) g = null;
 }
 stage.addEventListener('touchend', onTouchEnd, { passive: false });
 stage.addEventListener('touchcancel', onTouchEnd, { passive: false });
 
 // ---------------------------------------------------------------- mouse + keyboard (desktop)
+// ---------------------------------------------------------------- drawing on the remote screen (B4a "pointer")
+export const DRAW_COLORS = ['Red', 'Yellow', 'Green', 'Blue'];
+const DRAW_BATCH_MS = 40;
+let drawing = false, drawColor = 0, stroke = null, strokeTimer = 0;
+export const isDrawing = () => drawing;
+export const getDrawColor = () => drawColor;
+export function setDrawColor(c) { drawColor = c; }
+export function setDrawing(on) {
+  if (stroke) endStroke();
+  drawing = !!on;
+  stage.classList.toggle('drawing', drawing);
+}
+export function clearDrawing() { sendInput({ t: 'draw', clear: true }); }
+function sendStroke() {
+  strokeTimer = 0;
+  if (!stroke || !stroke.pts.length) return;
+  const m = { t: 'draw', c: drawColor, p: stroke.pts.splice(0, 64) };
+  if (stroke.fresh) { m.new = true; stroke.fresh = false; }
+  sendInput(m);
+  if (stroke.pts.length) sendStroke();
+}
+const round4 = (v) => Math.round(v * 1e4) / 1e4;
+function startStroke(p) { stroke = { pts: [[round4(p.x), round4(p.y)]], fresh: true }; sendStroke(); }
+function addPoint(p) {
+  if (!stroke) return;
+  stroke.pts.push([round4(p.x), round4(p.y)]);
+  if (!strokeTimer) strokeTimer = setTimeout(sendStroke, DRAW_BATCH_MS);
+}
+function endStroke() { clearTimeout(strokeTimer); sendStroke(); stroke = null; }
+
+// The next tap is a right click (toolbar button, for people who don't know the gestures).
+let rightNext = false;
+export const isRightNext = () => rightNext;
+export function setRightNext(on) { rightNext = !!on; hooks.renderTools(); }
+
 const recentTouch = () => now() - lastTouchAt < 800;
 const inCanvas = (e) => {
   const r = canvas.getBoundingClientRect();
@@ -531,6 +593,7 @@ const inCanvas = (e) => {
 stage.addEventListener('mousemove', (e) => {
   if (recentTouch() || !inCanvas(e)) return;
   const p = toNorm(e.clientX, e.clientY);
+  if (drawing) { if (stroke) addPoint(p); return; }
   moveTo(p.x, p.y);
 });
 stage.addEventListener('mousedown', (e) => {
@@ -539,11 +602,13 @@ stage.addEventListener('mousedown', (e) => {
   if (!inCanvas(e)) return;
   e.preventDefault();
   const p = toNorm(e.clientX, e.clientY);
+  if (drawing) { if (e.button === 0) startStroke(p); return; }
   moveNow(p.x, p.y);
   buttonDown(e.button === 1 ? 1 : e.button === 2 ? 2 : 0);
 });
 window.addEventListener('mouseup', (e) => {
   if (recentTouch()) return;
+  if (stroke) endStroke();
   const b = e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
   if (heldButtons.has(b)) { flush(); buttonUp(b); }
 });
@@ -558,9 +623,9 @@ stage.addEventListener('wheel', (e) => {
   wheel(e.deltaX * unit * 1.2, e.deltaY * unit * 1.2);
 }, { passive: false });
 
-// The Windows app re-sends Win, Alt+Tab's Tab and Ctrl/Alt+Esc's Esc as F24/F23/F22,
+// The Windows app re-sends Win, Alt+Tab's Tab, Ctrl/Alt+Esc's Esc and Alt+F4's F4 as F24/F23/F22/F21,
 // keys Windows ignores, so they reach the remote PC (host/keyhook_windows.go).
-const STAND_IN = { F22: 'Escape', F23: 'Tab', F24: 'Meta' };
+const STAND_IN = { F21: 'F4', F22: 'Escape', F23: 'Tab', F24: 'Meta' };
 const norm = (k) => STAND_IN[k] || (k.length === 1 && /[A-Z]/.test(k) ? k.toLowerCase() : k);
 let keyCaptured = false;
 function syncKeyCapture() {
@@ -571,12 +636,35 @@ stage.addEventListener('focus', syncKeyCapture);
 stage.addEventListener('blur', syncKeyCapture);
 stage.addEventListener('keydown', (e) => {
   if (e.key === 'Unidentified' || e.key === 'Dead' || e.key === 'Process') return;
+  const k = norm(e.key);
+  const chord = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
+  if (chord && k === 'v' && !isViewOnly()) {            // the browser hands out this device's clipboard in "paste"
+    if (!e.repeat) { clearTimeout(pasteTimer); pasteTimer = setTimeout(() => paste(null), 120); }
+    return;
+  }
   e.preventDefault();
   if (isViewOnly()) return;
-  const k = norm(e.key);
+  if (chord && (k === 'c' || k === 'x') && !e.repeat) hooks.copied();
   heldKeys.add(k);
   // ch: the typed character itself (keeps Caps Lock case for hosts that type text, e.g. Android)
   sendInput([...e.key].length === 1 && e.key !== k ? { t: 'kd', k, ch: e.key } : { t: 'kd', k });
+});
+// Ctrl+V: first bring the remote clipboard up to date, then paste there. Sent as one combination,
+// because Ctrl may be up again by the time a file has arrived.
+let pasteTimer = 0;
+async function paste(data) {
+  clearTimeout(pasteTimer);
+  pasteTimer = 0;
+  const my = gen;
+  await hooks.beforePaste(data);
+  if (my !== gen) return;
+  sendInput({ t: 'combo', k: ['Control', 'v'] });
+  for (const m of ['Control', 'Meta']) if (heldKeys.has(m)) sendInput({ t: 'kd', k: m });   // still held here
+}
+document.addEventListener('paste', (e) => {
+  if (!pasteTimer || document.activeElement !== stage) return;
+  e.preventDefault();
+  paste(e.clipboardData);
 });
 stage.addEventListener('keyup', (e) => {
   if (e.key === 'Unidentified' || e.key === 'Dead' || e.key === 'Process') return;
@@ -709,16 +797,16 @@ function keyBtn(label, key) {
 }
 function comboBtn(label, keys) {
   const b = el('button', { type: 'button', class: 'btn small', text: label });
-  b.addEventListener('click', () => { clearMods(); sendInput({ t: 'combo', k: keys }); });
+  b.addEventListener('click', () => {
+    clearMods();
+    sendInput({ t: 'combo', k: keys });
+    if (keys[0] === 'Control' && (keys[1] === 'c' || keys[1] === 'x')) hooks.copied();
+  });
   return b;
 }
-function actionBtn(label, a, confirmMsg, after) {
+function actionBtn(label, a) {
   const b = el('button', { type: 'button', class: 'btn small', text: label });
-  b.addEventListener('click', () => {
-    if (isViewOnly()) return;
-    if (confirmMsg && !confirm(confirmMsg)) return;
-    if (sendInput({ t: 'action', a }) !== false && after) after();
-  });
+  b.addEventListener('click', () => sendInput({ t: 'action', a }));
   return b;
 }
 
@@ -757,11 +845,6 @@ export function buildKeys() {
   sr.appendChild(actionBtn('Win+D', 'desktop'));
   sr.appendChild(actionBtn('Task Mgr', 'taskmgr'));
   sr.appendChild(actionBtn('Ctrl+Alt+Del', 'cad'));
-  sr.appendChild(actionBtn('Lock PC', 'lock', 'Lock the PC?'));
-  restartBtn = actionBtn('Restart PC', 'restart',
-    'Restart the PC? Apps are closed, so unsaved work is lost. MyDesk reconnects when the PC is back.', () => hooks.onRestart());
-  restartBtn.hidden = true;
-  sr.appendChild(restartBtn);
 }
 
 export function focusStage() { try { stage.focus({ preventScroll: true }); } catch { /* ignore */ } }

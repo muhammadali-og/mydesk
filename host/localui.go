@@ -50,6 +50,7 @@ type localUI struct {
 	onServiceOn atomic.Pointer[func()]
 	svcSwitch   serviceSwitch
 	upd         *updateChecker // nil in tests
+	updating    atomic.Bool    // the installer is being downloaded
 
 	svcMu      sync.Mutex
 	svcAt      time.Time
@@ -124,7 +125,9 @@ func (u *localUI) routes() http.Handler {
 	mux.HandleFunc("POST /ui/api/keycapture", u.api(u.handleKeyCapture))
 	mux.HandleFunc("POST /ui/api/service", u.api(u.handleServiceMode))
 	mux.HandleFunc("POST /ui/api/open", u.api(u.handleOpen))
+	mux.HandleFunc("POST /ui/api/wake", u.api(u.handleWake))
 	mux.HandleFunc("POST /ui/api/update/open", u.api(u.handleUpdateOpen))
+	mux.HandleFunc("POST /ui/api/update/install", u.api(u.handleUpdateInstall))
 	mux.HandleFunc("POST /ui/api/history/clear", u.api(u.handleHistoryClear))
 	mux.HandleFunc("POST /ui/api/pending/{rid}", u.api(u.handlePending))
 	mux.HandleFunc("POST /ui/api/sessions/{sid}/perm", u.api(u.handleSessionPerm))
@@ -311,14 +314,15 @@ type uiPending struct {
 }
 
 type uiSession struct {
-	Sid          string `json:"sid"`
-	Name         string `json:"name"`
-	IP           string `json:"ip"`
-	Since        int64  `json:"since"`
-	Relay        bool   `json:"relay"`
-	Perm         perms  `json:"perm"`
-	DeviceID     string `json:"device_id"`
-	TrustedUntil *int64 `json:"trusted_until,omitempty"` // absent = not trusted, 0 = no expiry
+	Sid          string       `json:"sid"`
+	Name         string       `json:"name"`
+	IP           string       `json:"ip"`
+	Since        int64        `json:"since"`
+	Relay        bool         `json:"relay"`
+	Perm         perms        `json:"perm"`
+	DeviceID     string       `json:"device_id"`
+	TrustedUntil *int64       `json:"trusted_until,omitempty"` // absent = not trusted, 0 = no expiry
+	Offer        *switchOffer `json:"offer,omitempty"`         // it wants to show its own screen
 }
 
 type uiTrusted struct {
@@ -365,7 +369,7 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 	sessions := []uiSession{}
 	for _, ss := range s.listSessions() {
 		us := uiSession{Sid: ss.sid, Name: ss.info.Name, IP: ss.info.IP,
-			Since: ss.since.Unix(), Relay: ss.info.Relay, Perm: ss.permissions()}
+			Since: ss.since.Unix(), Relay: ss.info.Relay, Perm: ss.permissions(), Offer: ss.offer.Load()}
 		if dev := ss.info.device; dev != nil {
 			us.DeviceID = dev.id
 			if until, ok := s.trustState(dev); ok {

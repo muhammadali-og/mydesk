@@ -52,6 +52,16 @@ class MyDeskHost(
     val id: String by lazy { Mdp.deriveId(identity.spki) }
     val fingerprint: String get() = Mdp.fingerprint(identity.spki)
 
+    /** The owner's shared folders; null = no file transfer. Set before [start]. */
+    var files: FileStore? = null
+    /** Label/value pairs about this device for "sysinfo"; null = not offered. */
+    var sysinfo: (() -> List<Pair<String, String>>)? = null
+    /** False where the device's sound can never be captured (Android below 10). */
+    var soundSupported = true
+    internal val board = DrawBoard()
+    internal var wakeTargets: () -> List<java.net.InetAddress> = Wake::broadcasts
+    internal var wakePort = 9
+
     internal val chat = ChatHub()
     internal val limiter = AuthLimiter()
     /** Monotonic milliseconds (idle timeout, support code); tests replace these clocks and delays. */
@@ -143,6 +153,22 @@ class MyDeskHost(
     }
 
     // ------------------------------------------------------------------ settings
+
+    /** "Share this device's sound" (default on). */
+    val soundOn: Boolean get() = soundSupported && store.get("audio_off") != "1"
+
+    fun setSound(on: Boolean) {
+        store.put("audio_off", if (on) null else "1")
+        changed()
+    }
+
+    internal val filesShared: Boolean get() = try { files?.roots()?.isNotEmpty() == true } catch (e: Exception) { false }
+
+    /** Call after a folder was shared or removed. Running sessions lose file access with the last folder. */
+    fun foldersChanged() {
+        sessions.values.forEach { it.foldersChanged() }
+        changed()
+    }
 
     private fun brokers(): List<String> = store.get("brokers")?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }?.takeIf { it.isNotEmpty() } ?: DEFAULT_BROKERS
 
@@ -510,6 +536,7 @@ class MyDeskHost(
             val o = JSONObject().put("sid", it.sid).put("name", it.name).put("ip", it.ip).put("since", it.since)
                 .put("relay", false).put("resumed", it.resumed).put("perm", it.perm.toJson()).put("device_id", dev?.id ?: "")
             if (trustEnabled) dev?.let { d -> trustedByKey[d.key]?.takeIf { e -> e.matches(d.spki) } }?.let { e -> o.put("trusted_until", e.until) } // absent = not trusted
+            it.offer?.let { (id, code) -> o.put("offer", JSONObject().put("id", id).put("code", code)) }
             sess.put(o)
         }
         val trustedArr = JSONArray()
@@ -528,6 +555,8 @@ class MyDeskHost(
             .put("trust", JSONObject().put("enabled", trustEnabled).put("remember", trustRemember).put("remember_days", trustRememberDays))
             .put("trusted", trustedArr)
             .put("idle_minutes", idleMinutes).put("lock_on_end", lockOnEnd)
+            .put("audio", if (soundSupported) soundOn else JSONObject.NULL)
+            .put("folders", JSONArray(try { files?.roots()?.map { it.name } ?: emptyList() } catch (e: Exception) { emptyList<String>() }))
             .put("totp", (totpSecret() != null).let { on -> JSONObject().put("enabled", on).put("backup_left", if (on) backupHashes().size else 0) })
             .put("support", support.current().let { (code, left) -> JSONObject().put("code", code).put("expires_in", left / 1000) })
             .toString()
@@ -566,7 +595,7 @@ class MyDeskHost(
         return true
     }
 
-    /** [permJson] is `{"input":bool,"clipboard":bool}` (files is always false on Android). */
+    /** [permJson] is `{"input":bool,"clipboard":bool,"files":bool}`; files needs a shared folder. */
     fun setPerm(sid: String, permJson: String): Boolean = setPerm(sid, Perm.fromJson(JSONObject(permJson)))
 
     enum class Disconnect { NO_SESSION, DISCONNECTED, UNTRUSTED }
@@ -754,7 +783,7 @@ class MyDeskHost(
                 ch.rebind(dc)
                 val ip = dc.remoteIp?.takeIf { it.isNotBlank() } ?: "p2p"
                 log("p2p: direct connection with ${cleanName(hc.name)} ($ip)")
-                authAndServe(ch, th, cleanName(hc.name), ip, ai, dc, sess.video)
+                authAndServe(ch, th, cleanName(hc.name), ip, ai, dc, sess.video, sess.sound)
             } finally { incoming.decrementAndGet() }
         } catch (e: InterruptedException) {
             // stopping
@@ -769,7 +798,10 @@ class MyDeskHost(
 
     // ------------------------------------------------------------------ auth (host/incoming.go authAndServe)
 
-    internal fun authAndServe(ch: SecureChannel, th: ByteArray, name: String, ip: String, ai: AuthInfo, pipe: RecordPipe, video: VideoOut? = null) {
+    internal fun authAndServe(
+        ch: SecureChannel, th: ByteArray, name: String, ip: String, ai: AuthInfo, pipe: RecordPipe,
+        video: VideoOut? = null, sound: SoundOut? = null,
+    ) {
         val (inner, data) = ch.recv(3 * 60_000L) // the user may be typing
         val am = try { Json.parseObjectSafe(data) } catch (e: Exception) { return }
         if (inner != Mdp.INNER_JSON || am.optString("t") != "auth") return
@@ -823,7 +855,7 @@ class MyDeskHost(
                     fail(if (wait > 0) "locked" else "wrong_password", wait)
                     return
                 }
-                granted = Perm.FULL
+                granted = fullPerm()
                 lineage = Lineage.PASSWORD
                 passHash = passSnap
                 if (devSpki != null) {
@@ -834,7 +866,7 @@ class MyDeskHost(
                     if (am.opt("remember") == true && trustEnabled && trustRemember) {
                         val days = trustRememberDays.let { if (it == 0) TrustStore.FOREVER else it }
                         try {
-                            trust.grant(d, name, Perm.FULL, days, "password", stillValid = { store.get("pass_hash") == passSnap })
+                            trust.grant(d, name, granted, days, "password", stillValid = { store.get("pass_hash") == passSnap })
                             log("trusted device: $name (${d.id}) remembered after password sign-in")
                         } catch (e: TrustRefusedException) {
                             log("remember refused for $name (${d.id}): ${e.message}")
@@ -852,7 +884,7 @@ class MyDeskHost(
                     fail(if (wait > 0) "locked" else "wrong_code", wait)
                     return
                 }
-                granted = Perm.FULL // the phone's user made the code for this
+                granted = fullPerm() // the phone's user made the code for this
             }
             "interactive" -> {
                 if (!ai.interactive) { fail("unavailable", 0); return }
@@ -862,7 +894,7 @@ class MyDeskHost(
                 lineage = Lineage.INTERACTIVE
                 val ans = ask.answer
                 granted = when (ans.action) {
-                    "accept" -> Perm.FULL
+                    "accept" -> fullPerm()
                     "view" -> Perm.VIEW
                     else -> { log("request from $name ($ip) rejected"); fail("rejected", 0); return }
                 }
@@ -906,7 +938,7 @@ class MyDeskHost(
                     fail("resume_failed", 0)
                     return
                 }
-                granted = red.perm // frozen permissions of the superseded session
+                granted = red.perm and hostLimits() // frozen permissions of the superseded session
                 grant = red.grant
                 red.handle.stop() // no bye; stopped before auth_ok; its end handler finds no tickets left
                 log("resume accepted: ${red.grant.name} ($ip)")
@@ -917,7 +949,7 @@ class MyDeskHost(
         val g = grant ?: Grant(name, dev, lineage, passHash)
         val effName = g.name // a resumed or trusted session keeps the name the host user approved
         (pipe as? DcPipe)?.authed()
-        val s = Session(this, ch, pipe, SessionInfo(effName, ip, granted, g, resumed, video))
+        val s = Session(this, ch, pipe, SessionInfo(effName, ip, granted, g, resumed, video, sound))
         // re-check revocation under the store lock right before registering (host-user Disconnect may have raced us)
         if (!resume.admit(g) { sessions[s.sid] = s }) {
             log("session aborted (disconnected by host): $effName ($ip)")
@@ -979,8 +1011,10 @@ class MyDeskHost(
         if (last != null && now - last < gapMs) false else { seen[ip] = now; true }
     }
 
-    /** Host-wide permission limits a trusted device's stored permissions are intersected with (Android: no files). */
-    private fun hostLimits() = Perm(input = true, clipboard = true, files = false)
+    /** Host-wide limits that stored (trusted device, resumed) permissions are intersected with. */
+    private fun hostLimits() = Perm(input = true, clipboard = true, files = filesShared)
+
+    private fun fullPerm() = hostLimits()
 
     /** Revokes the resume tickets of one session (client bye, host disconnect). */
     internal fun revokeResume(sid: String) = resume.revokeSession(sid)

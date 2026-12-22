@@ -14,9 +14,9 @@ data class Perm(val input: Boolean, val clipboard: Boolean, val files: Boolean =
     infix fun and(p: Perm) = Perm(input && p.input, clipboard && p.clipboard, files && p.files)
 
     companion object {
-        val FULL = Perm(input = true, clipboard = true, files = false)
+        val FULL = Perm(input = true, clipboard = true, files = false) // files is added while folders are shared
         val VIEW = Perm(input = false, clipboard = false, files = false)
-        fun fromJson(o: JSONObject) = Perm(o.optBoolean("input"), o.optBoolean("clipboard"), false)
+        fun fromJson(o: JSONObject) = Perm(o.optBoolean("input"), o.optBoolean("clipboard"), o.optBoolean("files"))
     }
 }
 

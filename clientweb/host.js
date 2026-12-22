@@ -108,7 +108,14 @@ export function initHost(bridge, hooks) {
     $('updNotes').hidden = !open;
     $('updNotesBtn').setAttribute('aria-expanded', String(open));
   });
-  $('updGet').addEventListener('click', () => { bridge.openUpdate().catch(fail); });
+  $('updGet').addEventListener('click', async () => {
+    const b = $('updGet');
+    b.disabled = true;
+    b.textContent = 'Downloading…';
+    await run(() => bridge.installUpdate(), 'Windows now asks for permission to install the update');
+    b.disabled = false;
+    b.textContent = 'Update now';
+  });
 
   // Always-visible "someone is connected" banner + Sessions tab badge (unread chat wins, in red; else the count, in green).
   function renderLive() {
@@ -225,7 +232,7 @@ export function initHost(bridge, hooks) {
   // ------------------------------------------------------------ sessions + chat
   function renderSessions() {
     const sig = vm.sessions.map((x) => [x.sid, x.name, x.ip, x.since, x.relay ? 1 : 0, +x.perm.input, +x.perm.clipboard, +x.perm.files,
-      x.deviceId, x.trustedUntil, trustKeyFor(x.deviceId)].join('~')).join('|') + '#' + vm.managed + '#' + vm.trust.supported + '#' + vm.trust.enabled;
+      x.deviceId, x.trustedUntil, trustKeyFor(x.deviceId), x.offer ? x.offer.code : ''].join('~')).join('|') + '#' + (vm.folders || []).length + '#' + vm.managed + '#' + vm.trust.supported + '#' + vm.trust.enabled;
     if (sig !== sessSig) {
       sessSig = sig;
       const box = $('sessList');
@@ -278,17 +285,26 @@ export function initHost(bridge, hooks) {
     for (const [key, label] of defs) {
       const cb = el('input', { type: 'checkbox', role: 'switch' });
       cb.checked = !!x.perm[key];
-      if (isAndroid && key === 'files') { cb.disabled = true; }
+      const noFolder = key === 'files' && vm.folders !== null && vm.folders.length === 0;
+      cb.disabled = noFolder;
       cb.addEventListener('change', () => {
         const next = Object.assign({}, x.perm, { [key]: cb.checked });
         run(() => bridge.setPerm(x.sid, next));
       });
-      const sm = isAndroid && key === 'files' ? el('small', { text: 'Not available on Android yet.' }) : null;
+      const sm = noFolder ? el('small', { text: 'Share a folder in Settings first.' }) : null;
       const text = el('span', { class: 'switch-text' }, [el('b', { text: label })].concat(sm ? [sm] : []));
       perms.appendChild(el('label', { class: 'switch-row' }, [text, cb, el('span', { class: 'switch', 'aria-hidden': 'true' })]));
     }
     const card = el('article', { class: 'sess', 'aria-label': 'Session with ' + x.name }, [head]);
     const trust = trustBlock(x);
+    if (x.offer && typeof hooks.onSwitch === 'function') {
+      const go = el('button', { type: 'button', class: 'btn primary', text: 'See their screen' });
+      go.addEventListener('click', async () => {
+        await run(() => bridge.disconnect(x.sid, false));
+        hooks.onSwitch(x.offer.id, x.offer.code);
+      });
+      card.appendChild(el('div', { class: 'notice' }, [el('span', { text: x.name + ' wants to show you their screen. This session ends first.' }), go]));
+    }
     if (trust) card.appendChild(trust);
     card.appendChild(perms);
     card.appendChild(el('p', { class: 'note', text: permSummary(x.perm).join(', ') + (x.deviceId ? ' · Device ID ' + fmtHostId(x.deviceId) : '') }));
@@ -480,6 +496,23 @@ export function initHost(bridge, hooks) {
 
   // ------------------------------------------------------------ host settings
   const lockedSettings = () => vm.managed || vm.platform.service;
+  let folderSig = '';
+  function renderFolders() {
+    $('folderCard').hidden = !(vm.folders && can('pickFolder'));
+    const sig = JSON.stringify(vm.folders);
+    if (sig === folderSig || !vm.folders) return;
+    folderSig = sig;
+    $('fdEmpty').hidden = vm.folders.length > 0;
+    const box = $('fdList');
+    box.textContent = '';
+    for (const name of vm.folders) {
+      const rm = el('button', { type: 'button', class: 'bact del', text: 'Stop sharing', 'aria-label': 'Stop sharing ' + name });
+      rm.addEventListener('click', () => run(() => bridge.removeFolder(name), name + ' is no longer shared'));
+      box.appendChild(el('div', { class: 'brow' }, [el('span', { class: 'bmeta grow' }, [el('span', { class: 'bname', text: name })]), rm]));
+    }
+  }
+  $('fdAdd').addEventListener('click', () => run(() => bridge.pickFolder()));
+
   function renderSettings() {
     $('hostSettings').hidden = false;
     const locked = lockedSettings();
@@ -508,6 +541,7 @@ export function initHost(bridge, hooks) {
     if (document.activeElement !== $('hsIdle')) $('hsIdle').value = String(vm.idleMinutes || 0);
     $('hsIdle').disabled = locked;
     renderTotp(locked);
+    renderFolders();
     $('pwState').textContent = vm.passwordSet
       ? 'A password is set. Setting a new one replaces it.'
       : 'No password set. Every connection needs someone here to accept it.';
@@ -759,6 +793,18 @@ export function initHost(bridge, hooks) {
     /** This device's own MyDesk ID and name (empty until the first poll). */
     self: () => ({ id: vm.id, name: vm.name }),
     history: () => vm.history,
+    /** Wake a device in this device's own network, or null when this platform can't. */
+    wake: can('wake') ? (mac) => bridge.wake(mac) : null,
+    /** A fresh support code for this device; in service mode someone first answers the prompt. */
+    async supportCode() {
+      await bridge.support(true);
+      for (let i = 0; i < 60; i++) {
+        const s = viewModel(await bridge.getState()).support;
+        if (s && s.code) return s.code;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      throw new Error('No support code was created.');
+    },
     clearHistory: () => run(() => bridge.clearHistory(), 'History cleared'),
     setImmersive: (on) => { if (typeof bridge.setImmersive === 'function') bridge.setImmersive(on).catch(() => {}); },
     hasImmersive: () => typeof bridge.setImmersive === 'function',

@@ -1,0 +1,156 @@
+//go:build windows
+
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	cfDIB   = 8
+	cfHDrop = 15
+)
+
+var (
+	pRegisterClipboardFormat = user32.NewProc("RegisterClipboardFormatW")
+	pDragQueryFile           = windows.NewLazySystemDLL("shell32.dll").NewProc("DragQueryFileW")
+	cfPNG                    = func() uintptr {
+		n, _ := windows.UTF16PtrFromString("PNG")
+		r, _, _ := pRegisterClipboardFormat.Call(uintptr(unsafe.Pointer(n)))
+		return r
+	}
+)
+
+// userTempDir is the temp folder of the user whose files the calling thread
+// works with: in service mode the process is SYSTEM, the thread is not.
+func userTempDir() string {
+	if t, ok := threadUser(); ok {
+		defer t.Close()
+		if d, err := t.KnownFolderPath(windows.FOLDERID_LocalAppData, 0); err == nil {
+			return filepath.Join(d, "Temp")
+		}
+	}
+	return os.TempDir()
+}
+
+// userDownloadsDir is that user's Downloads folder.
+func userDownloadsDir() (string, error) {
+	if t, ok := threadUser(); ok {
+		defer t.Close()
+		return t.KnownFolderPath(windows.FOLDERID_Downloads, 0)
+	}
+	return windows.KnownFolderPath(windows.FOLDERID_Downloads, 0)
+}
+
+func threadUser() (t windows.Token, ok bool) {
+	return t, windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY|windows.TOKEN_IMPERSONATE, true, &t) == nil
+}
+
+// setClipboardFiles puts files on the clipboard as if copied in Explorer,
+// and pic, if given, as a picture too.
+func setClipboardFiles(paths []string, pic []byte) error {
+	drop := make([]byte, 20) // DROPFILES
+	drop[0], drop[16] = 20, 1
+	for _, p := range paths {
+		u, err := windows.UTF16FromString(p) // with the terminating zero
+		if err != nil {
+			return err
+		}
+		for _, c := range u {
+			drop = binary.LittleEndian.AppendUint16(drop, c)
+		}
+	}
+	data := []struct {
+		format uintptr
+		b      []byte
+	}{{cfHDrop, append(drop, 0, 0)}}
+	if dib, err := pngToDIB(pic); err == nil {
+		data = append(data, struct {
+			format uintptr
+			b      []byte
+		}{cfDIB, dib}, struct {
+			format uintptr
+			b      []byte
+		}{cfPNG(), pic})
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := openClipboard(); err != nil {
+		return err
+	}
+	defer pCloseClipboard.Call()
+	pEmptyClipboard.Call()
+	for _, d := range data {
+		h, _, _ := pGlobalAlloc.Call(gmemMoveable, uintptr(len(d.b)))
+		if h == 0 {
+			return errors.New("out of memory")
+		}
+		p, _, _ := pGlobalLock.Call(h)
+		if p == 0 {
+			pGlobalFree.Call(h)
+			return errors.New("GlobalLock failed")
+		}
+		copy(unsafe.Slice((*byte)(uptr(p)), len(d.b)), d.b)
+		pGlobalUnlock.Call(h)
+		if r, _, _ := pSetClipboardData.Call(d.format, h); r == 0 {
+			pGlobalFree.Call(h) // ownership not transferred on failure
+			return errors.New("SetClipboardData failed")
+		}
+	}
+	return nil
+}
+
+// getClipboardFiles returns the copied files, or the copied picture as PNG.
+func getClipboardFiles() (paths []string, pic []byte) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if openClipboard() != nil {
+		return nil, nil
+	}
+	if h, _, _ := pGetClipboardData.Call(cfHDrop); h != 0 {
+		n, _, _ := pDragQueryFile.Call(h, 0xffffffff, 0, 0)
+		for i := range min(n, clipMaxFiles) {
+			l, _, _ := pDragQueryFile.Call(h, i, 0, 0)
+			buf := make([]uint16, l+1)
+			pDragQueryFile.Call(h, i, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+			paths = append(paths, windows.UTF16ToString(buf))
+		}
+	}
+	var dib []byte
+	if len(paths) == 0 {
+		if pic = clipboardBytes(cfPNG(), clipMaxImage); pic == nil {
+			dib = clipboardBytes(cfDIB, dibHeader+1<<10+clipMaxPixels*4)
+		}
+	}
+	pCloseClipboard.Call() // before the slow conversion
+	if dib != nil {
+		pic, _ = dibToPNG(dib)
+	}
+	return paths, pic
+}
+
+// clipboardBytes copies one format off the open clipboard; nil if absent or
+// larger than limit.
+func clipboardBytes(format uintptr, limit int) []byte {
+	h, _, _ := pGetClipboardData.Call(format)
+	if h == 0 {
+		return nil
+	}
+	size, _, _ := pGlobalSize.Call(h)
+	p, _, _ := pGlobalLock.Call(h)
+	if p == 0 {
+		return nil
+	}
+	defer pGlobalUnlock.Call(h)
+	if size == 0 || int(size) > limit {
+		return nil
+	}
+	return append([]byte(nil), unsafe.Slice((*byte)(uptr(p)), int(size))...)
+}

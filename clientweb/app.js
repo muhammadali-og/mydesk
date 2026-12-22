@@ -11,6 +11,8 @@ import * as book from './book.js';
 import * as devicekey from './devicekey.js';
 import * as viewer from './viewer.js';
 import * as files from './files.js';
+import * as clip from './clipsync.js';
+import { wake } from './wake.js';
 import { detectBridge, visibleTabs, supportCodeOf } from './hostbridge.js';
 import { initHost } from './host.js';
 
@@ -60,6 +62,7 @@ function goHome(msg, reconnectId) {
   dropConnection();
   viewer.reset();
   files.reset();
+  clip.reset();
   closeSheet();
   setBanner('');
   showReconnecting('');
@@ -137,6 +140,7 @@ async function connectTo(id, opts = {}) {
   if (entry && entry.trustedUntil !== null && !book.trustActive(entry.trustedUntil)) book.setTrusted(id, null);   // expired
   else if (!c.noTrust && au.device === true && entry && entry.pub && book.trustActive(entry.trustedUntil)) { trustedAuth(c); return; }
   showAuth(opts.notice || '');
+  if (opts.support && au.support) { $('authPw').value = opts.support; $('authForm').requestSubmit(); }
 }
 
 async function trustedAuth(c) {
@@ -592,7 +596,7 @@ async function disconnect(msg) {
 // ---------------------------------------------------------------- session
 const stageSheet = $('sheet'), fab = $('fab'), statusEl = $('status');
 let openPanel = '';
-const panelIds = ['quality', 'monitor', 'keys', 'clip', 'chat', 'files'];
+const panelIds = ['quality', 'monitor', 'keys', 'clip', 'chat', 'files', 'draw', 'power', 'system'];
 let unread = 0;
 
 function startSession() {
@@ -617,6 +621,7 @@ function startSession() {
 
 function bindFiles(c) {
   files.reset();
+  clip.reset();
   files.bind({
     sendJSON: (o) => sendJSON(o),
     sendChunk: (payload) => { if (c.channel && !c.channel.closed) c.channel.send(INNER_CHUNK, payload).catch(() => {}); },
@@ -640,8 +645,9 @@ function applyPerm(perm, initial) {
 
 function onSessionMessage(m) {
   switch (m.t) {
-    case 'hello': onSoundCap(m.audio === true); conn.privacyCap = m.privacy === true; viewer.handleHello(m); if (typeof m.host === 'string' && m.host) { conn.host = m.host; renderStatus(); } break;
-    case 'clip': $('clipOut').value = typeof m.text === 'string' ? m.text : ''; toast('PC clipboard received', true); break;
+    case 'hello': onHello(m); break;
+    case 'clip': clip.onClip(m); break;
+    case 'sysinfo': renderSystem(m.items); break;
     case 'status': setBanner(typeof m.msg === 'string' ? m.msg : ''); break;
     case 'error': toast(typeof m.msg === 'string' ? m.msg : 'Error'); break;
     case 'chat': if (typeof m.text === 'string') addChat(m.text.slice(0, 4000), false); break;
@@ -664,6 +670,20 @@ function onSessionMessage(m) {
   }
 }
 
+function onHello(m) {
+  const c = conn;
+  c.caps = {
+    privacy: m.privacy === true, draw: m.draw === true, sysinfo: m.sysinfo === true, switch: m.switch === true,
+    power: Array.isArray(m.power) ? m.power.filter((k) => k in POWER) : m.restart === true ? ['restart'] : [],
+  };
+  if (typeof m.host === 'string' && m.host) c.host = m.host;
+  clip.setCaps(m);
+  onSoundCap(m.audio === true);
+  if (Array.isArray(m.macs) && m.macs.length) book.upsert(c.id, { macs: m.macs });   // to wake it later
+  viewer.handleHello(m);                 // renders the tools
+  renderStatus();
+}
+
 function setBanner(msg) {
   const b = $('banner');
   if (msg) { b.textContent = msg; b.hidden = false; } else { b.hidden = true; b.textContent = ''; }
@@ -681,13 +701,14 @@ viewer.setHooks({
   renderTools: () => { if (conn && conn.phase === 'session') renderTools(); },
   onStatus: () => { if (!stageSheet.hidden) renderStatus(); },
   keyCapture: (on) => { keyCap = keyCap.then(() => keyBridge?.setKeyCapture?.(on)).catch(() => {}); },
-  onRestart: () => {   // the drop that follows is expected: wait for the PC to come back
-    if (!conn || conn.phase !== 'session') return;
-    conn.restarting = true;
-    toast('Restarting ' + (conn.host || 'the remote device') + '…', true);
-  },
+  beforePaste: (dt) => clip.beforePaste(dt),
+  copied: () => clip.copiedThere(),
 });
 viewer.setSender((o) => sendJSON(o));
+clip.bind({ send: (o) => sendJSON(o), perm: () => (conn && conn.phase === 'session' ? conn.perm : {}), host: () => (conn && conn.host) || 'the remote device' });
+clip.initDrop($('app'), () => { openSheet(); if (openPanel !== 'files') togglePanel('files'); });
+$('clipAuto').checked = clip.enabled();
+$('clipAuto').addEventListener('change', () => clip.setEnabled($('clipAuto').checked));
 
 // ---------------------------------------------------------------- toolbar / sheet
 function openSheet() { stageSheet.hidden = false; fab.hidden = true; renderStatus(); renderTools(); }
@@ -704,6 +725,8 @@ function togglePanel(name) {
   for (const p of panelIds) $('p-' + p).hidden = p !== openPanel;
   if (openPanel === 'files' && !files.isLoaded()) files.load('');
   if (openPanel === 'chat') { unread = 0; updateUnread(); scrollChat(); }
+  if (openPanel === 'power') renderPower();
+  if (openPanel === 'system') { renderSystem(null); sendJSON({ t: 'sysinfo' }); }
   renderTools();
 }
 
@@ -725,7 +748,7 @@ function renderTools() {
   if (!conn || conn.phase !== 'session') return;
   const toolsEl = $('tools');
   toolsEl.textContent = '';
-  const perm = conn.perm;
+  const perm = conn.perm, caps = conn.caps || {};
   const add = (label, on, fn, cls, sub, badge) => {
     const b = el('button', { type: 'button', class: 'btn' + (on ? ' on' : '') + (cls ? ' ' + cls : '') });
     b.appendChild(document.createTextNode(label));
@@ -742,21 +765,85 @@ function renderTools() {
       toast('Mode: ' + (m === 'touch' ? 'Touch' : 'Trackpad'), true);
       renderTools();
     }, '', 'mode');
+    if (navigator.maxTouchPoints > 0) add('Right-click', viewer.isRightNext(), () => { viewer.setRightNext(!viewer.isRightNext()); if (viewer.isRightNext()) closeSheet(); }, '', 'next tap');
+    if (caps.draw) add('Draw', viewer.isDrawing(), toggleDrawing);
   }
   if (viewer.getMonitors().list.length > 1) add('Monitor', openPanel === 'monitor', () => togglePanel('monitor'), '', String(viewer.getMonitors().cur + 1));
   add('Quality', openPanel === 'quality', () => togglePanel('quality'));
   add('Refresh', false, () => { viewer.requestRefresh(); toast('Refreshing', true); });
   if (perm.input) add('View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, 'warn');
-  if (perm.input && conn.privacyCap) add('Privacy', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }), 'warn', conn.privacy ? 'on' : 'black screen');
+  if (perm.input && caps.privacy) add('Privacy', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }), 'warn', conn.privacy ? 'on' : 'black screen');
   if (conn.audioCap) add('Sound', soundOn, () => { soundOn = !soundOn; LS.set('sound', soundOn ? 1 : 0); applySound(); renderTools(); }, '', soundOn ? 'on' : 'off');
   if (perm.clipboard) add('Clipboard', openPanel === 'clip', () => togglePanel('clip'));
   if (perm.files) add('Files', openPanel === 'files', () => togglePanel('files'));
   add('Chat', openPanel === 'chat', () => togglePanel('chat'), '', '', unread);
   if (recSupported()) add(recorder ? 'Stop rec' : 'Record', !!recorder, toggleRecording, 'warn');
   add('Reset zoom', false, () => viewer.resetView());
+  if (caps.sysinfo) add('System', openPanel === 'system', () => togglePanel('system'));
+  if (perm.input) add('Power', openPanel === 'power', () => togglePanel('power'));
+  if (caps.switch && host) add('Switch sides', false, switchSides);
   if (host && host.hasImmersive()) add('Fullscreen', immersive, () => { immersive = !immersive; host.setImmersive(immersive); renderTools(); });
   else if (fullscreenSupported()) add('Fullscreen', false, toggleFullscreen);
   add('Disconnect', false, () => { if (confirm('Disconnect from ' + conn.host + '?')) disconnect(''); });
+}
+
+// ---------------------------------------------------------------- drawing, power, system, switching sides
+function toggleDrawing() {
+  const on = !viewer.isDrawing();
+  viewer.setDrawing(on);
+  if (on !== (openPanel === 'draw')) togglePanel('draw'); else renderTools();
+}
+viewer.DRAW_COLORS.forEach((name, i) => {
+  const b = el('button', { type: 'button', class: 'btn swatch c' + i, 'aria-pressed': String(i === 0) }, [el('span', { class: 'sw', 'aria-hidden': 'true' })]);
+  b.append(name);
+  b.addEventListener('click', () => {
+    viewer.setDrawColor(i);
+    [...$('drawRow').children].forEach((x, k) => x.setAttribute('aria-pressed', String(k === i)));
+  });
+  $('drawRow').appendChild(b);
+});
+$('drawClear').addEventListener('click', () => viewer.clearDrawing());
+$('drawDone').addEventListener('click', () => { if (viewer.isDrawing()) toggleDrawing(); });
+
+const POWER = {
+  lock: { label: 'Lock', ask: (h) => 'Lock ' + h + '?' },
+  signout: { label: 'Sign out', ask: (h) => 'Sign out on ' + h + '? Apps there are closed, so unsaved work is lost.' },
+  restart: { label: 'Restart', ask: (h) => 'Restart ' + h + '? Apps there are closed, so unsaved work is lost. MyDesk reconnects when it is back.' },
+  shutdown: { label: 'Shut down', ask: (h) => 'Shut down ' + h + '? Unsaved work is lost, and you can’t connect again until someone switches it on or wakes it.' },
+};
+function renderPower() {
+  const row = $('powerRow');
+  row.textContent = '';
+  for (const kind of ['lock', 'signout', 'restart', 'shutdown']) {
+    if (kind !== 'lock' && !conn.caps.power.includes(kind)) continue;
+    const b = el('button', { type: 'button', class: 'btn' + (kind === 'shutdown' ? ' danger' : ''), text: POWER[kind].label });
+    b.addEventListener('click', () => {
+      const c = conn;
+      if (viewer.isViewOnly()) { toast('You are in view-only mode'); return; }
+      if (!confirm(POWER[kind].ask(c.host)) || !sendJSON({ t: 'action', a: kind })) return;
+      if (kind === 'restart') { c.restarting = true; toast('Restarting ' + c.host + '…', true); }   // the drop that follows is expected
+    });
+    row.appendChild(b);
+  }
+  $('powerNote').hidden = conn.caps.power.length > 0;
+}
+
+function renderSystem(items) {
+  const box = $('sysList');
+  box.textContent = '';
+  const rows = (Array.isArray(items) ? items : [['Reading…', '']]).filter((r) => Array.isArray(r)).slice(0, 40);
+  for (const [k, v] of rows) box.appendChild(el('div', null, [el('dt', { text: String(k) }), el('dd', { text: String(v) })]));
+}
+
+async function switchSides() {
+  const c = conn;
+  if (!confirm('Show your own screen to the person at ' + c.host + '?\n\nThey can then see and control this device until you end the session. This session closes when they accept.')) return;
+  try {
+    const code = await host.supportCode();
+    if (conn !== c || !sendJSON({ t: 'switch', id: host.self().id, code })) return;
+    sendJSON({ t: 'chat', text: 'I want to show you my screen. Open MyDesk, go to Sessions and choose “See their screen”.' });
+    toast(c.host + ' was asked to open your screen', true);
+  } catch (e) { toast(e.message); }
 }
 
 // ---------------------------------------------------------------- clipboard panel
@@ -774,7 +861,7 @@ $('clipCopy').addEventListener('click', async () => {
 });
 $('clipSend').addEventListener('click', () => {
   if (!conn || !conn.perm.clipboard) { toast('Clipboard is not permitted'); return; }
-  if (sendJSON({ t: 'clipset', text: $('clipIn').value })) toast('Sent to PC clipboard', true); else toast('Not connected');
+  if (sendJSON({ t: 'clipset', text: $('clipIn').value })) toast('Sent to the other clipboard', true); else toast('Not connected');
 });
 $('clipPaste').addEventListener('click', async () => {
   try { $('clipIn').value = await navigator.clipboard.readText(); } catch { toast('Paste blocked - long-press the box to paste'); }
@@ -929,11 +1016,16 @@ $('connectForm').addEventListener('submit', (e) => {
 $('homeReconnect').addEventListener('click', () => { const id = $('homeReconnect').dataset.id; if (id) connectTo(id); });
 
 function renderHome() {
-  const entries = book.getBook().sort((a, b) => (a.alias || a.id).localeCompare(b.alias || b.id));
+  // groups first, by name; devices without one at the end
+  const entries = book.getBook().sort((a, b) => !a.group - !b.group || a.group.localeCompare(b.group) || (a.alias || a.id).localeCompare(b.alias || b.id));
+  const grouped = entries.some((e) => e.group);
+  let group = null;
+  $('bookExport').hidden = entries.length === 0;
   const list = $('bookList');
   list.textContent = '';
   $('bookEmpty').hidden = entries.length > 0;
   for (const e of entries) {
+    if (grouped && e.group !== group) { group = e.group; list.appendChild(el('h3', { class: 'bgroup', text: group || 'No group' })); }
     const dot = el('span', { class: 'dot' + (online[e.id] ? ' on' : ''), title: online[e.id] ? 'Online' : 'Offline' });
     dot.dataset.id = e.id;
     const trusted = book.trustActive(e.trustedUntil);
@@ -945,11 +1037,8 @@ function renderHome() {
     ]);
     const main = el('button', { type: 'button', class: 'bmain' }, [dot, meta]);
     main.addEventListener('click', () => connectTo(e.id));
-    const ren = el('button', { type: 'button', class: 'bact', text: 'Rename' });
-    ren.addEventListener('click', () => {
-      const v = prompt('Name for this device', e.alias || '');
-      if (v !== null) { book.upsert(e.id, { alias: v.trim().slice(0, 64) }); renderHome(); }
-    });
+    const ren = el('button', { type: 'button', class: 'bact', text: 'Edit', 'aria-label': 'Edit ' + (e.alias || fmtId(e.id)) });
+    ren.addEventListener('click', () => editDevice(e));
     const del = el('button', { type: 'button', class: 'bact del', text: 'Remove' });
     del.addEventListener('click', () => {
       if (confirm('Remove ' + (e.alias || fmtId(e.id)) + ' from the address book? Its saved key and this device\'s trusted-device key for it are forgotten too.')) {
@@ -958,7 +1047,14 @@ function renderHome() {
         renderHome();
       }
     });
-    list.appendChild(el('div', { class: 'brow' }, [main, ren, del]));
+    const row = [main, ren, del];
+    if (!online[e.id] && e.macs.length) {
+      const w = el('button', { type: 'button', class: 'bact', text: waking.has(e.id) ? 'Waking…' : 'Wake', 'aria-label': 'Wake ' + (e.alias || fmtId(e.id)) });
+      w.disabled = waking.has(e.id);
+      w.addEventListener('click', () => wakeDevice(e));
+      row.splice(1, 0, w);
+    }
+    list.appendChild(el('div', { class: 'brow' }, row));
   }
   const rec = book.recent(5);
   $('recentSec').hidden = rec.length === 0;
@@ -973,6 +1069,50 @@ function renderHome() {
     row.appendChild(chip);
   }
 }
+
+const waking = new Set();
+async function wakeDevice(e) {
+  const name = e.alias || fmtId(e.id);
+  waking.add(e.id);
+  renderHome();
+  try {
+    const by = await wake(e, { online, local: host && host.wake, name: clientName() });
+    toast(by.length ? 'Wake-up signal sent to ' + name + ' by ' + by.join(', ') + '. It can take a minute to come online.' : 'No device could send the wake-up signal to ' + name + '.', by.length > 0);
+  } catch (err) { toast(err.message); }
+  waking.delete(e.id);
+  if (currentScreen === 'home') renderHome();
+}
+
+function editDevice(e) {
+  const d = $('devEdit');
+  d.dataset.id = e.id;
+  $('devName').value = e.alias;
+  $('devGroup').value = e.group;
+  $('devGroups').textContent = '';
+  for (const g of new Set(book.getBook().map((x) => x.group).filter(Boolean))) $('devGroups').appendChild(el('option', { value: g }));
+  d.showModal();
+}
+$('devEditCancel').addEventListener('click', () => $('devEdit').close());
+$('devEditForm').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  book.upsert($('devEdit').dataset.id, { alias: $('devName').value.trim().slice(0, 64), group: book.cleanGroup($('devGroup').value) });
+  $('devEdit').close();
+  renderHome();
+});
+$('bookExport').addEventListener('click', () => saveBlob(new Blob([book.exportBook()], { type: 'application/json' }), 'MyDesk address book.json'));
+$('bookImport').addEventListener('click', () => $('bookFile').click());
+$('bookFile').addEventListener('change', async () => {
+  const f = $('bookFile').files[0];
+  $('bookFile').value = '';
+  if (!f) return;
+  try {
+    if (f.size > 2 << 20) throw new Error('This file is too large for an address book.');
+    const n = book.importBook(await f.text());
+    renderHome();
+    startPresence();
+    toast(n === 0 ? 'Every device in that file was already here' : n + (n === 1 ? ' device' : ' devices') + ' added', true);
+  } catch (e) { toast(e.message); }
+});
 
 function renderIncoming() {
   const hist = host ? host.history() : [];
@@ -1100,6 +1240,7 @@ detectBridge().then((bridge) => {
   const sessionsTab = document.querySelector('.tab[data-tab="sessions"]');
   host = initHost(bridge, {
     onUnread: () => {},
+    onSwitch: (id, code) => connectTo(id, { support: code }),
     isSessionsTabOpen: () => currentTab === 'sessions' && currentScreen === 'home',
     onState: (vm) => {
       const sig = vm.history.map((h) => h.id + '~' + h.name + '~' + h.ts).join('|');
