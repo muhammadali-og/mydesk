@@ -244,7 +244,30 @@ H→C {"t":"trusted","until":<unix s>|0|-1}         in a session: trust granted 
 * **Password form.** Show a "Remember this device" checkbox when `hello.auth.device && hello.auth.remember`.
 * **Address book.** Trusted hosts show a "Trusted" badge. "Forget" also deletes the device key for that host.
 
+### B3c. Two-step codes
+When the host has two-step codes on, HELLO_H carries `auth.totp: true` and a password sign-in must bring a code in the same message:
+```
+C→H {"t":"auth","mode":"password","proof":"…","code":"123456"}
+```
+* `code` is the current RFC 6238 code (SHA-1, 6 digits, 30 s, one step of clock drift either way) or one of 8 backup codes (`XXXXX-XXXXX`, alphabet `ABCDEFGHJKMNPQRSTUVWXYZ23456789`; spaces, dashes and case are ignored). Each code works once.
+* The host checks proof and code together. A wrong code gets the same `wrong_password` as a wrong password, and counts as a failure for the lockout. No code at all gets `code_required` and doesn't count.
+* Only password sign-ins need a code. Accepting a request, trusted devices and session resume are unchanged. Switching two-step codes on or off ends every resume ticket.
+* The secret stays on the host, encrypted (Windows DPAPI). If it can't be decrypted, password sign-in is off. The LAN web page refuses the password while two-step codes are on, because it has no field for the code.
+
+### B3d. Support codes
+The person at the host can create a code that lets one helper connect once. While it can be used, HELLO_H carries `auth.support: {"salt":"<b64>","iter":210000}`:
+```
+C→H {"t":"auth","mode":"support","proof":"<b64 32B>"}     proof as in B3, with the support code as the password
+```
+* 8 characters of the alphabet above, shown as `K7QM-3XPD` and hashed without the dash, in capitals. Passwords have at least 10 characters, so a viewer can take both in one field.
+* Valid for 10 minutes, for one successful sign-in, and gone after 5 wrong tries (`wrong_code`). Kept in memory only.
+* Gives full control. It never makes the device trusted. No two-step code is needed.
+* Service mode: the SYSTEM helper asks the PC user in its own prompt before the service creates a code.
+
 **Host UI bridge contract** (Windows `/ui/api`, Android `MyDeskAndroid.call`), additions:
+* state: `totp:{enabled, backup_left}`, `support:{code, expires_in}` (`code` is `""` when there is none), `idle_minutes`, `lock_on_end`.
+* `totp(action, code)`: `begin` answers `{secret, uri}`, `enable` (with a code) answers `{backup:[…]}`, `disable`. Windows: `POST /totp`. `support({on})` creates or cancels a code. Windows: `POST /support`.
+* `saveSettings` accepts `idle_minutes` (0, 5, 15, 30, 60, 240) and `lock_on_end`.
 * state: `trust:{enabled:bool, remember:bool, remember_days:int}`, and `trusted:[{key, id, name, perm, added, until, last_used, via}]`. `key` = first 16 hex characters of SHA-256(SPKI), used for removal.
 * Every pending request and every session gains `device_id` (`""` if none was verified). Every session gains `trusted_until`: absent or null = not trusted, 0 = no expiry.
 * `respond(rid, action, trust_days)`: `trust_days` is 0 (don't), 1, 7, 30, 90, or -1 (no expiry). It is ignored for reject and when there is no verified device.

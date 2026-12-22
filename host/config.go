@@ -47,6 +47,11 @@ type Config struct {
 
 	NoUpdateCheck bool `json:"no_update_check,omitempty"` // "Check for updates" switched off (default on); update.go
 
+	TOTPDP    []byte `json:"totp_dpapi,omitempty"`   // two-step codes (totp.go), DPAPI-encrypted; only on disk
+	IdleMin   int    `json:"idle_minutes,omitempty"` // end a session after this long without activity (0 = never)
+	LockOnEnd bool   `json:"lock_on_end,omitempty"`  // lock the PC when a remote session ends
+
+	totp      *totpConfig
 	path      string
 	passPlain bool  // pass_hash was read in plain text: the next save encrypts it
 	keyErr    error // the encrypted identity key can't be decrypted by this account (IdentityKey is empty)
@@ -104,11 +109,16 @@ func loadConfig(dir string) (*Config, error) {
 		}
 		c.PassHashDP = nil
 	}
+	if len(c.TOTPDP) > 0 {
+		if c.totp, err = openTOTP(c.TOTPDP); err != nil {
+			c.PassHash, c.Salt, c.Iter = nil, nil, 0 // the password alone must not be enough
+		}
+	}
 	c.Trusted = liveTrusted(c.Trusted, time.Now().Unix()) // expiry is wall clock: drop what ran out while we were off
 	return c, nil
 }
 
-func (c *Config) save() error {
+func (c *Config) save() (err error) {
 	out := *c // the identity key is written encrypted; a key we can't decrypt stays as it was
 	if len(c.IdentityKey) > 0 {
 		blob, err := protectSecret(c.IdentityKey, isMachineConfig(c.path))
@@ -123,6 +133,9 @@ func (c *Config) save() error {
 			return errors.New("encrypt the password hash: " + err.Error())
 		}
 		out.PassHash, out.PassHashDP = nil, blob
+	}
+	if out.TOTPDP, err = sealTOTP(c.totp, isMachineConfig(c.path)); err != nil {
+		return errors.New("encrypt the two-step secret: " + err.Error())
 	}
 	data, err := json.MarshalIndent(&out, "", "  ")
 	if err != nil {
@@ -187,6 +200,9 @@ func (c *Config) hasPassword() bool { return len(c.PassHash) > 0 && len(c.Salt) 
 func (c *Config) setPassword(pw string) error {
 	if len(pw) < 10 {
 		return errors.New("password must be at least 10 characters")
+	}
+	if weakPassword(pw) {
+		return errWeakPassword
 	}
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {

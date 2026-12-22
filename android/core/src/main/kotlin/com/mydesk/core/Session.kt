@@ -45,6 +45,16 @@ class Session internal constructor(
     /** Marks a polite end (no resume). */
     fun markNormalEnd() { endedNormally = true }
 
+    /** Ended by the phone's user: they are there, so no lock afterwards. */
+    @Volatile var endedByHost = false
+        private set
+    fun markEndedByHost() { endedByHost = true }
+
+    // idle timeout: the viewer's last activity, and what the capture thread last did about it
+    @Volatile private var active = host.clock()
+    private var idleChecked = System.nanoTime()
+    private var idleWarned = false
+
     private val stopped = AtomicBoolean(false)
     private val inFlight = AtomicInteger(0)
     private val ackSignal = LinkedBlockingQueue<Boolean>(1)
@@ -122,6 +132,7 @@ class Session internal constructor(
 
     private fun handle(m: JSONObject) {
         val t = m.optString("t")
+        if (t != "ack" && t != "refresh" && t != "novideo") active = host.clock() // those come from the viewer app, not its user
         when (t) {
             "ack" -> {
                 if (inFlight.decrementAndGet() < 0) inFlight.set(0)
@@ -214,6 +225,7 @@ class Session internal constructor(
                 "action" -> when (m.optString("a")) {
                     "desktop" -> inp.key("Home")
                     "taskmgr" -> inp.key("Recents")
+                    "lock" -> inp.lock()
                 }
             }
         } catch (e: Exception) { host.log("input: ${e.message}") }
@@ -231,9 +243,37 @@ class Session internal constructor(
 
     // ---------------- capture ----------------
 
+    /**
+     * Warns a minute before, then ends a session nobody used for the configured time. Called from the capture
+     * thread; the setting is read every time, so a change applies to open sessions.
+     */
+    private fun checkIdle() {
+        val t = System.nanoTime()
+        if (t - idleChecked < host.idleTickMs * 1_000_000) return
+        idleChecked = t
+        val min = host.idleMinutes
+        val limit = min * 60_000L
+        val idle = host.clock() - active
+        when {
+            limit > 0 && idle >= limit -> {
+                host.log("session $name ($ip) ended: idle for $min minutes")
+                host.end(this, "nothing happened for $min minutes")
+            }
+            limit > 0 && idle >= limit - IDLE_WARN_MS -> if (!idleWarned) {
+                idleWarned = true
+                sendJson(JSONObject().put("t", "status").put("msg", "This session ends in a minute because nothing is happening. Move the mouse or press a key to stay."))
+            }
+            idleWarned -> {
+                idleWarned = false
+                sendJson(JSONObject().put("t", "status").put("msg", ""))
+            }
+        }
+    }
+
     private fun waitForSlot(): Boolean {
         val deadline = System.nanoTime() + ACK_TIMEOUT_MS * 1_000_000
         while (inFlight.get() >= MAX_IN_FLIGHT) {
+            checkIdle()
             if (stopped.get()) return false
             val left = deadline - System.nanoTime()
             if (left <= 0) { inFlight.set(0); forceKey.set(true); return true }
@@ -283,6 +323,8 @@ class Session internal constructor(
         }
 
         while (!stopped.get()) {
+            checkIdle()
+            if (stopped.get()) return
             if (reconfig.getAndSet(false) || enc == null) {
                 if (!setup()) { reconfig.set(true); sleep(200); continue }
             }
@@ -335,6 +377,7 @@ class Session internal constructor(
 
         const val MAX_IN_FLIGHT = 2
         const val ACK_TIMEOUT_MS = 3000L
+        private const val IDLE_WARN_MS = 60_000L
         private val INPUT_MSGS = setOf("mm", "md", "mu", "click", "wh", "text", "key", "kd", "ku", "combo", "action")
         private val MODIFIERS = setOf("Shift", "Control", "Alt", "Meta")
     }

@@ -70,8 +70,9 @@ export async function mdpDeriveID(pubB64) {
  * accepting it from an untrusted broker: the ID must be derived from its key
  * and the signature over the transcript must be valid. Returns its pub (b64)
  * when genuine, or null. Used to ignore forged answers (PROTOCOL_P2P.md §2).
+ * The cheap checks come first; the slow ID derivation is skipped for knownPub, a key saved for this ID.
  */
-export async function mdpVerifyHostHello(helloCRec, helloHRec, expectedId) {
+export async function mdpVerifyHostHello(helloCRec, helloHRec, expectedId, knownPub = null) {
   try {
     if (helloCRec[0] !== REC_HELLO_C || helloHRec[0] !== REC_HELLO_H) return null;
     const hc = JSON.parse(dec.decode(helloCRec.subarray(1)));
@@ -80,10 +81,10 @@ export async function mdpVerifyHostHello(helloCRec, helloHRec, expectedId) {
     const ephH = b64decode(hh.eph), nonceH = b64decode(hh.nonce);
     const pub = b64decode(hh.pub), sig = b64decode(hh.sig);
     if (hh.v !== 1 || ephH.length !== 65 || nonceH.length !== 32 || sig.length !== 64 || pub.length > 512) return null;
-    if (await mdpDeriveID(hh.pub) !== String(expectedId)) return null;
     const th = await sha256(concat(enc.encode('MDP1'), ephC, ephH, nonceC, nonceH, await sha256(pub)));
     const key = await subtle.importKey('spki', pub, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-    return await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sig, th) ? hh.pub : null;
+    if (!await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sig, th)) return null;
+    return hh.pub === knownPub || await mdpDeriveID(hh.pub) === String(expectedId) ? hh.pub : null;
   } catch { return null; }
 }
 
@@ -231,6 +232,11 @@ export class MdpChannel {
 
   async _open(rec) {
     if (this.closed) return;
+    const { public: open } = this.ws;                       // on a public broker anyone can inject records
+    try { await this._decrypt(rec); } catch (e) { if (!open) throw e; }
+  }
+
+  async _decrypt(rec) {
     if (rec.length < 26 || rec[0] !== REC_SEALED) throw new Error('Bad record');
     const ctr = new DataView(rec.buffer, rec.byteOffset + 1, 8).getBigUint64(0);
     if (ctr !== this.recvCtr) throw new Error('Out-of-order record');

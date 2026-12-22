@@ -64,6 +64,9 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
 
     override fun available(): Boolean = MyDeskAccessibilityService.instance != null
 
+    override fun lock(): Boolean = Build.VERSION.SDK_INT >= 28 &&
+        svc()?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true
+
     private fun svc() = MyDeskAccessibilityService.instance
 
     private fun sx(x: Float) = (x * cap.realW / cap.width.toFloat()).coerceIn(0f, cap.realW - 1f)

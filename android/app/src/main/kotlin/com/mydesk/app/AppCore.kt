@@ -77,6 +77,8 @@ object AppCore {
         }
 
         override fun log(s: String) { android.util.Log.d("MyDesk", s) }
+
+        override fun notice(title: String, text: String) = postNotice(title, text)
     }
 
     val host: MyDeskHost by lazy {
@@ -122,6 +124,24 @@ object AppCore {
         return d.substring(0, 1) + " " + d.substring(1).chunked(3).joinToString(" ")
     }
 
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+        app, 0, Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun postNotice(title: String, text: String) {
+        if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
+        val n = NotificationCompat.Builder(app, CH_REQUESTS)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openApp())
+            .setAutoCancel(true)
+            .build()
+        try { NotificationManagerCompat.from(app).notify(askSeq.incrementAndGet(), n) } catch (_: SecurityException) {}
+    }
+
     // ---------------------------------------------------------------- accept prompt notification
 
     private fun postAskNotification(nid: Int, name: String, ip: String) {
@@ -139,10 +159,7 @@ object AppCore {
             val pi = PendingIntent.getBroadcast(app, nid * 4 + req, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             return NotificationCompat.Action.Builder(0, label, pi).setAuthenticationRequired(grant).build()
         }
-        val open = PendingIntent.getActivity(
-            app, 0, Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        val open = openApp()
         val n = NotificationCompat.Builder(app, CH_REQUESTS)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Incoming connection request")

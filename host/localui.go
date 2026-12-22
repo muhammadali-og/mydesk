@@ -39,6 +39,8 @@ type localUI struct {
 	ln       net.Listener
 	addr     string // 127.0.0.1:port
 	token    string
+	totpMu   sync.Mutex
+	totpNew  []byte       // secret of a two-step setup in progress
 	lastPoll atomic.Int64 // unix nanos of the last /state poll
 	lastOpen atomic.Int64
 
@@ -116,6 +118,8 @@ func (u *localUI) routes() http.Handler {
 	mux.HandleFunc("POST /ui/api/chat", u.api(u.handleChatPost))
 	mux.HandleFunc("POST /ui/api/password", u.api(u.handlePassword))
 	mux.HandleFunc("POST /ui/api/settings", u.api(u.handleSettings))
+	mux.HandleFunc("POST /ui/api/totp", u.api(u.handleTOTP))
+	mux.HandleFunc("POST /ui/api/support", u.api(u.handleSupport))
 	mux.HandleFunc("POST /ui/api/autostart", u.api(u.handleAutostart))
 	mux.HandleFunc("POST /ui/api/keycapture", u.api(u.handleKeyCapture))
 	mux.HandleFunc("POST /ui/api/service", u.api(u.handleServiceMode))
@@ -389,10 +393,15 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 		"trust":          map[string]any{"enabled": !cfg.TrustOff, "remember": cfg.TrustRemember, "remember_days": cfg.rememberDays()},
 		"trusted":        trusted,
 		"p2p":            map[string]int{"brokers": p2pOn, "total": p2pTotal},
-		"platform":       map[string]bool{"autostart": autostartEnabled(), "service": u.serviceActive()},
+		"platform":       map[string]bool{"autostart": autostartEnabled(), "service": u.serviceActive() && profileName == ""}, // a -profile test instance is not the service
 		"service_switch": map[string]any{"busy": swBusy, "error": swErr, "available": s.managed || u.onServiceOn.Load() != nil},
 		"update_check":   cfg.updateCheckOn(),
+		"idle_minutes":   cfg.IdleMin,
+		"lock_on_end":    cfg.LockOnEnd,
+		"totp":           map[string]any{"enabled": cfg.totp != nil, "backup_left": cfg.backupLeft()},
 	}
+	code, left := s.support.current(s.auth.now())
+	st["support"] = map[string]any{"code": code, "expires_in": int(left.Seconds())}
 	if up := u.updateState(); up != nil {
 		st["update"] = up
 	}
@@ -546,6 +555,75 @@ func (u *localUI) handlePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// handleTOTP sets up two-step codes: begin (a new secret for the
+// authenticator app), enable (with a code from it; answers the backup codes,
+// shown once) and disable.
+func (u *localUI) handleTOTP(w http.ResponseWriter, r *http.Request) {
+	if u.srv.managed {
+		writeErr(w, http.StatusForbidden, errManaged)
+		return
+	}
+	var body struct{ Action, Code string }
+	if decodeBody(r, &body) != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	u.totpMu.Lock()
+	defer u.totpMu.Unlock()
+	a := u.srv.auth
+	switch body.Action {
+	case "begin":
+		if cfg := a.config(); !cfg.hasPassword() {
+			writeErr(w, http.StatusConflict, errTOTPNeedsPassword.Error())
+			return
+		}
+		u.totpNew = newTOTPSecret()
+		writeJSON(w, http.StatusOK, map[string]string{
+			"secret": base32NoPad.EncodeToString(u.totpNew), "uri": totpURI(u.totpNew, u.srv.deviceName())})
+	case "enable":
+		if u.totpNew == nil {
+			writeErr(w, http.StatusConflict, "Start the setup again.")
+			return
+		}
+		codes, err := a.enableTOTP(u.totpNew, body.Code)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		u.totpNew = nil
+		u.srv.logf("two-step codes switched on")
+		writeJSON(w, http.StatusOK, map[string]any{"backup": codes})
+	case "disable":
+		if err := a.disableTOTP(); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		u.srv.logf("two-step codes switched off")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	default:
+		writeErr(w, http.StatusBadRequest, "bad request")
+	}
+}
+
+// handleSupport creates (on) or cancels a one-time support code; the code
+// itself is part of the state.
+func (u *localUI) handleSupport(w http.ResponseWriter, r *http.Request) {
+	var body struct{ On bool }
+	if decodeBody(r, &body) != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	do := u.srv.cancelSupportCode
+	if body.On {
+		do = u.srv.newSupportCode
+	}
+	if err := do(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if u.srv.managed {
 		writeErr(w, http.StatusForbidden, errManaged)
@@ -555,6 +633,8 @@ func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
 		Name        *string `json:"name"`
 		Interactive *bool   `json:"interactive"`
 		UpdateCheck *bool   `json:"update_check"`
+		IdleMinutes *int    `json:"idle_minutes"`
+		LockOnEnd   *bool   `json:"lock_on_end"`
 		ServerURL   *string `json:"server_url"`
 		ServerKey   *string `json:"server_key"`
 
@@ -568,6 +648,10 @@ func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.TrustRememberDays != nil && !validRememberDays(*body.TrustRememberDays) {
 		writeErr(w, http.StatusBadRequest, "trust_remember_days must be 7, 30, 90 or 0 (no expiry)")
+		return
+	}
+	if body.IdleMinutes != nil && !idleChoices[*body.IdleMinutes] {
+		writeErr(w, http.StatusBadRequest, "idle_minutes must be 0 (never), 5, 15, 30, 60 or 240")
 		return
 	}
 	reconnect := false
@@ -587,6 +671,12 @@ func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.Interactive != nil {
 			c.NoInteractive = !*body.Interactive
+		}
+		if body.IdleMinutes != nil {
+			c.IdleMin = *body.IdleMinutes
+		}
+		if body.LockOnEnd != nil {
+			c.LockOnEnd = *body.LockOnEnd
 		}
 		if body.UpdateCheck != nil {
 			c.NoUpdateCheck = !*body.UpdateCheck

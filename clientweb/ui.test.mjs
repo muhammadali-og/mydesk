@@ -4,7 +4,10 @@ import {
   fmtHostId, fmtDuration, countdownLeft, countdownFraction, onlineStatus, permSummary,
   validatePassword, viewModel, visibleTabs, desktopBridge, androidBridge, detectBridge, MIN_PASSWORD,
   normTrustDays, fmtExpiry, fmtLastUsed, trustOffer, TRUST_OFF_HINT, TRUST_PROMPT_HINT, disconnectPrompt, TRUST_REQUEST_CHOICES, TRUST_SESSION_CHOICES, REMEMBER_DAYS_CHOICES, TRUST_ALWAYS_WARNING,
+  supportCodeOf, fmtSupportCode,
 } from './hostbridge.js';
+import { qrMatrix } from './qr.js';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { b64decode, mdpDeriveID } from './mdp.js';
 import { parseTrustedUntil, trustActive } from './book.js';
@@ -42,6 +45,25 @@ assert.deepEqual(permSummary({}), ['View only']);
 assert.match(validatePassword('short', 'short'), /10/);
 assert.match(validatePassword('longenough1', 'different11'), /match/);
 assert.equal(validatePassword('x'.repeat(MIN_PASSWORD), 'x'.repeat(MIN_PASSWORD)), '');
+
+// support codes: never confused with a password (10 characters or more)
+assert.equal(supportCodeOf('k7qm-3xpd'), 'K7QM3XPD');
+assert.equal(supportCodeOf(' K7QM 3XPD '), 'K7QM3XPD');
+assert.equal(supportCodeOf('K7QM3XP0'), '');      // 0 is not used in codes
+assert.equal(supportCodeOf('K7QM-3XPD-22'), '');
+assert.equal(supportCodeOf('K7QM  3XPD'), '');    // ten characters: may be a password
+assert.equal(supportCodeOf(null), '');
+assert.equal(fmtSupportCode('K7QM3XPD'), 'K7QM-3XPD');
+
+// QR code: this matrix was compared bit by bit with rsc.io/qr (version 6-L, mask 0)
+assert.equal(createHash('sha256').update(qrMatrix('otpauth://totp/MyDesk:My%20PC?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=MyDesk')
+  .map((r) => r.join('')).join('\n')).digest('hex'), 'd384a93367b932734f5b99021bd5fa1d1af8e40df03835e0a65ae17123838f5e');
+assert.throws(() => qrMatrix('x'.repeat(135)));
+
+// new host settings: missing on older hosts, not "off"
+assert.deepEqual([viewModel({}).idleMinutes, viewModel({}).lockOnEnd, viewModel({}).totp, viewModel({}).support], [null, null, null, null]);
+const vs = viewModel({ idle_minutes: 15, lock_on_end: true, totp: { enabled: true, backup_left: 7 }, support: { code: 'K7QM3XPD', expires_in: 60 } });
+assert.deepEqual([vs.idleMinutes, vs.lockOnEnd, vs.totp, vs.support], [15, true, { enabled: true, backupLeft: 7 }, { code: 'K7QM3XPD', expiresIn: 60 }]);
 
 // view model tolerates junk and normalises the Go schema
 const vm = viewModel({

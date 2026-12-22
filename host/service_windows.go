@@ -259,6 +259,7 @@ func hostService(ctx context.Context, dir string, logger *log.Logger) error {
 	link.restart = restartPC
 	srv.forwardSession = link.forward
 	srv.askHook = link.ask
+	srv.noticeHook = link.notice
 
 	go auth.watchConfig(ctx)
 	rv := newRendezvous(srv)

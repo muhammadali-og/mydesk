@@ -83,6 +83,18 @@
             <div><dt>Fingerprint</dt><dd id="hostFp" class="mono"></dd></div>
             <div><dt>Unattended password</dt><dd id="hostPw"></dd></div>
           </dl>
+          <div id="supBox" class="support" hidden>
+            <div id="supOff" class="support-off">
+              <p class="note">Need help from someone? A support code lets one person connect once, without the password.</p>
+              <button id="supNew" type="button" class="btn">Create a support code</button>
+            </div>
+            <div id="supOn" class="support-on" hidden>
+              <p class="note">Tell your helper your ID and this support code.</p>
+              <output id="supCode" class="bigid" aria-label="Support code"></output>
+              <p id="supLeft" class="note"></p>
+              <button id="supCancel" type="button" class="btn">Cancel the code</button>
+            </div>
+          </div>
           <p id="hostErr" class="err" hidden></p>
           <div id="androidBox" class="android-box" hidden>
             <label class="switch-row">
@@ -170,7 +182,16 @@
             <input id="hsUpdate" type="checkbox" role="switch">
             <span class="switch" aria-hidden="true"></span>
           </label>
-          <p id="hsService" class="note" hidden>MyDesk runs as a Windows service on this PC. An administrator manages these settings.</p>
+          <label id="hsLockRow" class="switch-row" hidden>
+            <span class="switch-text"><b>Lock when a session ends</b><small>Locks this device after someone who controlled it disconnects.</small></span>
+            <input id="hsLock" type="checkbox" role="switch">
+            <span class="switch" aria-hidden="true"></span>
+          </label>
+          <div id="hsIdleRow" class="field" hidden>
+            <label class="lbl" for="hsIdle">End a session when nothing happens for</label>
+            <select id="hsIdle"></select>
+          </div>
+          <p id="hsService" class="note" hidden>MyDesk runs as a Windows service on this PC. An administrator manages these settings with <code>mydesk -machine</code>: <code>-set-password</code>, <code>-totp on</code>, <code>-idle-minutes 15</code>, <code>-lock-on-end on</code>.</p>
           <div id="smRow" class="svc-mode" hidden>
             <h3>Service mode</h3>
             <p id="smText" class="note"></p>
@@ -190,6 +211,34 @@
             <button id="pwSave" type="submit" class="btn">Set password</button>
             <p id="pwErr" class="err" role="alert"></p>
           </form>
+
+          <div id="tfBox" class="pw-form" hidden>
+            <h3>Two-step codes</h3>
+            <p id="tfState" class="note"></p>
+            <button id="tfStart" type="button" class="btn">Set up two-step codes</button>
+            <button id="tfOff" type="button" class="btn danger" hidden>Turn off two-step codes</button>
+            <form id="tfSetup" class="tf-setup" autocomplete="off" hidden>
+              <p>Scan this with an authenticator app, such as Google Authenticator or Aegis.</p>
+              <div id="tfQr" class="qr" role="img" aria-label="QR code with the setup key"></div>
+              <p class="note">Can’t scan it? Type this key into the app:</p>
+              <div class="keyrow"><code id="tfKey"></code><button id="tfCopy" type="button" class="btn small">Copy key</button></div>
+              <label class="lbl" for="tfCode">6-digit code the app shows now</label>
+              <input id="tfCode" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" spellcheck="false">
+              <div class="row">
+                <button id="tfCancel" type="button" class="btn">Cancel</button>
+                <button id="tfOn" type="submit" class="btn primary">Turn on</button>
+              </div>
+            </form>
+            <div id="tfBackup" class="tf-setup" hidden>
+              <p>Two-step codes are on. Save these backup codes now: they are shown only once. Each one signs you in once if you lose the app.</p>
+              <ul id="tfCodes" class="codes"></ul>
+              <div class="row">
+                <button id="tfCopyCodes" type="button" class="btn">Copy the codes</button>
+                <button id="tfDone" type="button" class="btn primary">I saved them</button>
+              </div>
+            </div>
+            <p id="tfErr" class="err" role="alert"></p>
+          </div>
         </section>
 
         <section id="trustCard" class="card" hidden aria-labelledby="tdTitle">
@@ -284,6 +333,7 @@
     <form id="authForm" class="authbox">
       <div id="pwBox" class="authbox" hidden>
         <input id="authPw" type="password" autocomplete="off" placeholder="Password" spellcheck="false" aria-label="Password">
+        <input id="authCode" type="text" maxlength="12" autocomplete="one-time-code" autocapitalize="characters" placeholder="6-digit code or backup code" spellcheck="false" aria-label="Two-step code" hidden>
         <label id="rememberRow" class="check-row" hidden>
           <input id="authRemember" type="checkbox" aria-describedby="rememberNote">
           <span>Remember this device</span>
