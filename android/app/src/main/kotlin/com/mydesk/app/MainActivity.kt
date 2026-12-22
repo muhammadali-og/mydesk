@@ -90,7 +90,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val root = FrameLayout(this)
         web = WebView(this)
-        web.setBackgroundColor(0xFF0E1116.toInt())
+        web.setBackgroundColor(0xFF03091B.toInt())
         root.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->

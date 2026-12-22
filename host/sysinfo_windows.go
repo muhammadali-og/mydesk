@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -63,7 +64,7 @@ func sysInfo() [][2]string {
 		}
 	}
 	up := windows.DurationSinceBoot()
-	add("Running for", fmt.Sprintf("%d days %d h %d min", int(up/(24*time.Hour)), int(up/time.Hour)%24, int(up/time.Minute)%60))
+	add("Running for", strings.TrimPrefix(fmt.Sprintf("%d days %d h %d min", int(up/(24*time.Hour)), int(up/time.Hour)%24, int(up/time.Minute)%60), "0 days "))
 	lanInterfaces(func(i net.Interface, n *net.IPNet) { add(i.Name, n.IP.String()) })
 	add("MyDesk", version)
 	return out

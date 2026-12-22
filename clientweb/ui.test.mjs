@@ -33,7 +33,7 @@ assert.equal(countdownFraction(5, 0), 0);
 assert.equal(countdownFraction(90, 60), 1);
 
 // online pill
-assert.deepEqual(onlineStatus({ p2p: { brokers: 3, total: 3 } }), { kind: 'ok', text: 'Online · 3/3 brokers' });
+assert.deepEqual(onlineStatus({ p2p: { brokers: 3, total: 3 } }), { kind: 'ok', text: 'Online, 3/3 brokers' });
 assert.equal(onlineStatus({ p2p: { brokers: 0, total: 3 } }).kind, 'warn');
 assert.equal(onlineStatus({ p2p: { brokers: 0, total: 3 }, server: { error: 'x' } }).kind, 'bad');
 assert.equal(onlineStatus({ server: { connected: true } }).text, 'Online');

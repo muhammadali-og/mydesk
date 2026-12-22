@@ -127,7 +127,7 @@ export function initHost(bridge, hooks) {
     badge.textContent = shown > 99 ? '99+' : String(shown);
     const one = n === 1 ? vm.sessions[0] : null;
     $('connBanner').hidden = n === 0;
-    $('connBannerTxt').textContent = !n ? '' : one ? 'Connected: ' + one.name + ' \u00b7 ' + permSummary(one.perm).join(', ')
+    $('connBannerTxt').textContent = !n ? '' : one ? 'Connected: ' + one.name + ' (' + permSummary(one.perm).join(', ').toLowerCase() + ')'
       : n + ' devices connected';
     $('connBannerEnd').hidden = !one;
   }
@@ -307,7 +307,7 @@ export function initHost(bridge, hooks) {
     }
     if (trust) card.appendChild(trust);
     card.appendChild(perms);
-    card.appendChild(el('p', { class: 'note', text: permSummary(x.perm).join(', ') + (x.deviceId ? ' · Device ID ' + fmtHostId(x.deviceId) : '') }));
+    card.appendChild(el('p', { class: 'note', text: 'Allowed: ' + permSummary(x.perm).join(', ') + (x.deviceId ? '. Device ID ' + fmtHostId(x.deviceId) : '') }));
     return card;
   }
 
@@ -383,7 +383,7 @@ export function initHost(bridge, hooks) {
     const canRemove = can('untrust');
     const rows = vm.trusted.map((d) => ({
       key: d.key, name: d.name,
-      sub: [d.id ? 'Device ID ' + fmtHostId(d.id) : '', fmtExpiry(d.until), fmtLastUsed(d.lastUsed)].filter(Boolean).join(' · '),
+      sub: [d.id ? 'Device ID ' + fmtHostId(d.id) : '', fmtExpiry(d.until), fmtLastUsed(d.lastUsed)].filter(Boolean),
       via: d.via === 'password' ? 'Remembered after a password sign-in' : '',
       chips: permSummary(d.perm),
     }));
@@ -397,7 +397,7 @@ export function initHost(bridge, hooks) {
     for (const r of rows) {
       const main = el('div', { class: 'tdmain' }, [
         el('span', { class: 'bname', text: r.name }),
-        el('span', { class: 'bsub', text: r.sub }),
+        el('span', { class: 'bsub' }, r.sub.map((t) => el('span', { text: t }))),
         el('div', { class: 'pchips', 'aria-label': 'Permissions' }, r.chips.map((c) => el('span', { class: 'pchip', text: c }))),
       ]);
       if (r.via) main.appendChild(el('span', { class: 'bsub', text: r.via }));

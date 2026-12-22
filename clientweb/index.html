@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss: ws:; worker-src 'self'; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'">
 <title>MyDesk</title>
+<meta name="description" content="Reach your own PCs and phones from anywhere, encrypted and directly, without a server in between.">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#0d1014">
+<meta name="theme-color" content="#091328">
 <meta name="color-scheme" content="dark">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -60,7 +61,7 @@
       <div id="updNotice" class="notice update" hidden role="status">
         <span id="updTxt" class="live-txt"></span>
         <span class="live-actions">
-          <button id="updNotesBtn" type="button" class="btn small" aria-expanded="false" aria-controls="updNotes">What's new</button>
+          <button id="updNotesBtn" type="button" class="btn small" aria-expanded="false" aria-controls="updNotes">What’s new</button>
           <button id="updGet" type="button" class="btn small primary">Update now</button>
         </span>
         <pre id="updNotes" class="upd-notes" hidden></pre>
@@ -69,6 +70,15 @@
 
       <!-- Home -->
       <section id="v-home" class="view solo" aria-label="Home">
+        <form id="connectForm" class="card plain connect-card" autocomplete="off">
+          <h1><label for="remoteId" class="connect-label">Connect to a device</label></h1>
+          <div class="connect-row">
+            <input id="remoteId" type="text" inputmode="numeric" pattern="[0-9 ]*" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="1 234 567 890" maxlength="13" aria-describedby="homeErr">
+            <button id="connectBtn" type="submit" class="btn primary big">Connect</button>
+          </div>
+          <p id="homeErr" class="err" role="alert"></p>
+        </form>
+
         <section id="hostCard" class="card hero-card" hidden aria-labelledby="hostCardTitle">
           <div class="card-top">
             <h2 id="hostCardTitle">This device</h2>
@@ -116,16 +126,10 @@
           <ul id="hostLan" class="lan" hidden></ul>
         </section>
 
-        <form id="connectForm" class="card connect-card" autocomplete="off">
-          <label for="remoteId" class="lbl">Connect to a device</label>
-          <input id="remoteId" type="text" inputmode="numeric" pattern="[0-9 ]*" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="1 234 567 890" maxlength="13">
-          <button id="connectBtn" type="submit" class="btn primary big">Connect</button>
-          <p id="homeErr" class="err" role="alert"></p>
-        </form>
-
-        <section id="recentSec" class="card" hidden>
-          <h2>Recent</h2>
-          <div id="recentRow" class="chips"></div>
+        <section id="recentSec" class="card plain" aria-labelledby="recentTitle">
+          <h2 id="recentTitle">Your devices</h2>
+          <div id="recentRow" class="booklist"></div>
+          <p id="recentEmpty" class="empty">Nothing here yet. Connect once with a device’s 10-digit ID and it stays in this list, one click away.</p>
         </section>
       </section>
 
@@ -288,15 +292,19 @@
           <h2 id="netTitle">This app</h2>
           <label class="lbl" for="setName">Your display name</label>
           <input id="setName" type="text" maxlength="64" placeholder="Shown to the remote device" autocomplete="off">
+          <details class="adv">
+          <summary>Advanced: network servers</summary>
+          <p class="note">The defaults work for most people. Both devices need the same brokers to find each other.</p>
           <label class="lbl" for="setBrokers">MQTT brokers (wss://, one per line)</label>
           <textarea id="setBrokers" rows="3" spellcheck="false" autocomplete="off"></textarea>
           <label class="lbl" for="setStun">STUN servers (one per line)</label>
           <textarea id="setStun" rows="3" spellcheck="false" autocomplete="off" placeholder="stun:host:port"></textarea>
           <label class="lbl" for="setTurn">TURN servers (optional, JSON)</label>
           <textarea id="setTurn" rows="3" spellcheck="false" autocomplete="off" placeholder='[{"urls":"turn:host:3478","username":"u","credential":"p"}]'></textarea>
+          <button id="setReset" type="button" class="btn">Reset to defaults</button>
+          </details>
           <p id="setErr" class="err" role="alert"></p>
           <div class="row">
-            <button id="setReset" type="button" class="btn">Reset to defaults</button>
             <button id="setSave" type="button" class="btn primary">Save</button>
           </div>
         </section>
@@ -350,7 +358,7 @@
 <div id="connecting" class="screen" hidden>
   <div class="center-col">
     <div class="spinner"></div>
-    <p id="connectingTxt">Connecting&hellip;</p>
+    <p id="connectingTxt">Connecting…</p>
     <button id="connectingCancel" type="button" class="btn">Cancel</button>
   </div>
 </div>
@@ -360,13 +368,15 @@
   <div class="center-col">
     <h2 id="authHost">Remote device</h2>
     <p id="authId" class="sub"></p>
-    <p class="verify">Verify on the other device: <b id="authFp"></b></p>
-    <p class="enc">End-to-end encrypted, direct (P2P)</p>
+    <p class="verify">The other device must show this fingerprint <b id="authFp"></b></p>
+    <p class="enc">Encrypted end to end, connected directly</p>
 
     <form id="authForm" class="authbox">
       <div id="pwBox" class="authbox" hidden>
-        <input id="authPw" type="password" autocomplete="off" placeholder="Password" spellcheck="false" aria-label="Password">
-        <input id="authCode" type="text" maxlength="12" autocomplete="one-time-code" autocapitalize="characters" placeholder="6-digit code or backup code" spellcheck="false" aria-label="Two-step code" hidden>
+        <label id="authPwLbl" class="lbl" for="authPw">Password</label>
+        <input id="authPw" type="password" autocomplete="off" spellcheck="false">
+        <label id="authCodeLbl" class="lbl" for="authCode" hidden>Two-step code or backup code</label>
+        <input id="authCode" type="text" maxlength="12" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" hidden>
         <label id="rememberRow" class="check-row" hidden>
           <input id="authRemember" type="checkbox" aria-describedby="rememberNote">
           <span>Remember this device</span>
@@ -396,11 +406,11 @@
   <div class="center-col">
     <h2>Warning: device key changed</h2>
     <p>The identity key of this device is different from the one saved earlier. Someone may be impersonating it, or the device was reinstalled. The connection was aborted.</p>
-    <p class="verify">New fingerprint: <b id="kwNew"></b></p>
-    <p class="verify" id="kwOldRow">Saved fingerprint: <b id="kwOld"></b></p>
+    <p class="verify">New fingerprint <b id="kwNew"></b></p>
+    <p class="verify" id="kwOldRow">Saved fingerprint <b id="kwOld"></b></p>
     <div class="row center">
       <button id="kwBack" type="button" class="btn primary">Back</button>
-      <button id="kwTrust" type="button" class="btn warnbtn">Trust new key&hellip;</button>
+      <button id="kwTrust" type="button" class="btn warnbtn">Trust new key…</button>
     </div>
   </div>
 </div>
@@ -408,7 +418,7 @@
 <!-- ============ Session ============ -->
 <div id="app" hidden>
   <div id="stage" tabindex="0">
-    <div id="wrap"><canvas id="screen" width="16" height="9"></canvas></div>
+    <div id="wrap"><canvas id="screen" width="16" height="9" role="img" aria-label="Screen of the remote device"></canvas></div>
   </div>
 
   <div id="dropZone" class="dropzone" hidden><p id="dropTxt"></p></div>
@@ -424,13 +434,17 @@
 
   <div id="sheet" hidden>
     <div class="sheet-head">
-      <div id="status" class="status">Connecting&hellip;</div>
-      <button id="sheetClose" type="button" class="btn icon" aria-label="Close toolbar">&times;</button>
+      <button id="panelBack" type="button" class="btn icon ghost" aria-label="Back to all tools"></button>
+      <h2 id="sheetTitle" class="sheet-title"></h2>
+      <button id="disconnectBtn" type="button" class="btn small danger">Disconnect</button>
+      <button id="sheetClose" type="button" class="btn icon ghost" aria-label="Close toolbar"></button>
     </div>
+    <div id="status" class="status">Connecting…</div>
     <div id="tools" class="tools"></div>
 
     <section id="p-quality" class="panel" hidden>
       <div class="row" id="qualityRow"></div>
+      <p class="note">Until you choose one, the other device’s own setting is used.</p>
     </section>
 
     <section id="p-monitor" class="panel" hidden>
@@ -441,7 +455,7 @@
       <div class="row" id="modRow"></div>
       <div class="row" id="keyRow1"></div>
       <div class="row" id="keyRow2"></div>
-      <div class="row"><button type="button" id="fnToggle" class="btn small">F1&ndash;F12 &#9662;</button></div>
+      <div class="row"><button type="button" id="fnToggle" class="btn small">F1 to F12</button></div>
       <div class="row" id="fnRow" hidden></div>
       <div class="row" id="shortRow"></div>
     </section>
@@ -467,11 +481,11 @@
         <input id="clipAuto" type="checkbox" role="switch">
         <span class="switch" aria-hidden="true"></span>
       </label>
-      <div class="row"><button type="button" id="clipGet" class="btn">Get PC clipboard</button><button type="button" id="clipCopy" class="btn">Copy to this device</button></div>
-      <textarea id="clipOut" rows="3" placeholder="PC clipboard appears here" aria-label="Clipboard of the remote device" spellcheck="false"></textarea>
+      <div class="row"><button type="button" id="clipGet" class="btn">Get their clipboard</button><button type="button" id="clipCopy" class="btn">Copy to this device</button></div>
+      <textarea id="clipOut" rows="3" placeholder="Their clipboard appears here" aria-label="Clipboard of the remote device" spellcheck="false"></textarea>
       <div id="clipFiles" class="filelist"></div>
-      <textarea id="clipIn" rows="3" placeholder="Text to send to the PC" aria-label="Text to send" spellcheck="false"></textarea>
-      <div class="row"><button type="button" id="clipPaste" class="btn">Paste from this device</button><button type="button" id="clipSend" class="btn primary">Send to PC</button></div>
+      <textarea id="clipIn" rows="3" placeholder="Text to send" aria-label="Text to send" spellcheck="false"></textarea>
+      <div class="row"><button type="button" id="clipPaste" class="btn">Paste from this device</button><button type="button" id="clipSend" class="btn primary">Send</button></div>
     </section>
 
     <section id="p-chat" class="panel" hidden>
