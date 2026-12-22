@@ -38,7 +38,7 @@ func TestVideoPipelineTimes(t *testing.T) {
 		}
 	}
 	for _, fps := range []int{30, 60} {
-		e, err := newH264Encoder(w, h, fps, 6_000_000)
+		e, err := newH264Encoder(w, h, fps, 6_000_000, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,7 +51,7 @@ func TestVideoPipelineTimes(t *testing.T) {
 			enc.diff(pix, false)
 			diff = append(diff, float64(time.Since(s).Microseconds())/1000)
 			s = time.Now()
-			au, err := e.Encode(pix, w, h, i == 0, 6_000_000)
+			au, err := e.Encode(pix, w, h, i == 0, 6_000_000, qpRef)
 			if err != nil {
 				t.Fatal(err)
 			}

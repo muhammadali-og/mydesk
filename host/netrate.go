@@ -245,6 +245,11 @@ func (l *linkRate) adjust(now time.Time, best time.Duration, n, burst int) {
 			grow = 0.1 // near where it filled up last time
 		}
 		l.changed(l.rate + int(float64(l.rate)*grow*dt) + 1000)
+	case queue < rateQueueLow && loss < 0.02 && n >= 10 && burst*8/10 > l.rate && (l.ceil == 0 || l.rate < l.ceil*85/100):
+		// One frame's packets came through faster than the rate: the link has
+		// more to give, even if a quiet screen seldom asks for it.
+		l.lastUp = now
+		l.changed(min(l.rate*5/4, burst*8/10))
 	default:
 		l.lastUp = now
 	}

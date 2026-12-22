@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -137,7 +138,7 @@ func TestStateExposesUpdateOnlyWhenNewer(t *testing.T) {
 		t.Fatalf("update = %v", up)
 	}
 	// switched off: hidden
-	srv.auth.update(func(c *Config) error { c.NoUpdateCheck = true; return nil })
+	u.handleUpdateAuto(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"on":false}`)))
 	if _, ok := state()["update"]; ok {
 		t.Fatal("update shown with the check switched off")
 	}
@@ -188,5 +189,50 @@ func TestInstallUpdate(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(dir); len(left) != 1 {
 		t.Errorf("%d folders left, want only the good one", len(left))
+	}
+}
+
+// "Check now" and the daily switch work in service mode without an
+// administrator: the helper, whose own settings are read-only, saves the switch.
+func TestUpdateCheckNowAndSwitchManaged(t *testing.T) {
+	dir := t.TempDir()
+	c, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.save(); err != nil {
+		t.Fatal(err)
+	}
+	srv := &server{auth: newAuthManager(c), managed: true, logger: testServer().logger}
+	srv.auth.readOnly = true
+	reply := `{"tag_name":"v99.1.0","html_url":"` + releasePrefix + `releases/tag/v99.1.0"}`
+	code := http.StatusOK
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code); io.WriteString(w, reply) }))
+	defer gh.Close()
+	u := &localUI{srv: srv, upd: &updateChecker{url: gh.URL, current: version, client: gh.Client()}}
+	post := func(h http.HandlerFunc, body string) (int, string) {
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+		return w.Code, w.Body.String()
+	}
+
+	for _, on := range []bool{false, true, false} {
+		if st, b := post(u.handleUpdateAuto, fmt.Sprintf(`{"on":%v}`, on)); st != http.StatusOK {
+			t.Fatalf("switch %v: %d %s", on, st, b)
+		}
+		saved, err := loadConfig(dir)
+		if err != nil || saved.updateCheckOn() != on || srv.auth.config().updateCheckOn() != on {
+			t.Fatalf("switch %v: saved %v, in use %v, %v", on, saved.updateCheckOn(), srv.auth.config().updateCheckOn(), err)
+		}
+	}
+	if st, b := post(u.handleUpdateCheck, "{}"); st != http.StatusOK || !strings.Contains(b, `"latest":"99.1.0"`) {
+		t.Errorf("check now: %d %s", st, b)
+	}
+	if up := u.updateState(); up == nil || up.Version != "99.1.0" {
+		t.Errorf("the found update isn't offered while the daily check is off: %v", up)
+	}
+	code = http.StatusForbidden
+	if st, _ := post(u.handleUpdateCheck, "{}"); st != http.StatusBadGateway || u.updateState() == nil {
+		t.Errorf("a failed check: %d, still known: %v", st, u.updateState())
 	}
 }

@@ -24,7 +24,7 @@ import (
 )
 
 // version is the app version; scripts/build.ps1 sets it from installer\mydesk.iss (-X main.version=...).
-var version = "3.3.0"
+var version = "3.4.0"
 
 const (
 	releaseAPI      = "https://api.github.com/repos/muhammadali-og/mydesk/releases/latest"
@@ -220,7 +220,7 @@ type updateChecker struct {
 	mu           sync.Mutex
 	info         *updateInfo
 	last         time.Time
-	warned       bool
+	warned       bool // used by run only
 }
 
 func newUpdateChecker() *updateChecker {
@@ -240,21 +240,25 @@ func (c *updateChecker) run(logf func(string, ...any)) {
 		c.mu.Unlock()
 		return
 	}
-	c.last = time.Now()
 	c.mu.Unlock()
+	if err := c.check(); err != nil && !c.warned {
+		c.warned = true
+		logf("%v", err)
+	}
+}
+
+// check asks now. When it fails, what was known stays.
+func (c *updateChecker) check() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	info, err := fetchUpdate(ctx, c.client, c.url, c.current)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err != nil {
-		if !c.warned {
-			c.warned = true
-			logf("%v", err)
-		}
-		return // keep what we knew
+	c.last = time.Now()
+	if err == nil {
+		c.info = info
 	}
-	c.info = info
+	return err
 }
 
 // loop runs for the life of the process; the setting is re-read each hour so switching it on takes effect.
@@ -268,12 +272,56 @@ func (u *localUI) updateLoop() {
 	}
 }
 
-// updateState is what the control window shows: nil unless enabled and newer.
+// updateState is what the control window shows: nil unless a check found a newer version.
 func (u *localUI) updateState() *updateInfo {
-	if u.upd == nil || !u.srv.auth.config().updateCheckOn() {
+	if u.upd == nil {
 		return nil
 	}
 	return u.upd.get()
+}
+
+// handleUpdateCheck is the "Check now" button.
+func (u *localUI) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if err := u.upd.check(); err != nil {
+		u.srv.logf("%v", err)
+		writeErr(w, http.StatusBadGateway, "GitHub could not be reached. Check the internet connection and try again.")
+		return
+	}
+	latest := version
+	if info := u.updateState(); info != nil {
+		latest = info.Version
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"current": version, "latest": latest})
+}
+
+// handleUpdateAuto switches the daily check. In service mode too it needs no
+// administrator, unlike the settings in machinepatch.go: it only decides
+// whether this window tells about new versions.
+func (u *localUI) handleUpdateAuto(w http.ResponseWriter, r *http.Request) {
+	var body struct{ On bool }
+	if decodeBody(r, &body) != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	set := func(c *Config) error { c.NoUpdateCheck = !body.On; return nil }
+	var err error
+	if u.srv.managed {
+		if _, err = updateConfigFile(filepath.Dir(u.srv.auth.cfgPath), func(c *Config) (bool, error) { return true, set(c) }); err == nil {
+			u.srv.auth.refresh()
+		}
+	} else {
+		err = u.srv.auth.update(set)
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !body.On && u.upd != nil { // no more notices, unless "Check now" finds something
+		u.upd.mu.Lock()
+		u.upd.info = nil
+		u.upd.mu.Unlock()
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (u *localUI) handleUpdateOpen(w http.ResponseWriter, r *http.Request) {

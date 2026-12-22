@@ -60,6 +60,7 @@ function dropConnection() {
 function goHome(msg, reconnectId) {
   if (host) host.setImmersive(false);           // also from the sign-in screen after a session that was lost
   if (rotation !== 'auto') setRotation('auto');
+  setAppFull(false);
   stopRecording();
   viewer.setVideo(null);                        // an ended stream still counts as playing: the phone's screen would stay on
   attachSound(null);
@@ -650,6 +651,8 @@ function applyPerm(perm, initial) {
 function onSessionMessage(m) {
   switch (m.t) {
     case 'hello': onHello(m); break;
+    case 'cur': viewer.handleCursor(m); break;
+    case 'curpos': viewer.handleCursorPos(m); break;
     case 'clip': clip.onClip(m); break;
     case 'clipnew': clip.changedThere(m.hidden === true); break;
     case 'sysinfo': renderSystem(m.items); break;
@@ -764,7 +767,24 @@ function fullscreenSupported() {
   const d = document.documentElement;
   return !!(d.requestFullscreen || d.webkitRequestFullscreen);
 }
+// The Windows app's window fills the screen itself: no frame, no taskbar, and Esc stays with the remote PC.
+let appFull = false;
+const appWindow = () => !!keyBridge?.setFullscreen;
+async function setAppFull(on) {
+  if (!appWindow() || on === appFull) return;
+  try { await keyBridge.setFullscreen(on); appFull = on; } catch { toast('Fullscreen not available'); }
+  if (appFull && conn?.phase !== 'session') { setAppFull(false); return; }   // it ended meanwhile
+  if (appFull) toast('Full screen. To leave it: the round button, or Ctrl+Alt+Shift+F11', true);
+  renderTools();
+}
+const isFullscreen = () => appFull || !!(document.fullscreenElement || document.webkitFullscreenElement);
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'F11' || !e.ctrlKey || !e.altKey || !e.shiftKey || conn?.phase !== 'session') return;
+  e.preventDefault(); e.stopPropagation();
+  if (!e.repeat) toggleFullscreen();
+}, true);
 function toggleFullscreen() {
+  if (appWindow()) { setAppFull(!appFull); return; }
   const d = document.documentElement;
   const isFs = document.fullscreenElement || document.webkitFullscreenElement;
   try {
@@ -858,7 +878,8 @@ function renderTools() {
   add('zoom', 'Reset zoom', null, () => { viewer.resetView(); renderTools(); }, { sub: 'Now ' + viewer.zoomPercent() + '%' });
   add('refresh', 'Refresh', null, () => { viewer.requestRefresh(); toast('Refreshing', true); });
   if (host && host.hasImmersive()) add('fullscreen', 'Fullscreen', immersive, () => { immersive = !immersive; host.setImmersive(immersive); renderTools(); });
-  else if (fullscreenSupported()) add('fullscreen', 'Fullscreen', !!(document.fullscreenElement || document.webkitFullscreenElement), toggleFullscreen);
+  else if (appWindow() || fullscreenSupported()) add('fullscreen', 'Fullscreen', isFullscreen(), toggleFullscreen);
+  if (viewer.isStretched() || viewer.hasBorders()) add('stretch', 'Fill screen', viewer.isStretched(), () => { viewer.setStretch(!viewer.isStretched()); renderTools(); });
   if (perm.input) add('eye', 'View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, { warn: true });
 
   group('Share');

@@ -69,7 +69,7 @@ func secureDesktopActive() bool {
 }
 
 // capturer grabs one monitor into a top-down 32bpp BGRA DIB, optionally
-// scaled, with the mouse cursor composited in. It reads the screen through
+// scaled, with the mouse cursor composited in unless noCursor is set. It reads the screen through
 // desktop duplication when it can (capture_dxgi_windows.go), else GDI.
 type capturer struct {
 	mon        Monitor
@@ -82,6 +82,7 @@ type capturer struct {
 	ddWorked   bool      // duplication worked here before: worth retrying after it is lost
 	ddRetry    time.Time // when to try it again
 	current    bool      // pix holds dd's last image and the cursor
+	noCursor   bool
 }
 
 const ddRetryGap = 2 * time.Second
@@ -132,6 +133,13 @@ func newCapturer(mon Monitor, scale float64) (*capturer, error) {
 	return c, nil
 }
 
+// hideCursor leaves the pointer out of the picture (cursor_windows.go).
+func (c *capturer) hideCursor(on bool) {
+	if on != c.noCursor {
+		c.noCursor, c.current = on, false
+	}
+}
+
 // grab captures the screen. The returned slice is owned by the capturer and
 // is overwritten by the next grab.
 func (c *capturer) grab() ([]byte, error) {
@@ -148,7 +156,7 @@ func (c *capturer) next(wait time.Duration) (pix []byte, changed bool, err error
 		c.ddRetry = time.Now().Add(ddRetryGap)
 	}
 	if c.dd != nil {
-		changed, err := c.dd.frame(c.pix, c.outW, c.outH, wait, c.current)
+		changed, err := c.dd.frame(c.pix, c.outW, c.outH, wait, c.current, c.noCursor)
 		switch err {
 		case nil:
 			if changed {
@@ -187,6 +195,9 @@ func (c *capturer) next(wait time.Duration) (pix []byte, changed bool, err error
 }
 
 func (c *capturer) drawCursor() {
+	if c.noCursor {
+		return
+	}
 	var ci cursorInfo
 	ci.Size = uint32(unsafe.Sizeof(ci))
 	if r, _, _ := pGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 || ci.Flags&cursorShowing == 0 {
