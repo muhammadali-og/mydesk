@@ -45,7 +45,6 @@ const (
 	wmDestroy     = 0x0002
 	wmNull        = 0x0000
 	wmLButtonUp   = 0x0202
-	wmLButtonDbl  = 0x0203
 	wmRButtonUp   = 0x0205
 	wmContextMenu = 0x007B
 	wmTrayIcon    = 0x8000 + 1 // WM_APP+1, callback of the notify icon
@@ -117,7 +116,7 @@ type trayConfig struct {
 	ID        string // shown/copied, e.g. "1 234 567 890"
 	Open      func()
 	Quit      func()
-	QuitLabel string // menu text of Quit (default "Quit")
+	QuitLabel func() string // menu text of Quit (default "Quit")
 	// "Start with Windows" toggle; Get reports the current state
 	AutostartGet func() bool
 	AutostartSet func(on bool) error
@@ -336,9 +335,9 @@ func (t *tray) showMenu() {
 	}
 	add(asFlags, trayAutostart, "Start with Windows")
 	add(mfSeparator, 0, "")
-	quit := t.cfg.QuitLabel
-	if quit == "" {
-		quit = "Quit"
+	quit := "Quit"
+	if t.cfg.QuitLabel != nil {
+		quit = t.cfg.QuitLabel()
 	}
 	add(mfString, trayQuit, quit)
 
@@ -390,7 +389,7 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	switch uint32(msg) {
 	case wmTrayIcon:
 		switch uint32(lparam) {
-		case wmLButtonUp, wmLButtonDbl:
+		case wmLButtonUp: // a double click sends this twice; showing the one window again is harmless
 			if t != nil && t.cfg.Open != nil {
 				t.cfg.Open()
 			}

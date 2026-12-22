@@ -81,9 +81,16 @@ func runHelper(pipeName string, svcPID int) error {
 		logger.Printf("control window: %v", err)
 	} else {
 		ui.launch = func(name string, args ...string) error { return startAsSessionUser(session, name, args...) }
-		ui.profileDir = func() (string, error) { return sessionUserLocalDir(session, "uiprofile") }
 		srv.ui = ui
 		go publishUIURL(ctx, session, ui.url(), logger)
+		if exe, err := os.Executable(); err == nil { // window, tray icon and session bar (front.go)
+			signedIn := func() bool {
+				t, err := sessionUserToken(session)
+				t.Close()
+				return err == nil
+			}
+			go ui.keepFront(ctx, frontRestart, signedIn, func() error { return startAsSessionUser(session, exe, "--minimized") })
+		}
 	}
 	// SYSTEM has no tray of its own on the user's desktop: a short-lived
 	// `-notify` process, run as the signed-in user, shows the notification.
@@ -97,13 +104,6 @@ func runHelper(pipeName string, svcPID int) error {
 		}
 	}
 	srv.onConnect.Store(&notify)
-	// The tray icon that tells the user MyDesk keeps running after its window is closed
-	// (single-instance: a second launch, e.g. from Start with Windows, just exits).
-	if exe, err := os.Executable(); err == nil {
-		if err := startAsSessionUser(session, exe, "--minimized"); err != nil {
-			logger.Printf("tray icon: %v", err)
-		}
-	}
 
 	logger.Printf("desktop helper %s started in session %d", version, session)
 	err = serveHelperConn(ctx, srv, newPipeConn(f, false))
@@ -262,23 +262,4 @@ func writeAsUser(session uint32, path, content string) error {
 		werr = os.Rename(tmp, path)
 	})
 	return werr
-}
-
-// openServiceUI opens the installed service's control window (`-ui`).
-func openServiceUI() error {
-	base, err := os.UserCacheDir() // %LOCALAPPDATA%
-	if err != nil {
-		return err
-	}
-	data, err := os.ReadFile(filepath.Join(base, "MyDesk", uiURLFile))
-	if err != nil {
-		return errors.New("the MyDesk service has not published its control window yet (is it installed and running?)")
-	}
-	u := strings.TrimSpace(string(data))
-	if !strings.HasPrefix(u, "http://127.0.0.1:") {
-		return errors.New("unexpected control window address")
-	}
-	return openAppWindow(u, filepath.Join(base, "MyDesk", "uiprofile"), func(name string, args ...string) error {
-		return exec.Command(name, args...).Start()
-	})
 }

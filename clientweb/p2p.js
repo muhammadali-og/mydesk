@@ -340,7 +340,8 @@ export async function connectP2P(id, { name = 'MyDesk web client', pinnedPub = n
     pc.ontrack = (e) => {
       if (e.track.kind === 'audio') { audio = e.track; return; }
       video = e.track; videoRx = e.receiver;
-      try { e.receiver.jitterBufferTarget = 0; } catch { /* older browsers: default buffering */ }
+      // Show frames as they come. The second name is what browsers and WebViews before Chrome 124 know.
+      for (const k of ['jitterBufferTarget', 'playoutDelayHint']) { try { e.receiver[k] = 0; } catch { /* default buffering */ } }
     };
 
     const answer = new Promise((resolve) => {

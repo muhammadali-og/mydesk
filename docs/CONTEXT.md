@@ -1,11 +1,11 @@
 # MyDesk — project context / handoff (read this first)
 
-Last updated 2026-12-21. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
+Last updated 2026-12-22. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
 
 ## What MyDesk is
 The user's own AnyDesk-style remote desktop, **free and serverless**. Devices find each other by a **10-digit ID** through free public MQTT brokers, then connect **directly with WebRTC**. Everything is **end-to-end encrypted** (MDP). Repo: https://github.com/muhammadali-og/mydesk (public, branch `main`). Web app: https://muhammadali-og.github.io/mydesk/ (GitHub Pages; `.github/workflows/pages.yml` publishes `clientweb/` on push).
 
-Status (2026-12-21): **v3.2.0** (Windows installer + exes, signed Android APK, relay servers) at https://github.com/muhammadali-og/mydesk/releases. ROADMAP tier 1 is done, tier 2 is done except #17 (code signing needs the owner to apply at SignPath), and the worthwhile tier 3 items are done. Next: the "Not tested" list in the newest progress-log entry, then the open security follow-ups in `docs/ROADMAP.md`.
+Status (2026-12-22): **v3.3.0** (Windows installer + exes, signed Android APK, relay servers) at https://github.com/muhammadali-og/mydesk/releases. It fixes the owner's bug list of 2026-12-22: see the newest progress-log entry, which also says what still needs a real device. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner to apply at SignPath). Next: the "Not tested" list, the open security follow-ups in `docs/ROADMAP.md`, then the look of the app (the owner wants that after everything works).
 
 ## Components and key files
 | Area | Path | Notes |
@@ -89,6 +89,24 @@ Status (2026-12-21): **v3.2.0** (Windows installer + exes, signed Android APK, r
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-22, v3.3.0: the owner's bug list, smooth video, copy and paste like AnyDesk:**
+  * **What the owner reported, and what was done:**
+    | Report | Cause | Fix |
+    |---|---|---|
+    | The phone stayed in control after MyDesk was closed or ended in the Task Manager | in service mode the session lives in the SYSTEM service; window and tray were decoration | the **front** (`host/front.go`, `servicefront_windows.go`): sessions end when it ends. An always-on-top bar shows who is connected (`sessionbar_windows.go`) |
+    | Browser menu on right-click, many windows from the tray | the service's window was an Edge app window | the front uses the desktop app's WebView2 window, one per user |
+    | No way to change lasting access | only Remove existed | "Change time" per device (`trust.go`); in service mode the window can only shorten |
+    | Password and settings locked in service mode | machine-wide settings | the window asks Windows for administrator approval (`machinepatch.go`); password and two-step codes only while nobody is connected |
+    | Phone: no landscape, toolbar doesn't fit, right-click toggles by itself, states unclear | | Rotation tool, short-screen layouts, one-shot right-click, every tile shows its state (`viewer.js`, `app.js`, `style.css`, `MainActivity.kt`) |
+    | No sound on the phone | restarted timestamps after a pause; a refused autoplay said nothing | `audio.go`; the Sound tile says "On, silent" when the PC sends nothing |
+    | Video not smooth | pion's GCC took a still screen for a slow link; 30 fps; software encoder; JPEG for good after a slow start; every frame copied to a canvas | `netrate.go`, `backlog.go`, graphics-chip encoder, 60 fps, 20 s before JPEG, the `<video>` element is shown directly (`viewer.js showVideo`) |
+    | Copy and paste of files and folders | upload only, no folders | `clipfiles*.go`, `localclip.go`, `clipsync.js`; the host announces copies |
+  * **AnyDesk study:** `docs/ANYDESK_BEHAVIOUR_RE.md`.
+  * **Reviews of the whole repo (Opus):** 15 findings in viewer and Android, 11 + 6 in the Windows host; fixed except those in ROADMAP. The worst: files queued for one PC went to the next one connected; a stranger could fill the host's memory with extra data channels before signing in; locking an Android host ended sharing; downloads and recordings on Android vanished.
+  * **Measured** (one laptop, moving text at 1080p): 48 of 50 decoded frames reach the screen, 26 before the canvas copy was removed. **Measure `presentedFrames`, not decoded frames.** A hidden browser pane draws ~3 frames a second: use puppeteer with Chrome.
+  * **Tested live:** PC→PC (video, recording, copy and paste of text, folders and 30 MB both ways on two window stations); emulator→PC (landscape, keyboard with toolbar, Back, right-click tile, file download, recording); viewer→emulator with a lock and unlock in between; settings in service mode through a stand-in for the UAC prompt.
+  * **Not tested:** a real phone; sound by ear; the new service mode as an installed service (front, bar, UAC prompt, sign-out); the installer step of the one-click update (3.2.0 → 3.3.0 is the first chance); AMD and NVIDIA encoders; Wake-on-LAN; power actions; two real screens.
+  * **Known:** in service mode the address book of the old Edge window is not carried over. Two browser profiles, no import.
 * **2026-12-21 (night), v3.2.0: tier 2, tier 3 and a new look:**
   * **Messages and permissions:** PROTOCOL_V2 B3d (support codes), B3c (two-step codes) and B4a (everything else).
   * **Where things are:**

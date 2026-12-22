@@ -53,6 +53,13 @@ Built 2026-12-21. What is tested and what is not: `docs/CONTEXT.md`, newest log 
 * **Relay through one of your own devices** (a project of its own; until then the TURN field or `server/` covers these networks) for networks where direct P2P fails (strict CGNAT on both ends). A TURN-like role on a PC you trust, end-to-end encrypted.
 * **Remote printing**: high effort, rare need.
 
+## Next (after v3.3.0)
+1. **Test 3.3.0 on the real PC and phone** (the "Not tested" list in `docs/CONTEXT.md`), service mode first.
+2. **#17 code signing:** the owner applies at the SignPath Foundation.
+3. **The look of the app,** once everything works for the owner.
+4. **The open security points below:** the pre-auth slots first.
+5. **Android as a host:** pictures and files on the clipboard (text only today).
+
 ## Security follow-ups (from the trusted-devices review, 2026-12-06)
 * ~~Trusted devices in service mode~~: done 2026-12-07 (SYSTEM prompt on a private desktop, admin CLI; verified at the lock screen).
 * **Dedicated web origin** for the hosted client (its own GitHub account or domain). Until then, no other Pages site may be published on `muhammadali-og.github.io` (any script there can use the device keys).
@@ -81,8 +88,8 @@ These exist but have never had a real-user test:
 5. Lockout after wrong passwords, in the UI.
 6. A real Wi-Fi → mobile-data switch mid-session (resume was tested with a forced drop).
 7. Phone-viewer typing (IME), special keys and a hardware keyboard → PC.
-8. Clipboard with the phone, both ways.
-9. Recording, in the browser and in the Android WebView (is the file playable?).
+8. Clipboard with the phone, both ways (text since v3.3.0; automated tests only).
+9. ~~Recording, in the browser and in the Android WebView~~: saved on both, 2026-12-22 (playback not checked).
 10. Presence dots after a host goes offline or restarts. (Windows host now corrects a stale "offline" for itself, 2026-12-07; the Android host does not yet. Still needs a real-user test.)
 11. Tray menu items (Open, Copy ID, Start with Windows, Quit with sessions open).
 12. Battery-exemption prompt and the Accessibility help text on Android.

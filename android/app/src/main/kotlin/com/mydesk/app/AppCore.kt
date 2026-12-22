@@ -64,6 +64,9 @@ object AppCore {
 
     @Volatile var activityResumed = false
 
+    /** The owner said no to the last question to capture the screen: don't ask again by ourselves until a capture has ended. */
+    @Volatile var captureDeclined = false
+
     private val ui = object : HostUi {
         override fun askUser(name: String, ip: String, answer: (String) -> Unit) {
             val nid = askSeq.incrementAndGet()

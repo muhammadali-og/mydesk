@@ -35,6 +35,7 @@ var (
 	errBadDevice = errors.New("bad device proof")
 	errTrustFull = errors.New("Remove a trusted device first")
 	errTrustOff  = errors.New("Trusted devices are switched off in Settings")
+	errTrustLong = errors.New("From here a device's access can only be made shorter. To give it more time, remove it and allow its next request.")
 	errTrustDays = errors.New("days must be 1, 7, 30, 90 or -1 (no expiry)")
 )
 
@@ -366,7 +367,7 @@ func (s *server) rememberDevice(dev *deviceKey, name string, guard func(c *Confi
 // desktop helper the service does it (the only writer of the trust store).
 func (s *server) removeTrusted(key string) (bool, error) {
 	if op := s.getServiceOp(); op != nil {
-		found, err := op("untrust", key)
+		found, err := op("untrust", key, 0)
 		s.auth.reloadNow() // learn the result now, not at the next config watch
 		return found, err
 	}
@@ -387,9 +388,48 @@ func (s *server) removeTrusted(key string) (bool, error) {
 	return found, err
 }
 
+// retimeTrusted lets a trusted device in for days from now (as trustUntil);
+// false if there is none with that key. The control window runs with the
+// user's rights, so for a service (shorten) it may only take time away, like
+// removeTrusted; longer access needs the prompt on the secure desktop.
+func (s *server) retimeTrusted(key string, days int, shorten bool) (bool, error) {
+	if op := s.getServiceOp(); op != nil {
+		found, err := op("trust_until", key, days)
+		s.auth.reloadNow()
+		return found, err
+	}
+	now := s.auth.now()
+	until, err := trustUntil(days, now)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	err = s.auth.update(func(c *Config) error {
+		list := liveTrusted(c.Trusted, now.Unix())
+		for i, d := range list {
+			if trustKey(d.Pub) != key {
+				continue
+			}
+			if shorten && d.Until != 0 && (until == 0 || until > d.Until) {
+				return errTrustLong
+			}
+			found = true
+			list = append([]trustedDevice(nil), list...)
+			list[i].Until = until
+			break
+		}
+		c.Trusted = list
+		return nil
+	})
+	if err == nil && found {
+		s.logf("trusted device %s: now until %d", key, until)
+	}
+	return found, err
+}
+
 func (s *server) clearTrusted() error {
 	if op := s.getServiceOp(); op != nil {
-		_, err := op("untrust_all", "")
+		_, err := op("untrust_all", "", 0)
 		s.auth.reloadNow()
 		return err
 	}

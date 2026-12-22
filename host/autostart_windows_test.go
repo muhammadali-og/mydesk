@@ -115,11 +115,11 @@ func TestSingleInstance(t *testing.T) {
 	singleMutexName, singleEventName = `Local\MyDesk.Test.Mutex`, `Local\MyDesk.Test.Show`
 	defer func() { singleMutexName, singleEventName = oldM, oldE }()
 
-	first, _ := acquireSingleInstance()
+	first, _ := acquireSingleInstance(true)
 	if !first {
 		t.Fatal("first acquire should win")
 	}
-	second, _ := acquireSingleInstance()
+	second, _ := acquireSingleInstance(true)
 	if second {
 		t.Error("second acquire should lose")
 	}

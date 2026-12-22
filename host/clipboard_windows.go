@@ -84,6 +84,7 @@ func setClipboardText(s string) error {
 		pGlobalFree.Call(h) // ownership not transferred on failure
 		return errors.New("SetClipboardData failed")
 	}
+	markRemote()
 	return nil
 }
 

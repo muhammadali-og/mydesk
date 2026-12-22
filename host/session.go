@@ -67,6 +67,7 @@ type clientMsg struct {
 	Dir  string `json:"dir"`
 	Name string `json:"name"`
 	Size int64  `json:"size"`
+	Sub  string `json:"sub"`  // folder below dir: "Photos/2026"
 	More bool   `json:"more"` // clipboard: more files of the same group follow
 	// pointer strokes, wake
 	P     [][2]float64 `json:"p"`
@@ -246,14 +247,15 @@ var errFSClosed = errors.New("session is closing")
 // operations run on a thread impersonating the signed-in user: remote file
 // access never gets more rights than that user has.
 func (ss *session) fsDo(fn func()) error {
-	if ss.srv.userFS == nil {
-		fn()
-		return nil
-	}
 	ss.fsMu.Lock()
 	if ss.fsClosed {
 		ss.fsMu.Unlock()
 		return errFSClosed
+	}
+	if ss.srv.userFS == nil {
+		ss.fsMu.Unlock()
+		fn()
+		return nil
 	}
 	if ss.fsw == nil {
 		w, err := ss.srv.userFS()
@@ -294,11 +296,11 @@ func (ss *session) closeFS() {
 	ss.fsMu.Unlock()
 	if w == nil {
 		if ss.srv.userFS == nil {
-			ss.fs.cleanup()
+			ss.dropFiles()
 		}
 		return
 	}
-	w.do(ss.fs.cleanup)
+	w.do(ss.dropFiles)
 	w.stop() // do() after stop() is a no-op, so late messages are dropped
 }
 
@@ -327,7 +329,7 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 	defer ss.endPrivacy() // never outlive the session
 	defer ss.releaseHeld()
 	if info.Video {
-		ss.settings.FPS = 30 // a video frame costs little; unchanged screens are skipped anyway
+		ss.settings.FPS = 60 // a video frame costs little; unchanged screens are skipped anyway
 	}
 	if !s.resume.attach(info.link, ss) {
 		s.logf("resume: session for %s (%s) not started (ticket used or grant revoked)", info.Name, info.IP)
@@ -340,6 +342,7 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 		s.support.clear() // used: the helper's window stops showing it too
 	}
 	go ss.idleLoop()
+	go ss.watchClip()
 	if f := s.onConnect.Load(); f != nil {
 		if title, text, ok := connectNotice(info); ok {
 			go (*f)(title, text)
@@ -355,8 +358,17 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 	defer drawExpire(ss)
 	s.logf("session start: %s (%s) perm=%+v", info.Name, info.IP, info.Perm)
 	defer s.logf("session end: %s (%s)", info.Name, info.IP)
-	go ss.readLoop()
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		ss.readLoop()
+	}()
 	ss.captureLoop()
+	cancel()
+	select { // what is cleaned up next must not be used again by a late message
+	case <-read:
+	case <-time.After(5 * time.Second):
+	}
 }
 
 // revokeGrant marks the session as ended on purpose and kills its whole
@@ -449,7 +461,7 @@ func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 		ss.sendJSON(map[string]any{"t": "privacy", "on": false})
 	}
 	if !p.Files || lostClip { // a clipboard transfer may be running
-		ss.fsExisting(ss.fs.cleanup) // stop running downloads, delete partial uploads
+		ss.fsExisting(ss.dropFiles) // stop running downloads, delete partial uploads
 	}
 	ss.sendJSON(map[string]any{"t": "perm", "perm": ss.permissions()})
 	return true
@@ -513,7 +525,7 @@ func (ss *session) handle(m *clientMsg) {
 				ss.settings.Quality = clampInt(*m.Quality, 10, 95)
 			}
 			if m.FPS != nil {
-				ss.settings.FPS = clampInt(*m.FPS, 1, 30)
+				ss.settings.FPS = clampInt(*m.FPS, 1, 60)
 			}
 			if m.Scale != nil {
 				ss.settings.Scale = clampF(*m.Scale, 0.25, 1)
@@ -582,6 +594,10 @@ func (ss *session) handle(m *clientMsg) {
 
 func (ss *session) handleClipboard(m *clientMsg) {
 	if m.T == "clipget" {
+		if clipConcealed() {
+			ss.sendJSON(map[string]any{"t": "clip", "text": "", "hidden": true})
+			return
+		}
 		text, err := getClipboardText()
 		if err != nil {
 			ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
@@ -590,15 +606,19 @@ func (ss *session) handleClipboard(m *clientMsg) {
 		out := map[string]any{"t": "clip", "text": text}
 		if text == "" && ss.permissions().Files {
 			_ = ss.fsDo(func() { // the files are read as the signed-in user
-				if items := ss.clipItems(); len(items) > 0 {
+				items, tooMany := ss.clipItems()
+				if len(items) > 0 {
 					out["files"] = items
+				}
+				if tooMany {
+					out["tooMany"] = true
 				}
 			})
 		}
 		ss.sendJSON(out)
 		return
 	}
-	if err := setClipboardText(m.Text); err != nil {
+	if err := ss.ownClip(func() error { return setClipboardText(m.Text) }); err != nil {
 		ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
 	}
 }
@@ -856,6 +876,14 @@ func (ss *session) captureLoop() {
 		}
 	}()
 
+	if ss.info.Video { // Windows otherwise wakes sleepers only every 15.6 ms: too coarse for 60 fps
+		pTimeBeginPeriod.Call(1)
+		defer pTimeEndPeriod.Call(1)
+	}
+
+	var screens []Monitor // as announced to the viewer
+	lastScreens := time.Now()
+
 	// setup (re)creates the capturer. The viewer is told (hello) when asked
 	// to or when the picture geometry changed.
 	setup := func(announce bool) error {
@@ -869,6 +897,8 @@ func (ss *session) captureLoop() {
 		if len(mons) == 0 {
 			return errors.New("no monitors found")
 		}
+		announce = announce || !slices.Equal(mons, screens)
+		screens = mons
 		ss.mu.Lock()
 		if ss.settings.Monitor < 0 || ss.settings.Monitor >= len(mons) {
 			ss.settings.Monitor = 0
@@ -900,7 +930,12 @@ func (ss *session) captureLoop() {
 				ss.srv.logf("video: %v; sending JPEG frames instead", err)
 				ss.noVideo.Store(true)
 			} else {
-				vid = videoState{enc: ve, key: true, est: vid.est}
+				kind := "Windows' software encoder"
+				if ve.HW {
+					kind = "graphics chip"
+				}
+				ss.srv.logf("video: H.264 %dx%d, %s", ve.W, ve.H, kind)
+				vid = videoState{enc: ve, key: true, est: vid.est, results: make(chan videoResult, 4)}
 			}
 		}
 		p := ss.permissions()
@@ -911,7 +946,7 @@ func (ss *session) captureLoop() {
 		ss.sendJSON(map[string]any{
 			"t": "hello", "host": ss.srv.deviceName(), "monitors": mons, "monitor": st.Monitor,
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
-			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "clipfiles": true, "downloads": true, "switch": true, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.power != nil, "power": power,
+			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "clipfiles": true, "clipfolders": true, "clipnews": true, "downloads": true, "switch": true, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.power != nil, "power": power,
 			"draw": true, "sysinfo": true, "wake": true, "macs": ownMACs(), "privacy": privacySupported(),
 		})
 		return nil
@@ -925,8 +960,7 @@ func (ss *session) captureLoop() {
 		select {
 		case <-ss.reconfig:
 			if err := setup(true); err != nil {
-				ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
-				return
+				ss.srv.logf("capture: %v", err) // tried again below
 			}
 		default:
 		}
@@ -984,13 +1018,25 @@ func (ss *session) captureLoop() {
 			return
 		}
 
+		if start.Sub(lastScreens) >= time.Second { // another resolution, a screen added or removed
+			lastScreens = start
+			if now := listMonitors(); len(now) > 0 && !slices.Equal(now, screens) {
+				ss.srv.logf("the screens changed: %+v", now)
+				ss.forceKey.Store(true)
+				_ = setup(true)
+			}
+		}
 		if capt == nil { // a previous re-setup failed; keep retrying
 			if setup(true) != nil {
 				sleepCtx(ss.ctx, time.Second)
 				continue
 			}
 		}
-		pix, err := capt.grab()
+		wait := time.Duration(0)
+		if vid.enc != nil {
+			wait = vid.wait()
+		}
+		pix, changed, err := capt.next(wait)
 		if err != nil {
 			failures++
 			if failures%10 == 1 {
@@ -1004,10 +1050,18 @@ func (ss *session) captureLoop() {
 		}
 		failures = 0
 		if vid.enc != nil {
-			if !ss.sendVideo(enc, &vid, pix, capt.outW, capt.outH, st) {
+			if !ss.sendVideo(enc, &vid, pix, changed, capt.outW, capt.outH, st) {
 				return
 			}
-			if d := frameGap - time.Since(start); d > 0 {
+			gap := frameGap
+			if !vid.fastEnough(st.FPS) {
+				gap = time.Second / videoSoftFPS
+			}
+			// Stop short of the full gap: next() then waits for the screen's own
+			// next frame, so motion keeps the screen's rhythm.
+			if d := gap*8/10 - time.Since(start); changed && capt.dd != nil && d > 0 {
+				sleepCtx(ss.ctx, d)
+			} else if d := gap - time.Since(start); capt.dd == nil && d > 0 {
 				sleepCtx(ss.ctx, d)
 			}
 			continue
@@ -1038,41 +1092,136 @@ func (ss *session) captureLoop() {
 // videoState is the capture loop's side of the video track.
 type videoState struct {
 	enc      *h264Encoder
-	key      bool      // a key frame is due
-	est      int       // bandwidth estimate, bits/s (0 = unknown)
-	lastSent time.Time // last access unit sent
-	fails    int       // encoder errors in a row
+	key      bool // a key frame is due
+	dirty    bool // the screen changed since the last frame went to the encoder
+	settle   int  // frames still to send of a screen that stopped moving: they sharpen it
+	est      int  // bandwidth estimate, bits/s (0 = unknown)
+	lastSent time.Time
+	lastKey  time.Time
+	fails    int // encoder errors in a row
+	queue    backlog
+	results  chan videoResult // from the encoder's goroutine
 }
 
+type videoResult struct {
+	size    int
+	key     bool
+	err     error // encoding
+	sendErr error // the connection is gone
+}
+
+const (
+	videoSettle    = 10
+	videoSettleGap = 40 * time.Millisecond
+	videoSoftFPS   = 30 // the software encoder would take a whole CPU core at 60
+	videoKeyGap    = 300 * time.Millisecond
+)
+
+// wait is how long the capture may wait for the screen to change.
+func (v *videoState) wait() time.Duration {
+	if v.dirty || v.key { // held back by the link
+		return 5 * time.Millisecond
+	}
+	if v.settle > 0 {
+		return videoSettleGap
+	}
+	return 100 * time.Millisecond
+}
+
+func (v *videoState) fastEnough(fps int) bool { return fps <= videoSoftFPS || v.enc == nil || v.enc.HW }
+
 // sendVideo encodes and sends the screen when it changed, when a key frame
-// is due, or as a heartbeat. False means the connection is gone.
-func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, w, h int, st streamSettings) bool {
+// is due, a few more times once it stopped changing, or as a heartbeat; but
+// only when the link has room. False means the connection is gone.
+func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bool, w, h int, st streamSettings) bool {
+	now := time.Now()
+	for more := true; more; {
+		select {
+		case r := <-v.results:
+			switch {
+			case r.sendErr != nil:
+				return false
+			case r.err != nil:
+				if !ss.videoFailed(v, r.err, w, h, st) {
+					return true
+				}
+			default:
+				v.fails = 0
+				v.queue.add(r.size)
+				v.key = v.key || (r.key && r.size == 0) // the encoder still needed input: the key frame stays due
+			}
+		default:
+			more = false
+		}
+	}
 	key, br := ss.tr.VideoFeedback()
 	if br > 0 {
 		v.est = br
 	}
-	v.key = v.key || key || ss.forceKey.Swap(false)
-	rects, _ := enc.diff(pix, false) // only to see whether anything changed
-	if len(rects) == 0 && !v.key && time.Since(v.lastSent) < videoHeartbeat {
+	// The viewer repeats its request until the key frame has arrived.
+	v.key = v.key || ss.forceKey.Swap(false) || (key && now.Sub(v.lastKey) > videoKeyGap)
+	if changed {
+		rects, _ := enc.diff(pix, false) // only to see whether anything changed
+		v.dirty = v.dirty || len(rects) > 0
+	}
+	still := now.Sub(v.lastSent)
+	if !v.dirty && !v.key && still < videoHeartbeat && (v.settle == 0 || still < videoSettleGap*8/10) {
+		return true
+	}
+	if !v.queue.ready(now, v.est) {
 		return true
 	}
 	target := videoTarget(videoBitrateCap(st.Quality, v.enc.W, v.enc.H, st.FPS), v.est)
-	au, err := v.enc.Encode(pix, w, h, v.key, target)
-	if err != nil {
-		if v.fails++; v.fails == videoMaxFails {
-			ss.srv.logf("video encode: %v; sending JPEG frames instead", err)
-			ss.videoOff()
+	isKey := v.key
+	results := v.results
+	err := v.enc.Start(pix, w, h, isKey, target, func(au []byte, err error) {
+		r := videoResult{size: len(au), key: isKey, err: err}
+		if err == nil && len(au) > 0 {
+			r.sendErr = ss.tr.SendVideo(ss.ctx, au)
 		}
+		select {
+		case results <- r:
+		default: // nobody reads any more
+		}
+	})
+	if err != nil {
+		ss.videoFailed(v, err, w, h, st)
 		return true
 	}
-	v.fails = 0
-	if len(au) == 0 {
-		return true // the key frame, if due, stays due
+	if v.dirty {
+		v.settle = videoSettle
+	} else if v.settle > 0 {
+		v.settle--
 	}
-	if err := ss.tr.SendVideo(ss.ctx, au); err != nil {
+	if isKey {
+		v.lastKey = now
+	}
+	v.key, v.dirty, v.lastSent = false, false, now
+	return true
+}
+
+// videoFailed handles an encoder error: a graphics chip that fails is replaced
+// by the software encoder, which may fail a few times before the session goes
+// back to JPEG frames. False means v is no longer usable in this round.
+func (ss *session) videoFailed(v *videoState, err error, w, h int, st streamSettings) bool {
+	v.key = true
+	if v.enc.HW {
+		noHardwareH264()
+		ss.srv.logf("video encode on the graphics chip: %v; using the software encoder", err)
+		v.enc.Close()
+		if e, err2 := newH264Encoder(w, h, st.FPS, videoStartBitrate); err2 == nil {
+			v.enc, v.results = e, make(chan videoResult, 4)
+			return true
+		} else {
+			err = err2
+			v.fails = videoMaxFails - 1
+		}
+	}
+	if v.fails++; v.fails == videoMaxFails {
+		ss.srv.logf("video encode: %v; sending JPEG frames instead", err)
+		ss.videoOff()
 		return false
 	}
-	v.key, v.lastSent = false, time.Now()
 	return true
 }
 

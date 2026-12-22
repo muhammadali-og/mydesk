@@ -214,9 +214,13 @@ func (c *Config) setPassword(pw string) error {
 	if err != nil {
 		return err
 	}
+	c.setPassHash(h, salt)
+	return nil
+}
+
+func (c *Config) setPassHash(h, salt []byte) {
 	c.PassHash, c.Salt, c.Iter = h, salt, pbkdf2Iterations
 	c.Trusted = dropPasswordTrust(c.Trusted) // devices remembered with the old password lose their trust
-	return nil
 }
 
 func (c *Config) checkPassword(pw string) bool {

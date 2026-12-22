@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   fmtHostId, fmtDuration, countdownLeft, countdownFraction, onlineStatus, permSummary,
   validatePassword, viewModel, visibleTabs, desktopBridge, androidBridge, detectBridge, MIN_PASSWORD,
-  normTrustDays, fmtExpiry, fmtLastUsed, trustOffer, TRUST_OFF_HINT, TRUST_PROMPT_HINT, disconnectPrompt, TRUST_REQUEST_CHOICES, TRUST_SESSION_CHOICES, REMEMBER_DAYS_CHOICES, TRUST_ALWAYS_WARNING,
+  normTrustDays, fmtExpiry, fmtLastUsed, trustOffer, retimeChoices, TRUST_OFF_HINT, TRUST_PROMPT_HINT, disconnectPrompt, TRUST_REQUEST_CHOICES, TRUST_SESSION_CHOICES, REMEMBER_DAYS_CHOICES, TRUST_ALWAYS_WARNING,
   supportCodeOf, fmtSupportCode,
 } from './hostbridge.js';
 import { qrMatrix } from './qr.js';
@@ -116,8 +116,8 @@ const native = {
 const a = androidBridge(native);
 assert.equal((await a.getState()).id, '1234567890');
 assert.equal((await a.getChat(3)).since, 3);
-await a.setHosting(true); await a.sendChat('s', 'hi');
-assert.deepEqual(log, [['setHosting', { on: true }], ['sendChat', { sid: 's', text: 'hi' }]]);
+await a.setHosting(true); await a.sendChat('s', 'hi'); await a.setOrientation('landscape');
+assert.deepEqual(log, [['setHosting', { on: true }], ['sendChat', { sid: 's', text: 'hi' }], ['setOrientation', { mode: 'landscape' }]]);
 let got = null;
 const off = a.onEvent((e) => { got = e; });
 globalThis.__mydeskHostEvent('{"type":"state"}');
@@ -202,6 +202,9 @@ assert.equal(viewModel({ update_check: false }).updateCheck, false);
 assert.deepEqual([0, 1, 7, 30, 90, -1, 2, '7', 'x', null, undefined].map(normTrustDays), [0, 1, 7, 30, 90, -1, 0, 7, 0, 0, 0]);
 assert.deepEqual(TRUST_REQUEST_CHOICES.map((c) => c.days), [0, 1, 7, 30, -1]);
 assert.equal(TRUST_REQUEST_CHOICES[0].days, 0);                                  // "Don't trust" is the default/first
+assert.deepEqual(retimeChoices(0, true, 0).map((c) => c.days), [1, 7, 30, 90, -1]);             // no expiry yet: everything is less
+assert.deepEqual(retimeChoices(10 * 86400, true, 0).map((c) => c.days), [1, 7]);
+assert.equal(retimeChoices(10 * 86400, false, 0).length, TRUST_SESSION_CHOICES.length);
 assert.ok(!TRUST_SESSION_CHOICES.some((c) => c.days === 0));                     // a session card can't "trust for 0"
 assert.deepEqual(REMEMBER_DAYS_CHOICES.map((c) => c.days), [7, 30, 90, 0]);
 assert.match(TRUST_ALWAYS_WARNING, /without asking/);
@@ -264,6 +267,7 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   await d2.respond('r4', 'accept', 5);                     // not an allowed value -> don't trust
   await d2.trustSession('s/1', 30);
   await d2.untrust('0123456789abcdef');
+  await d2.retrust('0123456789abcdef', 7);
   await d2.clearTrusted();
   await d2.saveSettings({ trust_enabled: true, trust_remember: false, trust_remember_days: 90 });
   assert.deepEqual(c2, [
@@ -273,6 +277,7 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
     ['/ui/api/pending/r4', 'POST', { action: 'accept', trust_days: 0 }],
     ['/ui/api/sessions/s%2F1/trust', 'POST', { days: 30 }],
     ['/ui/api/trusted/0123456789abcdef/remove', 'POST', {}],
+    ['/ui/api/trusted/0123456789abcdef/until', 'POST', { days: 7 }],
     ['/ui/api/trusted/clear', 'POST', {}],
     ['/ui/api/settings', 'POST', { trust_enabled: true, trust_remember: false, trust_remember_days: 90 }],
   ]);
@@ -282,12 +287,14 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   await a2.respond('r2', 'reject');
   await a2.trustSession('s1', -1);
   await a2.untrust('0123456789abcdef');
+  await a2.retrust('0123456789abcdef', 1);
   await a2.clearTrusted();
   assert.deepEqual(l2, [
     ['respond', { rid: 'r1', action: 'view', trust_days: 1 }],
     ['respond', { rid: 'r2', action: 'reject', trust_days: 0 }],
     ['trustSession', { sid: 's1', days: -1 }],
     ['untrust', { key: '0123456789abcdef' }],
+    ['retrust', { key: '0123456789abcdef', days: 1 }],
     ['clearTrusted', {}],
   ]);
 }
@@ -406,6 +413,153 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   const d = (id, trustedUntil, lastConnected) => ({ id, pub: 'K', trustedUntil, lastConnected });
   const ids = helpersFor('1', [d('1', 0, 9), d('2', 0, 1), d('3', 0, 5), d('4', null, 9), d('5', 0, 9)], { 1: true, 2: true, 3: true, 4: true, 5: false }).map((e) => e.id);
   assert.deepEqual(ids, ['3', '2']);
+}
+
+// the viewer's touch gestures, on a stand-in page: what each one sends to the remote device
+{
+  const node = () => {
+    const l = {};
+    return {
+      l, children: [], style: {}, classList: { toggle() {} }, dataset: {}, hidden: false, clientWidth: 1000, clientHeight: 600,
+      addEventListener: (t, f) => { (l[t] ||= []).push(f); }, setAttribute() {}, appendChild() {}, focus() {}, blur() {}, play: async () => {},
+      getContext: () => ({ fillRect() {}, drawImage() {} }), getBoundingClientRect: () => ({ left: 0, top: 0, right: 1000, bottom: 600, width: 1000, height: 600 }),
+    };
+  };
+  const nodes = {}, frames = [], realInterval = globalThis.setInterval;
+  globalThis.window = node();
+  globalThis.document = Object.assign(node(), { getElementById: (id) => (nodes[id] ||= node()), createElement: node, body: node() });
+  nodes.wrap = node(); nodes.wrap.kids = []; nodes.wrap.appendChild = (n) => nodes.wrap.kids.push(n);
+  globalThis.requestAnimationFrame = (f) => frames.push(f);
+  globalThis.setInterval = () => 0;                       // the statistics timer would keep this test running
+  const v = await import('./viewer.js');
+  globalThis.setInterval = realInterval;
+  let sent = [], waiting = 0, at = 10_000;
+  v.setSender((m) => { sent.push(m); return true; }, () => waiting);
+  const fire = (type, pts, dt = 20) => {
+    at += dt;
+    const touches = pts.map(([clientX, clientY], identifier) => ({ clientX, clientY, identifier }));
+    for (const f of nodes.stage.l[type]) f({ type, touches, timeStamp: at, preventDefault() {} });
+  };
+  const frame = () => { for (const f of frames.splice(0)) f(); };
+  const said = () => { const r = sent.filter((m) => m.t !== 'mm').map((m) => m.t + (m.b ?? '')).join(' '); sent = []; return r; };
+  const tap = (ms = 80, slip = 0, gap = 1000) => { fire('touchstart', [[500, 300]], gap); if (slip) fire('touchmove', [[500 + slip, 300]], ms - 20); fire('touchend', [], slip ? 20 : ms); };
+
+  v.setMode('touch');
+  tap(); assert.equal(said(), 'click0');
+  tap(80, 12); assert.equal(said(), 'click0');            // a tap that slips a little is still a tap
+  tap(700); assert.equal(said(), 'click2');               // long press, by the events' own times: no timer ran here
+  tap(700, 12); assert.equal(said(), 'click2');           // and a slip while lifting doesn't press the left button
+  tap(400, 60); assert.equal(said(), 'md0 mu0');          // hold and move: drag
+  tap(80, 60); assert.equal(said(), '');                  // a quick swipe is no click
+  for (const end of ['touchend', 'touchcancel']) {
+    fire('touchstart', [[480, 300]], 1000); fire('touchstart', [[480, 300], [540, 300]]); fire(end, [], 350);
+    assert.equal(said(), end === 'touchend' ? 'click2' : '');   // two-finger tap; one the system took away does nothing
+  }
+  // the toolbar's right-click: exactly one, however it is made, and never left on without being visible
+  for (const make of [() => tap(), () => tap(700), () => tap(80, 12)]) {
+    v.setRightNext(true); make(); assert.equal(said(), 'click2'); assert.equal(v.isRightNext(), false);
+    tap(); assert.equal(said(), 'click0');
+  }
+  v.setRightNext(true); tap(80, 60); assert.equal(said(), ''); assert.equal(v.isRightNext(), true);   // still waiting for its tap
+  v.setUserViewOnly(true); assert.equal(v.isRightNext(), false); v.setUserViewOnly(false);
+  v.setRightNext(true); v.suspend(); assert.equal(v.isRightNext(), false);
+  // double-click: the second tap lands where the first did
+  fire('touchstart', [[500, 300]], 1000); fire('touchend', []); fire('touchstart', [[510, 308]], 100); fire('touchend', []);
+  assert.deepEqual(sent.map((m) => [m.t, m.x, m.y]), [['click', 0.5, 0.5], ['click', 0.5, 0.5]]); sent = [];
+  // trackpad: a tap clicks where the pointer is, two fingers and the toolbar make right-clicks
+  v.setMode('trackpad');
+  tap(); assert.equal(said(), 'click0');
+  tap(700); assert.equal(said(), '');
+  v.setRightNext(true); tap(); assert.equal(said(), 'click2'); assert.equal(v.isRightNext(), false);
+  // one position per frame, the newest; fewer while the connection is full, and the last one before the button goes up
+  v.setMode('touch');
+  fire('touchstart', [[100, 300]], 1000); fire('touchmove', [[150, 300]], 400); frame(); sent = [];
+  fire('touchmove', [[200, 300]]); fire('touchmove', [[300, 300]]); frame();
+  assert.deepEqual(sent.map((m) => m.x), [0.3]); sent = [];
+  waiting = 1e6;
+  fire('touchmove', [[400, 300]]); frame(); assert.equal(sent.length, 0);
+  fire('touchend', []); assert.deepEqual(sent.map((m) => [m.t, m.x]), [['mm', 0.4], ['mu', undefined]]);
+  // presets can be told apart by what the host echoes, also by a host that allows 30 fps at most
+  for (const k of Object.keys(v.QUALITY)) assert.equal(v.presetOf({ ...v.QUALITY[k], fps: 30 }), k);
+  assert.equal(v.presetOf({ quality: 1, scale: 1 }), '');
+
+  // the toolbar's right-click also with a long hold on the trackpad
+  v.setMode('trackpad'); sent = [];
+  v.setRightNext(true); tap(700); assert.equal(said(), 'click2'); assert.equal(v.isRightNext(), false);
+  v.setMode('touch');
+
+  // a Ctrl+V typed on the soft keyboard brings this device's clipboard along; no key when that failed
+  let ready;
+  v.setHooks({ beforePaste: async () => ready });
+  const ctrlV = async () => { for (const f of nodes.kbd.l.keydown) f({ key: 'v', ctrlKey: true, preventDefault() {} }); await new Promise((r) => setImmediate(r)); return said(); };
+  assert.equal(await ctrlV(), 'combo');
+  ready = false; assert.equal(await ctrlV(), '');
+
+  // Android's Back closes the keyboard but not our field's focus: the height says so
+  let blurred = 0;
+  nodes.kbd.blur = () => { blurred++; document.activeElement = null; };
+  const height = (h) => { nodes.app.clientHeight = h; v.layout(); };
+  height(800); document.activeElement = nodes.kbd; height(600); height(450); height(500); assert.equal(blurred, 0);
+  height(800); assert.equal(blurred, 1);
+  height(800); assert.equal(blurred, 1);
+
+  // the first picture is late: a key frame at 5 s, JPEG frames only at 20 s
+  const realTimeout = globalThis.setTimeout, realClear = globalThis.clearTimeout;
+  let timers = [], waits = [];
+  globalThis.setTimeout = (f, ms, ...a) => { const t = { ms, go: () => f(...a) }; timers.push(t); return t; };
+  globalThis.clearTimeout = (t) => { timers = timers.filter((x) => x !== t); };
+  globalThis.MediaStream = class {};
+  const next = () => { const t = timers.shift(); t.go(); return t.ms; };
+  v.setHooks({ waiting: (on) => waits.push(on) });
+  const hello = { t: 'hello', video: true, w: 1000, h: 600, quality: 60, fps: 60, scale: 1, monitors: [], monitor: 0 };
+  const video = nodes.wrap.kids[0];
+  const start = () => { v.reset(); v.setVideo({}, {}); sent = []; timers = []; waits = []; v.handleHello(hello); };
+  start(); v.handleHello(hello); assert.equal(timers.length, 1);   // a repeated hello doesn't start the wait anew
+  assert.equal(next(), 5000); assert.deepEqual([said(), waits.at(-1)], ['refresh', true]);
+  assert.equal(next(), 15000); assert.deepEqual([said(), waits.at(-1)], ['novideo', false]);
+  start(); next(); said(); video.videoWidth = 1000; next(); assert.equal(said(), '');   // it came in time
+
+  // too weak a device: 30 fps, then a smaller picture, not on one bad second, and undone by a new connection
+  const s = (got, decoded, dropped) => ({ got, decoded, dropped });
+  assert.equal(v.fellBehind(s(0, 0, 0), s(60, 58, 1)), false);
+  assert.equal(v.fellBehind(s(0, 0, 0), s(60, 40, 20)), true);
+  assert.equal(v.fellBehind(s(60, 50, 0), s(120, 90, 0)), true);
+  assert.equal(v.fellBehind(s(0, 0, 0), s(2, 0, 2)), false);       // a still screen says nothing
+  assert.equal(v.fellBehind(s(0, 0, 0), {}), false);               // a browser that doesn't count them
+  start(); sent = [];
+  const bad = (n) => { for (let i = 0; i < n; i++) v.checkLag(s(0, 0, 0), s(60, 30, 30)); return sent.splice(0).map((m) => [m.fps, m.scale]); };
+  assert.deepEqual(bad(2), []); v.checkLag(s(0, 0, 0), s(60, 60, 0));
+  assert.deepEqual(bad(3), [[30, 1]]); assert.equal(v.qualityLabel(), 'Balanced, reduced');
+  assert.deepEqual(bad(7), []); assert.deepEqual(bad(1), [[30, 0.75]]); assert.deepEqual(bad(8), [[30, 0.5]]); assert.deepEqual(bad(30), []);
+  v.resumed(); v.handleHello(hello); assert.equal(v.qualityLabel(), 'Balanced');
+  sent = [];
+
+  // nobody looks for 10 s: one frame a second, unless it is being recorded
+  const look = (hidden) => { document.hidden = hidden; for (const f of document.l.visibilitychange) f(); };
+  timers = []; look(true); assert.equal(next(), 10000); assert.equal(sent.pop().fps, 1);
+  look(false); assert.equal(sent.pop().fps, 60);
+  look(true); look(false); assert.equal(sent.length, 0);
+  v.setHooks({ recording: () => true }); look(true); next(); assert.equal(sent.length, 0); look(false);
+  v.reset();
+  globalThis.setTimeout = realTimeout; globalThis.clearTimeout = realClear;
+}
+
+// saving a file on the phone: in parts, after the question old phones ask, and dropped when a part fails
+{
+  let asked = 0, full = false, parts = [], log = [];
+  const b = androidBridge({ call(method, json) {
+    const a = JSON.parse(json);
+    log.push(method);
+    if (method === 'saveBegin') return JSON.stringify(asked++ ? { id: 7 } : { asking: true });
+    if (method === 'saveData') { if (full) return JSON.stringify({ error: 'disk full' }); assert.equal(a.id, 7); parts.push(Buffer.from(a.data, 'base64')); }
+    return JSON.stringify(method === 'saveEnd' ? { where: 'Downloads' } : { ok: true });
+  } });
+  const data = Buffer.alloc(600_000, 'mydesk');
+  assert.equal(await b.saveFile(new Blob([data]), 'a.bin'), 'Downloads');
+  assert.equal(parts.length, 3); assert.ok(Buffer.concat(parts).equals(data));
+  full = true;
+  await assert.rejects(b.saveFile(new Blob([data]), 'a.bin'), /disk full/);
+  assert.equal(log.at(-1), 'saveDrop');
 }
 
 console.log('ui.test.mjs: all passed');

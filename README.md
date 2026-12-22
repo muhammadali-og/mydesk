@@ -32,7 +32,7 @@ Install MyDesk on two devices and connect by **ID** over the internet, **free**:
 | Unattended password | ✅ password never sent (proof only), lockout |
 | Screen, mouse, keyboard, multi-monitor | ✅ touch and trackpad modes on phones |
 | File manager, chat, recording | ✅ drag files onto the picture to upload them |
-| Clipboard | ✅ Ctrl+C / Ctrl+V between the devices: text, pictures and files (Windows) |
+| Copy and paste between the devices | ✅ Ctrl+C / Ctrl+V: text, pictures, files and whole folders, both ways between PCs; text with phones |
 | Hear the remote PC | ✅ Windows and Android 10+ hosts |
 | One-time support code | ✅ helps someone once, without their password |
 | Two-step codes for the password | ✅ any authenticator app, with backup codes |
@@ -44,10 +44,11 @@ Install MyDesk on two devices and connect by **ID** over the internet, **free**:
 | Address book: who is online, groups, export and import | ✅ (presence via the brokers) |
 | PC user controls permissions and disconnects | ✅ |
 | UAC / lock / login screen | ✅ with service mode (see "Service mode" below) |
-| Smooth video | ✅ H.264 WebRTC video track with bandwidth estimation (Windows: Media Foundation + DXGI capture; Android: hardware H.264 or VP8). Falls back to JPEG pictures |
+| Smooth video | ✅ up to 60 pictures a second. Windows: encoded by the graphics chip, the speed follows the connection. Android: hardware H.264 or VP8. Falls back to JPEG pictures |
+| The PC always shows who is connected | ✅ a bar on top of everything, with Disconnect. Closing MyDesk ends the session |
 | Privacy mode (black screen, block local input) | ✅ Windows 10 2004+ |
 | Remote restart, then auto-reconnect | ✅ in service mode |
-| Trusted devices (connect with no one present) | ✅ |
+| Trusted devices (connect with no one present) | ✅ change the time or remove them any time |
 | Device key protected at rest | ✅ Windows DPAPI |
 | Updates | ✅ Windows: a daily check of GitHub Releases, installed with one click |
 | Control an **Android phone** | ✅ Android app (sideload the APK) |
@@ -81,7 +82,9 @@ The **MyDesk app** then:
 * can create a **support code** (one connection, no password);
 * has tabs for **Sessions** (who is connected, permissions, disconnect, chat) and **Settings** (unattended password, two-step codes, idle timeout, sound, device name, network).
 
-Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy my ID, Start with Windows, Quit). Incoming requests pop up with **Allow full control / Allow viewing only / Reject**. Without the installer: `dist\mydesk.exe` (GUI) or `dist\mydesk-console.exe -headless` (console).
+While someone is connected, a **bar at the top of the screen** says who it is and has a **Disconnect** button.
+
+Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy my ID, Start with Windows, Quit). **Quit ends every session**, and so does ending MyDesk in the Task Manager: nobody stays connected when nothing on the screen shows it. Incoming requests pop up with **Allow full control / Allow viewing only / Reject**. Without the installer: `dist\mydesk.exe` (GUI) or `dist\mydesk-console.exe -headless` (console).
 
 ## 2b. Install on Android (sideload, no Play Store)
 1. Download `MyDesk-<version>.apk` from the [releases](https://github.com/muhammadali-og/mydesk/releases/latest) on the phone and open it, or with USB debugging on run `adb install -r MyDesk-<version>.apk`. Allow *Install unknown apps* for your browser or file manager if asked.
@@ -118,12 +121,15 @@ Android limits: after a reboot you must tap **Tap to resume sharing** (Android r
 | Two-finger drag | Scroll (pan when zoomed) |
 | Pinch | Zoom |
 | Three-finger tap | Show or hide the keyboard |
-| *Right-click* in the toolbar | Your next tap is a right-click |
+| *Right-click* in the toolbar | Your next tap is a right-click, once |
+| *Rotation* in the toolbar | Turn the picture to landscape or portrait, whatever the phone's own setting is |
+
+Every button in the toolbar shows its current state, for example *Input: Touch*, *Quality: Balanced* or *Sound: On, silent* ("silent": the PC isn't playing anything right now).
 
 ## Service mode (UAC / lock / login screen)
 A normal program can't see or control the **lock screen, the sign-in screen or UAC prompts**: Windows puts them on a separate *secure desktop*. Installed as a service, MyDesk works like an installed AnyDesk, and the PC is reachable from boot, before anyone signs in.
 
-**Easiest way:** Settings → *Service mode* → **Turn on service mode** (Windows asks for administrator approval; the PC keeps its ID). In service mode the same place has **Turn off service mode**. The desktop app's password and trusted devices are not carried over and are removed when you turn it on: approve your devices once more, and set a password with `mydesk.exe -machine -set-password`.
+**Easiest way:** Settings → *Service mode* → **Turn on service mode** (Windows asks for administrator approval; the PC keeps its ID). In service mode the same place has **Turn off service mode**. The desktop app's password and trusted devices are not carried over and are removed when you turn it on: set a password again under Settings, and approve your devices once more.
 
 **When someone connects** without anyone clicking Accept (a trusted device or the password), Windows shows a notification ("MyDesk: a device connected"). Click it to open MyDesk and see or end the session.
 
@@ -144,8 +150,8 @@ Afterwards:
 | | |
 |---|---|
 | Open the control window | `mydesk.exe -ui` (or just `mydesk.exe`: it notices the service and opens its window) |
-| Set the unattended password | elevated: `mydesk.exe -machine -set-password` |
-| Change the name (or the optional relay server) | elevated: `mydesk.exe -machine -name "Home PC"` (`-server …`, `-server-key …`) |
+| Set the unattended password | Settings in the window (Windows asks for administrator approval), or elevated: `mydesk.exe -machine -set-password` |
+| Change the name (or the optional relay server) | Settings in the window, or elevated: `mydesk.exe -machine -name "Home PC"` (`-server …`, `-server-key …`) |
 | Trusted devices | Trust a device in the MyDesk prompt on the PC when you allow it (pick 1, 7 or 30 days, or Always). Elevated: `mydesk.exe -machine -trusted` lists them, `-untrust <device ID or key>`, `-untrust-all`, `-trust on\|off`, `-trust-remember on\|off` (`-trust-remember-days 7\|30\|90\|0`) |
 | Remove | elevated: `mydesk.exe -service uninstall` (settings stay in `C:\ProgramData\MyDesk`; delete that folder to forget the ID) |
 | Logs | `C:\ProgramData\MyDesk\service.log`, `helper.log` |
@@ -153,9 +159,10 @@ Afterwards:
 How it works: the service (SYSTEM, session 0) holds the device key and does the encrypted handshake and password check. A helper runs in the signed-in user's session and follows whichever desktop has the input (the normal desktop, the lock/sign-in screen, or a UAC prompt), so the screen and input keep working. The two talk over a SYSTEM-only named pipe. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), "Service mode".
 
 Notes:
-* The control window can't change the password or other settings in service mode; they're machine-wide and need `-machine`.
+* The password and the other settings are machine-wide, so Windows asks for administrator approval each time you change one in the window.
+* **The window, the tray icon and the bar belong to a program you can see and end** (`mydesk.exe` in the Task Manager). When it ends, all sessions end. The PC stays reachable: the next connection starts it again. At the sign-in screen, where no program of yours runs, sessions work without it.
 * Incoming requests are **allowed only in the MyDesk prompt box**. It belongs to SYSTEM, so other programs on the PC can't click it. The control window can reject requests, chat, disconnect and reduce a session's permissions, but not grant them.
-* **Trusted devices** reconnect with no prompt and no password, even at the sign-in screen. Only the MyDesk prompt on the PC or an administrator can grant trust. The control window can remove trusted devices (and Disconnect removes that device's trust), but can't add any.
+* **Trusted devices** reconnect with no prompt and no password, even at the sign-in screen. Only the MyDesk prompt on the PC or an administrator can grant trust. The control window can remove trusted devices or give them less time (and Disconnect removes that device's trust), but can't add any.
 * Remote **file access runs as the signed-in Windows user**, never as SYSTEM, so it's unavailable while nobody is signed in.
 * The viewer's **Ctrl+Alt+Del** button (or pressing Ctrl+Alt+Del in the viewer) sends the real secure attention sequence.
 * If you used the user-mode autostart, remove it: `.\scripts\uninstall-autostart.ps1`. A user-mode copy started while the service runs just opens the service's window.
@@ -176,7 +183,11 @@ Under *Settings → This app → Advanced: network servers*:
 * **TURN (optional):** a relay for networks where direct connection is impossible. Free tiers exist, for example metered.ca's Open Relay; paste its `urls`, `username` and `credential`.
 
 ## Clipboard, files and wake-up
-* **Clipboard:** in a session, Ctrl+C on the remote PC also copies here, and Ctrl+V pastes what you copied here. Pictures and files work with Windows hosts. Switch it off under *Clipboard* in the toolbar.
+* **Copy and paste:** copy on one side (Ctrl+C, or right-click → Copy) and paste on the other with Ctrl+V. Text, pictures, files and folders work both ways between two PCs in the MyDesk app.
+  * From the remote PC, up to 20 MB come over by themselves. For more, press **Copy to this PC** in the *Clipboard* panel. To the remote PC, Ctrl+V sends any size.
+  * Up to 2000 files at once; empty folders are left out. A browser can't put files on your clipboard, so there they are offered as downloads.
+  * A password that a password manager marks as hidden is never sent.
+  * Connecting changes neither clipboard. Switch sharing off under *Clipboard* in the toolbar.
 * **Drop files** on the picture to upload them: into the folder open under *Files*, or else into *Downloads* on the other device.
 * **Wake-on-LAN:** connect to the PC once while it is on, so your address book learns its network address. When it is asleep, press **Wake** next to it. The signal must come from its own network: this device if it is there, or another trusted MyDesk device that is online there (an Android phone left at home works). The PC's BIOS and network card must allow Wake-on-LAN.
 

@@ -4,9 +4,14 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -14,6 +19,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Base64
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -46,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     private var askingCapture = false
     private val capture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         askingCapture = false
+        AppCore.captureDeclined = r.resultCode != Activity.RESULT_OK
         if (r.resultCode == Activity.RESULT_OK && r.data != null) {
             val i = Intent(this, HostService::class.java).setAction(HostService.ACTION_PROJECTION)
                 .putExtra(HostService.EXTRA_CODE, r.resultCode).putExtra(HostService.EXTRA_DATA, r.data)
@@ -63,6 +70,12 @@ class MainActivity : AppCompatActivity() {
             requestCapture()
         }
         AppCore.fire("changed")
+    }
+    private val downloads by lazy { Downloads(applicationContext) }
+    private enum class Asked { NO, WAITING, REFUSED }
+    @Volatile private var askedStorage = Asked.NO // before Android 10: the permission to write into Downloads
+    private val storagePerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        askedStorage = if (granted) Asked.NO else Asked.REFUSED
     }
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) AppCore.io.execute {
@@ -88,13 +101,14 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC // the volume keys set the sound of the remote device, also while it is silent
         val root = FrameLayout(this)
         web = WebView(this)
         web.setBackgroundColor(0xFF03091B.toInt())
         root.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             v.setPadding(b.left, b.top, b.right, b.bottom)
             WindowInsetsCompat.CONSUMED
         }
@@ -111,6 +125,11 @@ class MainActivity : AppCompatActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
         web.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED // a reload ends the session that turned the screen
+                AppCore.io.execute { downloads.dropAll() }
+            }
+
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 loader.shouldInterceptRequest(request.url) ?: run {
                     val u = request.url
@@ -204,6 +223,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // The capture ended (Android 15 does that when the phone locks) and the owner opens the app: ask once.
+        if (AppCore.hostingEnabled && AppCore.captureMode == AppCore.MODE_ALWAYS && !AppCore.captureDeclined) {
+            if (askingSound) captureAfterSound = true else requestCapture()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         AppCore.activityResumed = true
@@ -223,6 +250,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         AppCore.listeners.remove(listener)
         web.removeJavascriptInterface("MyDeskAndroid")
+        AppCore.io.execute { downloads.dropAll() }
         (web.parent as? ViewGroup)?.removeView(web)
         web.destroy()
         super.onDestroy()
@@ -262,6 +290,33 @@ class MainActivity : AppCompatActivity() {
             askingCapture = false
             android.util.Log.w("MyDesk", "capture prompt failed: ${e.message}")
         }
+    }
+
+    /** This phone's clipboard as {seq, text}: seq is the time of the copy, 0 when it is empty. A password only with [all]. */
+    private fun readClip(read: Boolean, all: Boolean): String {
+        if (!hasWindowFocus()) throw IllegalStateException("MyDesk is not in front") // Android would say it is empty
+        val cm = getSystemService(ClipboardManager::class.java)
+        val d = cm.primaryClipDescription
+        val o = JSONObject().put("seq", d?.timestamp ?: 0L)
+        if (read) {
+            val secret = d?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true
+            val item = if (secret && !all) null else cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+            o.put("text", item?.text?.toString().orEmpty())
+        }
+        return o.toString()
+    }
+
+    /** True while the system's question about Downloads is open; throws when the answer was no. */
+    private fun askStorage(): Boolean {
+        if (Build.VERSION.SDK_INT >= 29 ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        ) return false
+        when (askedStorage) {
+            Asked.REFUSED -> { askedStorage = Asked.NO; throw SecurityException("MyDesk is not allowed to save files on this phone") }
+            Asked.NO -> { askedStorage = Asked.WAITING; runOnUiThread { storagePerm.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) } }
+            Asked.WAITING -> {}
+        }
+        return true
     }
 
     private fun batteryExempt(): Boolean =
@@ -377,6 +432,7 @@ class MainActivity : AppCompatActivity() {
                     result(host.trustSession(a.getString("sid"), days))
                 }
                 "untrust" -> bool(host.untrust(a.getString("key")), "no such trusted device")
+                "retrust" -> result(host.retrust(a.getString("key"), intArg(a, "days") ?: 0))
                 "clearTrusted" -> { host.clearTrusted(); ok() }
                 "setPerm" -> bool(host.setPerm(a.getString("sid"), a.getJSONObject("perm").toString()), "no such session")
                 "disconnect" -> when (host.disconnect(a.getString("sid"), a.optBoolean("untrust", false))) {
@@ -394,10 +450,29 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { setHosting(on); if (on) askSound() }
                     ok()
                 }
+                "clip" -> readClip(a.optBoolean("read"), a.optBoolean("all"))
+                "setClip" -> {
+                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MyDesk", a.getString("text")))
+                    readClip(read = false, all = false)
+                }
+                "saveBegin" -> if (askStorage()) """{"asking":true}""" else JSONObject().put("id", downloads.begin(a.getString("name"))).toString()
+                "saveData" -> { downloads.write(a.getInt("id"), Base64.decode(a.getString("data"), Base64.DEFAULT)); ok() }
+                "saveEnd" -> { downloads.end(a.getInt("id")); JSONObject().put("where", "Downloads").toString() }
+                "saveDrop" -> { downloads.drop(a.getInt("id")); ok() }
                 "clearHistory" -> { host.clearHistory(); AppCore.fire("changed"); ok() }
                 "setImmersive" -> {
                     val on = a.optBoolean("on")
                     runOnUiThread { applyImmersive(on) }
+                    ok()
+                }
+                "setOrientation" -> {
+                    val o = when (a.optString("mode")) {
+                        "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE // both ways round, also with auto-rotate off
+                        "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        "auto" -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        else -> return err("invalid mode")
+                    }
+                    runOnUiThread { requestedOrientation = o }
                     ok()
                 }
                 "setCaptureMode" -> {

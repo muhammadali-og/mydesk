@@ -47,6 +47,9 @@ Mirrors an installed AnyDesk (`--local-service` as SYSTEM + a per-session proces
 * `service_windows.go`: SCM handler, install/uninstall, helper supervision (restart on exit or console session change), Ctrl+Alt+Del.
 * `helper_windows.go`: helper main, user impersonation for files, starting the UI/browser with the user's token.
 * `svcpipe.go` / `svclink.go`: pipe framing (`kind u8 | stream u32 | len u32 | payload`), stream multiplexing, session forwarding, accept prompts and status. Each session in the helper uses the same `transport` interface as the LAN and relay transports, so `session.go` is shared.
+* `front.go` / `servicefront_windows.go`: the **front**, `mydesk.exe` run by the signed-in user: one window, the tray icon and the "someone is connected" bar (`sessionbar_windows.go`). Its window's API calls are passed to the helper. It holds `GET /ui/api/front` open; when that request ends for any reason (Quit, End task, a crash) and Windows isn't signing out, the helper ends all sessions. If someone is signed in and the front can't be started for about 30 s, sessions end too.
+* `machinepatch.go`: a settings change from the window. The front checks it, writes it to a file (a password only as its salted hash) and runs `mydesk.exe -machine -apply <file> -apply-sum <SHA-256>` through a UAC prompt.
+* `localclip.go`: this PC's own clipboard for the window, served only by the user's process, never by SYSTEM.
 * `desktop_windows.go`: `OpenInputDesktop` + `SetThreadDesktop` on locked OS threads for the capture loop and the input worker.
 
 ## Security model
