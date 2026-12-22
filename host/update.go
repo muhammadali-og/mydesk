@@ -24,7 +24,7 @@ import (
 )
 
 // version is the app version; scripts/build.ps1 sets it from installer\mydesk.iss (-X main.version=...).
-var version = "3.2.0"
+var version = "3.3.0"
 
 const (
 	releaseAPI      = "https://api.github.com/repos/muhammadali-og/mydesk/releases/latest"
@@ -141,6 +141,13 @@ func downloadSetup(ctx context.Context, client *http.Client, info *updateInfo, d
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("The download failed (HTTP %d). Try again later.", resp.StatusCode)
+	}
+	if old, _ := filepath.Glob(filepath.Join(dir, "MyDesk update *")); old != nil { // installers of earlier updates
+		for _, d := range old {
+			if st, err := os.Stat(d); err == nil && time.Since(st.ModTime()) > 24*time.Hour {
+				os.RemoveAll(d)
+			}
+		}
 	}
 	if dir, err = os.MkdirTemp(dir, "MyDesk update "); err != nil {
 		return "", err

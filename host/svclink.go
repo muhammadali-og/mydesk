@@ -32,7 +32,7 @@ type ctrlMsg struct {
 	DeviceID  string `json:"device_id,omitempty"`  // ask: the verified device of the request
 	Trust     bool   `json:"trust,omitempty"`      // ask: offer trust durations
 	Action    string `json:"action,omitempty"`     // answer
-	TrustDays int    `json:"trust_days,omitempty"` // answer: 0, 1, 7, 30, 90 or -1 (no expiry)
+	TrustDays int    `json:"trust_days,omitempty"` // answer, trust_until: 0, 1, 7, 30, 90 or -1 (no expiry)
 	Key       string `json:"key,omitempty"`        // untrust: trustKey of the entry
 	OK        bool   `json:"ok,omitempty"`         // reply
 	Found     bool   `json:"found,omitempty"`      // reply to untrust: the entry existed
@@ -118,7 +118,7 @@ func (l *svcLink) handleCtrl(pc *pipeConn, b []byte) {
 			default:
 			}
 		}
-	case "untrust", "untrust_all", "history_clear", "support", "support_cancel":
+	case "untrust", "untrust_all", "trust_until", "history_clear", "support", "support_cancel":
 		if m.Rid != "" {
 			go l.configOp(pc, m)
 		}
@@ -150,7 +150,8 @@ func (l *svcLink) handleCtrl(pc *pipeConn, b []byte) {
 }
 
 // configOp performs a config change the helper's control window asked for.
-// Only reductions exist here (removing trust, clearing the history), except
+// Only reductions exist here (removing or shortening trust, clearing the
+// history), except
 // for a support code, which the PC user confirmed in the helper's own prompt.
 func (l *svcLink) configOp(pc *pipeConn, m ctrlMsg) {
 	r := ctrlMsg{T: "reply", Rid: m.Rid}
@@ -162,6 +163,12 @@ func (l *svcLink) configOp(pc *pipeConn, m ctrlMsg) {
 			break
 		}
 		r.Found, err = l.srv.removeTrusted(m.Key)
+	case "trust_until":
+		if !trustKeyRe.MatchString(m.Key) {
+			err = errors.New("bad key")
+			break
+		}
+		r.Found, err = l.srv.retimeTrusted(m.Key, m.TrustDays, true)
 	case "untrust_all":
 		err = l.srv.clearTrusted()
 	case "support":
@@ -427,9 +434,10 @@ func (h *helperOps) deliver(m ctrlMsg) {
 	}
 }
 
-// do runs op ("untrust" with key, "untrust_all", "history_clear") in the
+// do runs op ("untrust" with key, "trust_until" with key and days,
+// "untrust_all", "history_clear") in the
 // service; found reports whether an untrusted entry existed.
-func (h *helperOps) do(op, key string) (found bool, err error) {
+func (h *helperOps) do(op, key string, days int) (found bool, err error) {
 	rid := newSID()
 	ch := make(chan ctrlMsg, 1)
 	h.mu.Lock()
@@ -440,7 +448,7 @@ func (h *helperOps) do(op, key string) (found bool, err error) {
 		delete(h.pending, rid)
 		h.mu.Unlock()
 	}()
-	if h.pc.sendCtrl(ctrlMsg{T: op, Rid: rid, Key: key}) != nil {
+	if h.pc.sendCtrl(ctrlMsg{T: op, Rid: rid, Key: key, TrustDays: days}) != nil {
 		return false, errServiceUnreachable
 	}
 	t := time.NewTimer(serviceOpTimeout)

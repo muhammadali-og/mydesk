@@ -81,6 +81,7 @@ type capturer struct {
 	dd         *dupl     // nil: GDI
 	ddWorked   bool      // duplication worked here before: worth retrying after it is lost
 	ddRetry    time.Time // when to try it again
+	current    bool      // pix holds dd's last image and the cursor
 }
 
 const ddRetryGap = 2 * time.Second
@@ -134,16 +135,28 @@ func newCapturer(mon Monitor, scale float64) (*capturer, error) {
 // grab captures the screen. The returned slice is owned by the capturer and
 // is overwritten by the next grab.
 func (c *capturer) grab() ([]byte, error) {
+	pix, _, err := c.next(0)
+	return pix, err
+}
+
+// next is grab, but waits up to wait for the screen to change and reports
+// whether it did: a frame is taken the moment it is on the screen, and a still
+// screen costs nothing. GDI can't tell: it returns at once with changed set.
+func (c *capturer) next(wait time.Duration) (pix []byte, changed bool, err error) {
 	if c.dd == nil && c.ddWorked && time.Now().After(c.ddRetry) {
 		c.dd, _ = newDupl(c.mon)
 		c.ddRetry = time.Now().Add(ddRetryGap)
 	}
 	if c.dd != nil {
-		switch err := c.dd.frame(c.pix, c.outW, c.outH); err {
+		changed, err := c.dd.frame(c.pix, c.outW, c.outH, wait, c.current)
+		switch err {
 		case nil:
-			c.drawCursor()
-			pGdiFlush.Call()
-			return c.pix, nil
+			if changed {
+				c.current = true
+				c.drawCursor()
+				pGdiFlush.Call()
+			}
+			return c.pix, changed, nil
 		case errNoDesktopFrame: // GDI this once
 		default: // access lost (mode change, desktop switch...): GDI until it works again
 			c.dd.close()
@@ -151,9 +164,10 @@ func (c *capturer) grab() ([]byte, error) {
 			c.ddRetry = time.Now().Add(ddRetryGap)
 		}
 	}
+	c.current = false
 	screen, _, _ := pGetDC.Call(0)
 	if screen == 0 {
-		return nil, errors.New("GetDC failed")
+		return nil, false, errors.New("GetDC failed")
 	}
 	var ok uintptr
 	if c.outW == c.mon.W && c.outH == c.mon.H {
@@ -165,11 +179,11 @@ func (c *capturer) grab() ([]byte, error) {
 	}
 	pReleaseDC.Call(0, screen)
 	if ok == 0 {
-		return nil, errors.New("screen copy failed (secure desktop or display change)")
+		return nil, false, errors.New("screen copy failed (secure desktop or display change)")
 	}
 	c.drawCursor()
 	pGdiFlush.Call()
-	return c.pix, nil
+	return c.pix, true, nil
 }
 
 func (c *capturer) drawCursor() {

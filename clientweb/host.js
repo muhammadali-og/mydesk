@@ -4,7 +4,7 @@ import { $, el, toast } from './util.js';
 import {
   viewModel, fmtDuration, countdownLeft, countdownFraction, permSummary, validatePassword, fmtHostId,
   TRUST_REQUEST_CHOICES, TRUST_SESSION_CHOICES, REMEMBER_DAYS_CHOICES, TRUST_ALWAYS_WARNING, normTrustDays, fmtExpiry, fmtLastUsed,
-  trustOffer, TRUST_OFF_HINT, TRUST_PROMPT_HINT, disconnectPrompt, fmtSupportCode, IDLE_CHOICES,
+  trustOffer, retimeChoices, TRUST_OFF_HINT, TRUST_PROMPT_HINT, disconnectPrompt, fmtSupportCode, IDLE_CHOICES,
 } from './hostbridge.js';
 import { qrSvg } from './qr.js';
 
@@ -14,7 +14,7 @@ const SERVICE_OFF_TEXT = 'Off. Turn it on to reach this PC at the Windows sign-i
 const SERVICE_ON_TEXT = 'On. MyDesk runs as a Windows service and works at the sign-in screen, after a restart and in UAC prompts.';
 const SERVICE_ON_CONFIRM = 'Turn on service mode?\n\nWindows asks for administrator approval. MyDesk then restarts as a service with the same ID; open sessions end.\n\n'
   + 'Your trusted devices and unattended password are not carried over, and they are removed here too: approve your devices once more '
-  + '(an administrator sets a password with  mydesk.exe -machine -set-password).';
+  + '(set a password again here in Settings).';
 const SERVICE_OFF_CONFIRM = 'Turn off service mode?\n\nWindows asks for administrator approval. Open sessions end, '
   + 'and MyDesk restarts as a normal app (it no longer works at the sign-in screen).';
 
@@ -365,8 +365,11 @@ export function initHost(bridge, hooks) {
     const t = vm.trust;
     $('trustCard').hidden = !t.supported;
     if (!t.supported) return;
+    const n = vm.trusted.length;
+    $('trustLine').hidden = !n || !t.enabled;
+    $('trustLineTxt').textContent = n === 1 ? vm.trusted[0].name + ' can connect without asking.' : n + ' devices can connect without asking.';
     const locked = lockedSettings();
-    $('tdManaged').hidden = !vm.managed;
+    $('tdManaged').hidden = !vm.managed || vm.elevate;
     $('tdEmpty').textContent = vm.managed
       ? 'No trusted devices. A device can be trusted in the MyDesk prompt on this PC when you allow its request.'
       : 'No trusted devices. You can trust a device when you accept its request, or from its card under Sessions.';
@@ -382,7 +385,7 @@ export function initHost(bridge, hooks) {
     // Revoking stays possible even when the other settings are locked: removing trust only takes access away.
     const canRemove = can('untrust');
     const rows = vm.trusted.map((d) => ({
-      key: d.key, name: d.name,
+      key: d.key, name: d.name, until: d.until,
       sub: [d.id ? 'Device ID ' + fmtHostId(d.id) : '', fmtExpiry(d.until), fmtLastUsed(d.lastUsed)].filter(Boolean),
       via: d.via === 'password' ? 'Remembered after a password sign-in' : '',
       chips: permSummary(d.perm),
@@ -402,6 +405,19 @@ export function initHost(bridge, hooks) {
       ]);
       if (r.via) main.appendChild(el('span', { class: 'bsub', text: r.via }));
       const row = el('div', { class: 'tdrow', role: 'listitem' }, [main]);
+      const choices = can('retrust') ? retimeChoices(r.until, vm.managed) : [];
+      if (choices.length) {
+        const sel = el('select', { class: 'tdtime', 'aria-label': 'Change how long ' + r.name + ' may connect without asking' });
+        sel.appendChild(el('option', { value: '', text: 'Change time' }));
+        for (const c of choices) sel.appendChild(el('option', { value: String(c.days), text: c.days < 0 ? 'Always' : c.label + ' from now' }));
+        sel.addEventListener('change', () => {
+          const days = normTrustDays(sel.value);
+          sel.value = '';
+          if (days === 0 || (days === -1 && !confirmAlways(r.name))) return;
+          run(() => bridge.retrust(r.key, days), trustedToast(days));
+        });
+        row.appendChild(sel);
+      }
       if (canRemove) {
         const rm = el('button', { type: 'button', class: 'btn small danger', text: 'Remove', 'aria-label': 'Remove ' + r.name + ' from trusted devices' });
         rm.addEventListener('click', () => run(() => bridge.untrust(r.key), r.name + ' is no longer trusted'));
@@ -432,6 +448,10 @@ export function initHost(bridge, hooks) {
     const n = Number($('tdRememberDays').value);
     return REMEMBER_DAYS_CHOICES.some((c) => c.days === n) ? n : 30;
   }
+  $('trustManage').addEventListener('click', () => {
+    document.querySelector('.tab[data-tab="settings"]').click();
+    $('trustCard').scrollIntoView();
+  });
   $('tdClear').addEventListener('click', () => {
     const n = vm.trusted.length;
     if (!n) return;
@@ -495,7 +515,7 @@ export function initHost(bridge, hooks) {
   });
 
   // ------------------------------------------------------------ host settings
-  const lockedSettings = () => vm.managed || vm.platform.service;
+  const lockedSettings = () => (vm.managed || vm.platform.service) && !vm.elevate;
   let folderSig = '';
   function renderFolders() {
     $('folderCard').hidden = !(vm.folders && can('pickFolder'));
@@ -516,7 +536,9 @@ export function initHost(bridge, hooks) {
   function renderSettings() {
     $('hostSettings').hidden = false;
     const locked = lockedSettings();
-    $('hsService').hidden = !locked;
+    $('hsService').hidden = !(vm.managed || locked);
+    $('hsServiceAsk').hidden = !vm.elevate;
+    $('hsServiceCli').hidden = !!vm.elevate;
     $('hsName').disabled = locked; $('hsInteractive').disabled = locked; $('hsSave').disabled = locked;
     $('pwNew').disabled = locked; $('pwConfirm').disabled = locked; $('pwSave').disabled = locked;
     if (document.activeElement !== $('hsInteractive')) $('hsInteractive').checked = vm.interactive;
@@ -528,7 +550,7 @@ export function initHost(bridge, hooks) {
     if (document.activeElement !== upd) upd.checked = vm.updateCheck !== false;
     upd.disabled = locked;
     const auto = $('hsAutostart');
-    $('hsAutoRow').hidden = !(isDesktop && typeof bridge.setAutostart === 'function');
+    $('hsAutoRow').hidden = vm.managed || !(isDesktop && typeof bridge.setAutostart === 'function');   // the service always starts with Windows
     if (document.activeElement !== auto) auto.checked = vm.platform.autostart;
     auto.disabled = locked && !vm.platform.has.includes('autostart');
     $('hsAudioRow').hidden = vm.audio === null;

@@ -2,6 +2,7 @@
 // Browser: no bridge (client only). Windows app: same-origin /ui/api (the Go side injects auth).
 // Android app: window.MyDeskAndroid (JSON strings in/out) + window.__mydeskHostEvent for push events.
 // Everything above the "pure helpers" block is free of DOM access so ui.test.mjs can import it in Node.
+import { b64encode } from './mdp.js';
 
 // ---------------------------------------------------------------- pure helpers
 /** "1234567890" -> "1 234 567 890" */
@@ -87,6 +88,10 @@ export const TRUST_SESSION_CHOICES = [
   { days: 1, label: '1 day' }, { days: 7, label: '7 days' }, { days: 30, label: '30 days' },
   { days: 90, label: '90 days' }, { days: -1, label: 'Always' },
 ];
+/** Durations a trusted device's access can be changed to. onlyShorter: service mode, where the window may only take time away. */
+export function retimeChoices(until, onlyShorter, nowSec = Date.now() / 1000) {
+  return TRUST_SESSION_CHOICES.filter((c) => !onlyShorter || until === 0 || (c.days > 0 && nowSec + c.days * 86400 < until));
+}
 /** Settings: how long a password sign-in may remember itself (trust_remember_days; 0 = no expiry). */
 export const REMEMBER_DAYS_CHOICES = [
   { days: 7, label: '7 days' }, { days: 30, label: '30 days' }, { days: 90, label: '90 days' }, { days: 0, label: 'No expiry' },
@@ -132,8 +137,8 @@ export function fmtExpiry(until, nowSec) {
   if (u === 0) return 'Never expires';
   const left = u - (nowSec === undefined ? Date.now() / 1000 : nowSec);
   if (!(left > 0)) return 'Expired';
-  if (left >= 86400 * 2) return 'Expires in ' + Math.floor(left / 86400) + ' days';
-  if (left >= 7200) return 'Expires in ' + Math.floor(left / 3600) + ' hours';
+  if (left >= 86400 * 2) return 'Expires in ' + Math.round(left / 86400) + ' days';
+  if (left >= 7200) return 'Expires in ' + Math.round(left / 3600) + ' hours';
   if (left >= 120) return 'Expires in ' + Math.floor(left / 60) + ' minutes';
   return 'Expires in a minute';
 }
@@ -225,6 +230,7 @@ export function viewModel(raw) {
     totp: totp && { enabled: !!totp.enabled, backupLeft: Number(totp.backup_left) || 0 },
     support: sup && { code: supportCodeOf(sup.code), expiresIn: Math.max(0, Number(sup.expires_in) || 0) },
     managed: !!s.managed,
+    elevate: !!s.elevate,   // service mode, in its own window: a change asks Windows for administrator approval
     lanUrls: lan.enabled && Array.isArray(lan.urls) ? lan.urls.filter((u) => typeof u === 'string') : [],
     pending, sessions, history, trust, trusted,
     chatSeq: Number(s.chat_seq) || 0,
@@ -276,6 +282,7 @@ export function desktopBridge(fetchFn) {
     disconnect: (sid, untrust) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/disconnect', { untrust: !!untrust }),
     trustSession: (sid, days) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/trust', { days: normTrustDays(days) }),
     untrust: (key) => api('POST', '/trusted/' + encodeURIComponent(key) + '/remove', {}),
+    retrust: (key, days) => api('POST', '/trusted/' + encodeURIComponent(key) + '/until', { days: normTrustDays(days) }),
     clearTrusted: () => api('POST', '/trusted/clear', {}),
     setAutostart: (on) => api('POST', '/autostart', { on: !!on }),
     setServiceMode: (on) => api('POST', '/service', { on: !!on }),
@@ -284,8 +291,33 @@ export function desktopBridge(fetchFn) {
     openUpdate: () => api('POST', '/update/open', {}),   // the host opens the release page itself; the window never navigates
     installUpdate: () => api('POST', '/update/install', {}),
     wake: (mac) => api('POST', '/wake', { mac }),
+    clip: clipBridge(api, f),
   };
 }
+
+/** This PC's own clipboard (host/localclip.go). */
+function clipBridge(api, f) {
+  const at = (id, what) => '/clip/' + encodeURIComponent(id) + '/' + what;
+  return {
+    seq: async () => (await api('GET', '/clip?brief=1')).seq,
+    read: () => api('GET', '/clip'),
+    file: async (n) => {
+      const r = await f('/ui/api/clip/file/' + n, { credentials: 'same-origin', cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.arrayBuffer();
+    },
+    setText: (text) => api('POST', '/clip/text', { text }),
+    begin: () => api('POST', '/clip/begin', {}),
+    newFile: (id, name, sub) => api('POST', at(id, 'file') + '?name=' + encodeURIComponent(name) + '&sub=' + encodeURIComponent(sub), {}),
+    data: async (id, bytes) => {
+      const r = await f('/ui/api' + at(id, 'data'), { method: 'POST', credentials: 'same-origin', body: bytes.slice(), headers: { 'Content-Type': 'application/octet-stream' } });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
+    },
+    commit: (id) => api('POST', at(id, 'commit'), {}),
+  };
+}
+
+const SAVE_CHUNK = 256 * 1024;
 
 export function androidBridge(native) {
   // The native side answers {"error":"…"} on failure (MainActivity.err): reject like the desktop bridge does,
@@ -309,6 +341,7 @@ export function androidBridge(native) {
     disconnect: (sid, untrust) => call('disconnect', { sid, untrust: !!untrust }),
     trustSession: (sid, days) => call('trustSession', { sid, days: normTrustDays(days) }),
     untrust: (key) => call('untrust', { key }),
+    retrust: (key, days) => call('retrust', { key, days: normTrustDays(days) }),
     clearTrusted: () => call('clearTrusted', {}),
     requestCapture: () => call('requestCapture', {}),
     openAccessibilitySettings: () => call('openAccessibilitySettings', {}),
@@ -319,7 +352,25 @@ export function androidBridge(native) {
     pickFolder: () => call('pickFolder', {}),
     removeFolder: (name) => call('removeFolder', { name }),
     setImmersive: (on) => call('setImmersive', { on: !!on }),
+    /** 'landscape' or 'portrait' whatever the phone's auto-rotate says, 'auto' = back to the phone's setting. */
+    setOrientation: (mode) => call('setOrientation', { mode }),
     clearHistory: () => call('clearHistory', {}),
+    /** This phone's own clipboard, text only. seq changes with every copy; all: also what is marked as a password. */
+    clip: {
+      seq: async () => (await call('clip')).seq,
+      read: (all) => call('clip', { read: true, all: !!all }),
+      setText: (text) => call('setClip', { text }),
+    },
+    /** Write a file into the phone's Downloads. Resolves to the folder's name. */
+    async saveFile(blob, name) {
+      let r = await call('saveBegin', { name });
+      while (r.asking) { await new Promise((ok) => setTimeout(ok, 300)); r = await call('saveBegin', { name }); }   // old phones ask their user first
+      const id = r.id;
+      try {
+        for (let o = 0; o < blob.size; o += SAVE_CHUNK) await call('saveData', { id, data: b64encode(await blob.slice(o, o + SAVE_CHUNK).arrayBuffer()) });
+        return (await call('saveEnd', { id })).where;
+      } catch (e) { call('saveDrop', { id }).catch(() => {}); throw e; }
+    },
     /** Subscribe to push events from the native side. Returns an unsubscribe function. */
     onEvent(fn) {
       const prev = globalThis.__mydeskHostEvent;

@@ -114,6 +114,25 @@ func safeFileName(name string) (string, error) {
 	return name, nil
 }
 
+// subFolder makes the folder sub ("Photos/2026", from the other side) in dir.
+func subFolder(dir, sub string) (string, error) {
+	if sub == "" {
+		return dir, nil
+	}
+	parts := strings.Split(sub, "/")
+	if len(parts) > 64 {
+		return "", errors.New("too many folders inside each other")
+	}
+	for _, p := range parts {
+		name, err := safeFileName(p)
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(dir, name)
+	}
+	return dir, os.MkdirAll(dir, 0o755)
+}
+
 // isReservedName reports Windows device names (CON, NUL, COM1, aux.txt ...).
 func isReservedName(name string) bool {
 	base := strings.ToUpper(strings.SplitN(name, ".", 2)[0])

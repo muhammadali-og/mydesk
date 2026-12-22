@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -158,19 +159,23 @@ func duplicate(ad, out comObj, mon Monitor) (_ *dupl, err error) {
 	return d, nil
 }
 
-// frame writes the current desktop into dst (dw x dh BGRA), scaled when the
-// sizes differ. An unchanged screen re-reads the last image. Until the first
-// real image arrives (a still screen sends none) it returns errNoDesktopFrame.
-func (d *dupl) frame(dst []byte, dw, dh int) error {
+// frame waits up to wait for the desktop to change and writes it into dst
+// (dw x dh BGRA), scaled when the sizes differ. When nothing changed, dst is
+// left alone if it is current (holds the last image), else filled again. Until
+// the first real image arrives (a still screen sends none) it returns
+// errNoDesktopFrame.
+func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current bool) (changed bool, err error) {
 	var fi dxgiFrameInfo
 	var res comObj
-	hr := d.dd.call(vDuplAcquireNextFrame, 0, uintptr(unsafe.Pointer(&fi)), uintptr(unsafe.Pointer(&res)))
+	hr := d.dd.call(vDuplAcquireNextFrame, uintptr(wait.Milliseconds()), uintptr(unsafe.Pointer(&fi)), uintptr(unsafe.Pointer(&res)))
 	switch {
 	case uint32(hr) == dxgiErrWaitTimeout: // nothing new
+		if d.have && current {
+			return false, nil
+		}
 	case failed(hr):
-		return hrErr("AcquireNextFrame", hr) // e.g. access lost: mode change, desktop switch
+		return false, hrErr("AcquireNextFrame", hr) // e.g. access lost: mode change, desktop switch
 	default:
-		var err error
 		if fi.LastPresentTime != 0 { // else only the pointer moved
 			if err = d.take(res); err == nil {
 				d.have = true
@@ -179,13 +184,13 @@ func (d *dupl) frame(dst []byte, dw, dh int) error {
 		res.release()
 		d.dd.call(vDuplReleaseFrame)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 	if !d.have {
-		return errNoDesktopFrame
+		return false, errNoDesktopFrame
 	}
-	return d.read(dst, dw, dh)
+	return true, d.read(dst, dw, dh)
 }
 
 // take copies the desktop texture into the staging texture.

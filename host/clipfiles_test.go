@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -213,6 +215,115 @@ func TestClipboardFiles(t *testing.T) {
 	if img, err := png.Decode(bytes.NewReader(<-tr.chunks)); err != nil || img.Bounds().Dx() != 5 {
 		t.Errorf("picture did not come back: %v", err)
 	}
+
+	// a folder is pasted as a folder, and is listed file by file
+	putIn := func(rid uint32, sub, name, data string, more bool) string {
+		t.Helper()
+		ss.handle(&clientMsg{T: "fs_put", Rid: rid, Dir: "@clipboard", Name: name, Sub: sub, Size: int64(len(data)), More: more})
+		tr.want(t, "fs_put_r")
+		ss.handleUploadChunk(append(binary.LittleEndian.AppendUint32(nil, rid), data...))
+		ss.handle(&clientMsg{T: "fs_end", Rid: rid})
+		return tr.want(t, "fs_done")["path"].(string)
+	}
+	one := putIn(20, "Trip", "a.txt", "A", true)
+	putIn(21, "Trip/day 1", "b.txt", "BB", true)
+	putIn(22, "", "c.txt", "CCC", false)
+	top := filepath.Dir(filepath.Dir(one))
+	if got, _ := getClipboardFiles(); len(got) != 2 || got[0] != filepath.Join(top, "Trip") || got[1] != filepath.Join(top, "c.txt") {
+		t.Fatalf("clipboard names %v", got)
+	}
+	files := get(3)["files"].([]any)
+	if f := files[1].(map[string]any); f["sub"] != "Trip/day 1" || f["name"] != "b.txt" || f["mod"] == nil {
+		t.Errorf("listed %v", f)
+	}
+	ss.handle(&clientMsg{T: "fs_put", Rid: 23, Dir: "@clipboard", Name: "x", Sub: "ok/..", Size: 1})
+	if m := <-tr.json; m["t"] != "fs_err" {
+		t.Errorf("a folder named .. : %v", m)
+	}
+
+	// the viewer hears of copies made here, not of its own, nor of a hidden password
+	go ss.watchClip()
+	time.Sleep(2 * clipPoll)
+	quiet := func(why string) {
+		t.Helper()
+		select {
+		case m := <-tr.json:
+			t.Errorf("%s: %v", why, m)
+		case <-time.After(4 * clipPoll):
+		}
+	}
+	copied := func(format uintptr, text string) { // by another program
+		u, _ := windows.UTF16FromString(text)
+		openClipboard()
+		pEmptyClipboard.Call()
+		h, _, _ := pGlobalAlloc.Call(gmemMoveable, uintptr(2*len(u)))
+		p, _, _ := pGlobalLock.Call(h)
+		copy(unsafe.Slice((*uint16)(uptr(p)), len(u)), u)
+		pGlobalUnlock.Call(h)
+		pSetClipboardData.Call(format, h)
+		pCloseClipboard.Call()
+	}
+	ss.handle(&clientMsg{T: "clipset", Text: "from the viewer"})
+	quiet("its own text")
+	setClipboardText("what this PC's own MyDesk window brought from another PC")
+	quiet("a copy that would go back and forth")
+	copied(cfUnicodeText, "copied here")
+	tr.want(t, "clipnew")
+	quiet("a second announcement")
+	copied(cfConcealed(), "secret")
+	if m := tr.want(t, "clipnew"); m["hidden"] != true {
+		t.Errorf("a hidden password: %v", m)
+	}
+	if m := get(0); m["hidden"] != true || m["text"] != "" {
+		t.Errorf("a hidden password was sent: %v", m)
+	}
+
+	// a file that is refused takes its group with it
+	first := put(30, "one.txt", []byte("1"), true)
+	ss.handle(&clientMsg{T: "fs_put", Rid: 31, Dir: "@clipboard", Name: "big", Size: maxUploadBytes + 1})
+	tr.want(t, "fs_err")
+	if _, err := os.Stat(first); err == nil {
+		t.Error("the refused group is still there")
+	}
+	alone := put(32, "two.txt", []byte("2"), true)
+	ss.dropFiles() // the session ends in the middle of a group
+	if _, err := os.Stat(alone); err == nil {
+		t.Error("files of an unfinished group stay behind")
+	}
+
+	// the MyDesk window puts what was copied there on this PC's clipboard, and reads it
+	api := trustUI(ss.srv)
+	call := func(method, path, body string, want int) map[string]any {
+		t.Helper()
+		code, m := uiCall(t, api, method, "/ui/api/clip"+path, body)
+		if code != want {
+			t.Fatalf("%s: %d %v", path, code, m)
+		}
+		return m
+	}
+	id := func(m map[string]any) string { return fmt.Sprintf("/%v/", m["id"]) }
+	old := id(call("POST", "/begin", "", 200))
+	g := id(call("POST", "/begin", "", 200))
+	call("POST", old+"file?name=late.txt", "", 409)
+	call("POST", g+"file?name=1.txt&sub=Work/x", "", 200)
+	call("POST", g+"data", strings.Repeat("z", 200<<10), 200)
+	call("POST", g+"data", "end", 200)
+	call("POST", g+"commit", "", 200)
+	m := call("GET", "", "", 200)
+	if f := m["files"].([]any); len(f) != 1 || f[0].(map[string]any)["sub"] != "Work/x" || f[0].(map[string]any)["size"] != float64(200<<10+3) {
+		t.Errorf("read %v", m)
+	}
+	call("GET", "/file/0", "", 200)
+	call("GET", "/file/1", "", 404)
+	g = id(call("POST", "/begin", "", 200))
+	copied(cfUnicodeText, "the user copied this meanwhile")
+	if m := call("POST", g+"commit", "", 200); m["kept"] != true {
+		t.Errorf("commit over a newer copy: %v", m)
+	}
+	tr.want(t, "clipnew")
+	ss.srv.managed = true // SYSTEM must not read files for the window
+	api = trustUI(ss.srv)
+	call("GET", "", "", 404)
 
 	// text wins and lists no files; without permission nothing arrives
 	if err := setClipboardText("hello"); err != nil {

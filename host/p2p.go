@@ -323,19 +323,7 @@ func (p *p2pService) serve(ctx context.Context, pd *p2pPending) {
 		return
 	}
 	defer pc.Close()
-	dcCh := make(chan *dcPipe, 1)
-	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-		if dc.Label() != "mydesk" {
-			return
-		}
-		pipe := newDCPipe(pc, dc) // reader registered before open: no record is lost
-		dc.OnOpen(func() {
-			select {
-			case dcCh <- pipe:
-			default:
-			}
-		})
-	})
+	dcCh := acceptChannel(pc)
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer.SDP}); err != nil {
 		return
 	}
@@ -389,6 +377,23 @@ func (p *p2pService) serve(ctx context.Context, pd *p2pPending) {
 	}
 	s.logf("p2p: direct connection with %s (%s)", cleanName(hc.Name), ip)
 	s.authAndServe(ctx, ch, th, cleanName(hc.Name), ip, ai, p.id)
+}
+
+// acceptChannel returns the viewer's data channel once it is open. A viewer
+// opens one; more would only fill our memory, before anyone has signed in, so
+// they end the connection.
+func acceptChannel(pc *webrtc.PeerConnection) <-chan *dcPipe {
+	ch := make(chan *dcPipe, 1)
+	var taken atomic.Bool
+	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		if dc.Label() != "mydesk" || !taken.CompareAndSwap(false, true) {
+			go pc.Close()
+			return
+		}
+		pipe := newDCPipe(pc, dc) // reader registered before open: no record is lost
+		dc.OnOpen(func() { ch <- pipe })
+	})
+	return ch
 }
 
 // ---------- data channel pipe with fragmentation ----------

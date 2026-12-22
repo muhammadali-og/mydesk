@@ -50,6 +50,13 @@ func TestAudioFramer(t *testing.T) {
 	if len(ts)-n != audioQuiet {
 		t.Fatalf("%d silent frames sent, want %d", len(ts)-n, audioQuiet)
 	}
+	// Switched off and on: the clock must not start over.
+	ts = nil
+	again := &audioFramer{t0: now, emit: f.emit}
+	again.push(tone(960, 0, 9000), now.Add(60*time.Second))
+	if len(ts) != 1 || ts[0] != 60*audioRate {
+		t.Fatalf("switched on again: %v", ts)
+	}
 }
 
 // The viewer switches sound on in a running session and gets decodable stereo Opus.

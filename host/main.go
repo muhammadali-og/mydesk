@@ -40,6 +40,8 @@ func main() {
 		svcCmd      = flag.String("service", "", "Windows service mode: install | uninstall (run as administrator); run = started by Windows")
 		importFrom  = flag.String("import-from", "", "with -service install: take the ID from this desktop-app settings folder (full path)")
 		machine     = flag.Bool("machine", false, "with -password/-set-password/-server/-server-key/-name or the trust flags: change the installed service's settings (as administrator)")
+		applyFile   = flag.String("apply", "", "internal, with -machine: a settings change the window prepared")
+		applySum    = flag.String("apply-sum", "", "internal: its SHA-256")
 		trustedList = flag.Bool("trusted", false, "with -machine: list the service's trusted devices")
 		untrust     = flag.String("untrust", "", "with -machine: remove a trusted device (its key from -trusted, or its device ID)")
 		untrustAll  = flag.Bool("untrust-all", false, "with -machine: remove all trusted devices")
@@ -117,7 +119,7 @@ func main() {
 
 	var showSignal func(context.Context, func())
 	if gui {
-		first, watch := acquireSingleInstance()
+		first, watch := acquireSingleInstance(!*minimized)
 		if !first {
 			return // the running instance shows its window
 		}
@@ -129,6 +131,9 @@ func main() {
 		dir string
 		err error
 	)
+	if *applyFile != "" {
+		os.Unsetenv("MYDESK_CONFIG_DIR") // the user's environment doesn't decide which settings an administrator approved
+	}
 	if *machine {
 		if !isElevated() {
 			fatal(nil, "-machine changes the service settings: run this as administrator")
@@ -173,6 +178,14 @@ func main() {
 	// Every change below is a locked load -> modify -> save of the config
 	// file (updateConfigFile), so it can't race the running app or service.
 	switch {
+	case *applyFile != "":
+		if !*machine {
+			fatal(nil, "-apply needs -machine")
+		}
+		if err := applyMachinePatch(dir, *applyFile, *applySum); err != nil {
+			fatal(nil, "%v", err)
+		}
+		return
 	case *password != "":
 		mustSetPassword(logger, dir, *password)
 		fmt.Fprintln(out, "Password updated.")
@@ -272,14 +285,12 @@ func main() {
 			logger.Printf("the MyDesk service is running; not starting a user-mode host")
 			return
 		}
-		if gui { // stay as the service's tray icon (service mode has none of its own)
-			if !*minimized {
-				if err := openServiceUI(); err != nil {
-					guiError(err.Error())
-				}
+		if gui { // the service hosts this PC; this process is its window, tray icon and session bar
+			logger.Printf("the MyDesk service is running; this is its window (pid %d, minimized=%v)", os.Getpid(), *minimized)
+			if err := runServiceFront(context.Background(), *minimized, showSignal, logger); err != nil {
+				logger.Printf("window: %v", err)
+				guiError("MyDesk could not open its window: " + err.Error() + webView2Hint)
 			}
-			logger.Printf("the MyDesk service is running; showing its tray icon")
-			runServiceTray(context.Background(), showSignal, logger)
 			return
 		}
 		fmt.Fprintln(out, "The MyDesk service is running on this PC; opening its control window.")
@@ -361,10 +372,15 @@ func main() {
 		go migrateAutostart(logger.Printf)
 		if err := runGUI(ctx, srv, srv.ui, *minimized, showSignal, logger); err != nil {
 			logger.Printf("window: %v", err)
-			guiError("MyDesk could not open its window: " + err.Error() +
-				"\n\nThe Microsoft Edge WebView2 runtime is required (https://go.microsoft.com/fwlink/p/?LinkId=2124703).")
+			guiError("MyDesk could not open its window: " + err.Error() + webView2Hint)
 		}
 		logger.Printf("window closed, exiting")
+		if serviceRunning() && profileName == "" { // service mode was just switched on: come back as its window
+			singleRelease()
+			if err := startApp(); err != nil {
+				logger.Printf("restart: %v", err)
+			}
+		}
 		return
 	}
 	if !*lanMode {
@@ -507,6 +523,8 @@ func printBanner(w io.Writer, scheme, bind string, port int, generated string, v
 	fmt.Fprintln(w)
 	return urls
 }
+
+const webView2Hint = "\n\nThe Microsoft Edge WebView2 runtime is required (https://go.microsoft.com/fwlink/p/?LinkId=2124703)."
 
 func fatal(logger *log.Logger, format string, args ...any) {
 	if logger != nil {

@@ -114,6 +114,17 @@ class TrustStore(
         }
     }
 
+    /** Lets the device listed under [key] in for [days] from now; returns its new entry or null. */
+    fun retime(key: String, days: Int): TrustedDevice? = synchronized(lock) {
+        require(validDays(days)) { "invalid trust duration" }
+        loadLocked()
+        purgeLocked()
+        val e = entries[key]?.copy(until = untilFor(days, clock())) ?: return@synchronized null
+        entries[key] = e
+        saveLocked()
+        e
+    }
+
     /** Removes the entry for exactly this device key [spki]; returns it or null. */
     fun removeDevice(spki: ByteArray): TrustedDevice? = synchronized(lock) {
         loadLocked()

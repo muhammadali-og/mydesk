@@ -37,7 +37,7 @@ internal fun resolvePath(store: FileStore, path: String): FsNode? {
 }
 
 /** Strips directories and the characters Android's storage can't hold; null if nothing usable is left. */
-internal fun safeFileName(name: String): String? {
+fun safeFileName(name: String): String? {
     val n = name.replace('\\', '/').trimEnd('/').substringAfterLast('/')
         .map { if (it < ' ' || it in "<>:\"|?*") '_' else it }.joinToString("").trim().trimEnd('.', ' ')
     if (n.isEmpty() || n == "." || n == "..") return null
@@ -53,7 +53,7 @@ private const val MAX_NAME_BYTES = 200 // file systems stop at 255; leaves room 
 private fun extension(name: String) = name.lastIndexOf('.').let { if (it < 0) "" else name.substring(it) }
 
 /** [name], or "name (n).ext" if taken; [taken] holds lower-case names (shared storage ignores case). */
-internal fun uniqueName(name: String, taken: Set<String>): String? {
+fun uniqueName(name: String, taken: Set<String>): String? {
     val ext = extension(name)
     val stem = name.dropLast(ext.length)
     return (0 until 1000).map { if (it == 0) name else "$stem ($it)$ext" }.firstOrNull { it.lowercase() !in taken }

@@ -317,6 +317,16 @@ class MyDeskHost(
         return true
     }
 
+    /** Changes how long one trusted device may connect without asking. Returns null on success or an error message. */
+    fun retrust(key: String, days: Int): String? {
+        if (!TrustStore.validDays(days)) return "invalid trust duration"
+        val e = (if (TrustStore.validKey(key)) trust.retime(key, days) else null) ?: return "no such trusted device"
+        log("trusted device: ${e.name} (${e.id}) now until ${e.until}")
+        pushTrustAll()
+        changed()
+        return null
+    }
+
     fun clearTrusted() {
         val gone = trust.clear()
         revokeDeviceGrants { true }
