@@ -121,7 +121,7 @@ func (f *fanoutPipe) Close() {
 
 // p2pDial connects to a device by its 10-digit ID through public brokers and
 // returns an authenticated-ready MDP channel running over a WebRTC data channel.
-func p2pDial(ctx context.Context, id string, brokers []string, ice webrtc.Configuration, name string) (*p2pDialResult, error) {
+func p2pDial(ctx context.Context, id string, brokers []string, ice webrtc.Configuration, name string, prepare ...func(*webrtc.PeerConnection)) (*p2pDialResult, error) {
 	f := &fanoutPipe{id: id, target: "mydesk/v1/h/" + id, in: make(chan fanIn, 16)}
 	rand.Read(f.sid[:])
 	rb := make([]byte, 16)
@@ -189,6 +189,9 @@ func p2pDial(ctx context.Context, id string, brokers []string, ice webrtc.Config
 	}
 	opened := make(chan struct{})
 	dc.OnOpen(func() { close(opened) })
+	for _, f := range prepare {
+		f(pc) // e.g. add the media the viewer wants to receive
+	}
 	offer, err := pc.CreateOffer(nil)
 	if err != nil {
 		pc.Close()
