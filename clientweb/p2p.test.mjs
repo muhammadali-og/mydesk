@@ -113,3 +113,24 @@ assert.throws(() => encodeVarint(268435456));
 // limits
 assert.throws(() => new MqttParser().push(Uint8Array.of(0x30, 0xff, 0xff, 0xff, 0xff, 0x01)));          // varint too long
 assert.throws(() => new MqttParser().push(Uint8Array.of(0x30, 0x81, 0x80, 0x40)), /too large/);   // 1 MiB + 1
+
+// signalling over public brokers: injected records are ignored, on a direct channel they still end it
+{
+  const { MdpChannel, INNER_JSON } = await import('./mdp.js');
+  const key = async (use) => crypto.subtle.importKey('raw', new Uint8Array(32).fill(7), 'AES-GCM', false, [use]);
+  for (const open of [true, false]) {
+    const ws = Object.assign(new EventTarget(), { public: open, sent: [], send(r) { this.sent.push(r); }, close() {} });
+    const inject = (rec) => ws.dispatchEvent(Object.assign(new Event('message'), { data: rec.slice().buffer }));
+    const ch = new MdpChannel(ws, await key('encrypt'), await key('decrypt'));
+    let got = 0, closed = false;
+    ch.onmessage = () => { got++; };
+    ch.onclose = () => { closed = true; };
+    await ch.send(INNER_JSON, Uint8Array.of(1, 2, 3));
+    const good = ws.sent[0], bad = good.slice(), late = good.slice();
+    bad[12] ^= 1; late[8] = 9;
+    for (const r of [bad, late, rnd(5), good]) inject(r);
+    await new Promise((r) => { setTimeout(r, 50); });
+    assert.deepEqual([got, closed], open ? [1, false] : [0, true]);
+  }
+}
+console.log('injected records: passed');

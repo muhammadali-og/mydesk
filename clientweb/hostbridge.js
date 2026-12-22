@@ -36,7 +36,7 @@ export function onlineStatus(state) {
   const srv = s.server || {};
   const p2p = s.p2p || {};
   const on = Number(p2p.brokers) || 0, total = Number(p2p.total) || 0;
-  if (on > 0) return { kind: 'ok', text: 'Online · ' + on + '/' + total + ' brokers' };
+  if (on > 0) return { kind: 'ok', text: 'Online' };
   if (srv.connected) return { kind: 'ok', text: 'Online' };
   if (total > 0 && !srv.error) return { kind: 'warn', text: 'Connecting…' };
   return { kind: 'bad', text: 'Offline' };
@@ -62,10 +62,24 @@ export function validatePassword(pw, confirm) {
   return '';
 }
 
+/** Typed text -> a support code (PROTOCOL_V2 B3d), or '' when it isn't one. Passwords have 10 characters or more. */
+export function supportCodeOf(text) {
+  const s = String(text == null ? '' : text);
+  const code = s.replace(/[\s-]/g, '').toUpperCase();
+  return s.trim().length < MIN_PASSWORD && /^[A-HJKMNP-Z2-9]{8}$/.test(code) ? code : '';
+}
+export const fmtSupportCode = (code) => code.slice(0, 4) + '-' + code.slice(4);
+
+/** Settings: end a session without activity (idle_minutes). */
+export const IDLE_CHOICES = [
+  { days: 0, label: 'Never' }, { days: 5, label: '5 minutes' }, { days: 15, label: '15 minutes' },
+  { days: 30, label: '30 minutes' }, { days: 60, label: '1 hour' }, { days: 240, label: '4 hours' },
+];
+
 // ---------------------------------------------------------------- trusted devices (PROTOCOL_V2 B3b)
 /** Accept-dialog choices. trust_days: 0 = don't trust, -1 = no expiry. */
 export const TRUST_REQUEST_CHOICES = [
-  { days: 0, label: "Don't trust" }, { days: 1, label: '1 day' }, { days: 7, label: '7 days' },
+  { days: 0, label: 'No, ask me each time' }, { days: 1, label: '1 day' }, { days: 7, label: '7 days' },
   { days: 30, label: '30 days' }, { days: -1, label: 'Always' },
 ];
 /** Session-card choices ("Trust this device…"): 0 is not allowed there. */
@@ -160,6 +174,7 @@ export function viewModel(raw) {
       perm: permOf(x.perm),
       deviceId: deviceIdOf(x.device_id),
       trustedUntil: unixOrNull(x.trusted_until),          // null = not trusted, 0 = no expiry
+      offer: x.offer && deviceIdOf(x.offer.id) && supportCodeOf(x.offer.code) ? { id: String(x.offer.id), code: supportCodeOf(x.offer.code) } : null,
     }));
   const tr = s.trust && typeof s.trust === 'object' ? s.trust : null;
   const rd = Number(tr && tr.remember_days);
@@ -187,6 +202,8 @@ export function viewModel(raw) {
         ts: Number(h.ts) || 0, mode: str(h.mode), viewOnly: !!h.view_only,
       };
     });
+  const obj = (v) => (v && typeof v === 'object' ? v : null);
+  const totp = obj(s.totp), sup = obj(s.support);
   const up = s.update && typeof s.update === 'object' && /^\d+\.\d+\.\d+$/.test(str(s.update.version)) ? s.update : null;
   return {
     version: str(s.version),
@@ -200,6 +217,13 @@ export function viewModel(raw) {
     serverError: str(srv.error),
     passwordSet: !!s.password_set,
     interactive: s.interactive !== false,
+    // null = this host doesn't know the setting
+    idleMinutes: typeof s.idle_minutes === 'number' ? s.idle_minutes : null,
+    folders: Array.isArray(s.folders) ? s.folders.filter((x) => typeof x === 'string') : null,   // null = this host has no such setting
+    audio: typeof s.audio === 'boolean' ? s.audio : null,
+    lockOnEnd: typeof s.lock_on_end === 'boolean' ? s.lock_on_end : null,
+    totp: totp && { enabled: !!totp.enabled, backupLeft: Number(totp.backup_left) || 0 },
+    support: sup && { code: supportCodeOf(sup.code), expiresIn: Math.max(0, Number(sup.expires_in) || 0) },
     managed: !!s.managed,
     lanUrls: lan.enabled && Array.isArray(lan.urls) ? lan.urls.filter((u) => typeof u === 'string') : [],
     pending, sessions, history, trust, trusted,
@@ -245,6 +269,8 @@ export function desktopBridge(fetchFn) {
     sendChat: (sid, text) => api('POST', '/chat', { sid, text }),
     setPassword: (password) => api('POST', '/password', { password }),
     saveSettings: (obj) => api('POST', '/settings', obj),
+    totp: (action, code) => api('POST', '/totp', { action, code: code || '' }),
+    support: (on) => api('POST', '/support', { on: !!on }),
     respond: (rid, action, trustDays) => api('POST', '/pending/' + encodeURIComponent(rid), { action, trust_days: normTrustDays(trustDays) }),
     setPerm: (sid, perm) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/perm', perm),
     disconnect: (sid, untrust) => api('POST', '/sessions/' + encodeURIComponent(sid) + '/disconnect', { untrust: !!untrust }),
@@ -256,6 +282,8 @@ export function desktopBridge(fetchFn) {
     clearHistory: () => api('POST', '/history/clear', {}),
     setKeyCapture: (on) => api('POST', '/keycapture', { on: !!on }),
     openUpdate: () => api('POST', '/update/open', {}),   // the host opens the release page itself; the window never navigates
+    installUpdate: () => api('POST', '/update/install', {}),
+    wake: (mac) => api('POST', '/wake', { mac }),
   };
 }
 
@@ -274,6 +302,8 @@ export function androidBridge(native) {
     sendChat: (sid, text) => call('sendChat', { sid, text }),
     setPassword: (password) => call('setPassword', { password }),
     saveSettings: (obj) => call('saveSettings', obj),
+    totp: (action, code) => call('totp', { action, code: code || '' }),
+    support: (on) => call('support', { on: !!on }),
     respond: (rid, action, trustDays) => call('respond', { rid, action, trust_days: normTrustDays(trustDays) }),
     setPerm: (sid, perm) => call('setPerm', { sid, perm }),
     disconnect: (sid, untrust) => call('disconnect', { sid, untrust: !!untrust }),
@@ -285,6 +315,9 @@ export function androidBridge(native) {
     setHosting: (on) => call('setHosting', { on: !!on }),
     requestBatteryExemption: () => call('requestBatteryExemption', {}),
     setCaptureMode: (mode) => call('setCaptureMode', { mode: mode === 'always' ? 'always' : 'connect' }),
+    wake: (mac) => call('wake', { mac }),
+    pickFolder: () => call('pickFolder', {}),
+    removeFolder: (name) => call('removeFolder', { name }),
     setImmersive: (on) => call('setImmersive', { on: !!on }),
     clearHistory: () => call('clearHistory', {}),
     /** Subscribe to push events from the native side. Returns an unsubscribe function. */

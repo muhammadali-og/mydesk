@@ -43,6 +43,9 @@ class ScreenCapturer(ctx: Context) : ScreenSource, JpegEncoder {
     @Volatile var onStopped: (() -> Unit)? = null
     val active: Boolean get() = synchronized(lock) { projection != null }
 
+    /** Runs [block] with the running projection (playback capture shares it); null without one. */
+    fun <T> withProjection(block: (MediaProjection) -> T): T? = synchronized(lock) { projection?.let(block) }
+
     init { computeSize() }
 
     private val projCb = object : MediaProjection.Callback() {

@@ -42,7 +42,7 @@ func guiMode(headless, background, minimized bool, nflag, narg int) bool {
 }
 
 // guiEntryHTML is what "/" returns: the app lives under /app/.
-const guiEntryHTML = `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/app/"><title>MyDesk</title><body style="background:#0e1116">`
+const guiEntryHTML = `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/app/"><title>MyDesk</title><body style="background:#03091b">`
 
 // wailsHandler wraps the local UI for Wails' asset server (see file comment).
 func wailsHandler(u *localUI) http.Handler {
@@ -180,7 +180,7 @@ func runGUI(ctx context.Context, srv *server, ui *localUI, startHidden bool,
 		MinWidth:                         800,
 		MinHeight:                        560,
 		StartHidden:                      startHidden,
-		BackgroundColour:                 &wailsopts.RGBA{R: 14, G: 17, B: 22, A: 255},
+		BackgroundColour:                 &wailsopts.RGBA{R: 3, G: 9, B: 27, A: 255},
 		AssetServer:                      &assetserver.Options{Handler: wailsHandler(ui)},
 		OnStartup:                        func(c context.Context) { a.ctx = c },
 		OnBeforeClose: func(c context.Context) (prevent bool) {

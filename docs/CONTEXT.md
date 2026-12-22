@@ -5,7 +5,7 @@ Last updated 2026-12-21. Purpose: let a fresh session (after compaction) continu
 ## What MyDesk is
 The user's own AnyDesk-style remote desktop, **free and serverless**. Devices find each other by a **10-digit ID** through free public MQTT brokers, then connect **directly with WebRTC**. Everything is **end-to-end encrypted** (MDP). Repo: https://github.com/muhammadali-og/mydesk (public, branch `main`). Web app: https://muhammadali-og.github.io/mydesk/ (GitHub Pages; `.github/workflows/pages.yml` publishes `clientweb/` on push).
 
-Status (2026-12-21): **v3.1.0 released** (Windows installer + exes, signed Android APK, relay servers) at https://github.com/muhammadali-og/mydesk/releases. Every ROADMAP tier 1 item is done (#5 video on Windows and Android, #3 restart, #4 privacy, #7 key at rest, #8 update check). PRs #1-#8 are merged into `main`. Next: the Tier 2 items in `docs/ROADMAP.md` and the open issues in the newest progress-log entry.
+Status (2026-12-21): **v3.2.0** (Windows installer + exes, signed Android APK, relay servers) at https://github.com/muhammadali-og/mydesk/releases. ROADMAP tier 1 is done, tier 2 is done except #17 (code signing needs the owner to apply at SignPath), and the worthwhile tier 3 items are done. Next: the "Not tested" list in the newest progress-log entry, then the open security follow-ups in `docs/ROADMAP.md`.
 
 ## Components and key files
 | Area | Path | Notes |
@@ -89,12 +89,39 @@ Status (2026-12-21): **v3.1.0 released** (Windows installer + exes, signed Andro
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-21 (night), v3.2.0: tier 2, tier 3 and a new look:**
+  * **Messages and permissions:** PROTOCOL_V2 B3d (support codes), B3c (two-step codes) and B4a (everything else).
+  * **Where things are:**
+    | Feature | Windows host | Android host | Viewer |
+    |---|---|---|---|
+    | Two-step codes, weak passwords | `totp.go`, `password.go` | `Totp.kt`, `WeakPassword.kt` | `app.js` (sign-in), `host.js` (setup) |
+    | Support code, switch sides | `support.go` | `SupportCode.kt`, `Session.kt` | `host.js`, `app.js switchSides` |
+    | Sound (Opus) | `audio_windows.go` | `Sound.kt` (playback capture; the microphone is never read) | `p2p.js`, `app.js applySound` |
+    | Clipboard pictures and files, drop to upload | `clipfiles*.go`, `fsproto.go` (`@clipboard`, `@downloads`) | drop to upload only | `clipsync.js`, `files.js` |
+    | Pointer strokes | `draw_windows.go` | `DrawBoard` in `Extras.kt` | `viewer.js` |
+    | Wake-on-LAN | `wake.go` | `Wake` in `Extras.kt` | `wake.js`, `book.js` (`macs`) |
+    | Power, system info | `service_windows.go`, `sysinfo_windows.go` | `Device.kt` (info only) | `app.js` (`p-power`, `p-system`) |
+    | Files | `fsproto.go` | `Files.kt`, `SafStore` in `Device.kt` | `files.js`, `host.js` (shared folders) |
+    | One-click update | `update.go` (SHA-256 from the release) | none | `host.js` |
+  * **Look (`clientweb/style.css`, `icons.js`):** Hallmark theme Midnight, stamped in the first lines. Colours, sizes and spacing are tokens in `:root`; they are hex because older Android WebViews can't read oklch. System fonts on purpose: the app must work offline and ask no third party. The home screen lists used devices, online first. The session toolbar is grouped; one panel shows at a time.
+  * **Reviews (Opus):** design, 8 findings, all fixed. Security, no critical ones; 2 medium and 4 low, all fixed:
+    * A view-only viewer could read the support code off the screen. No code can be made during a session now, and any new session ends one.
+    * In service mode a viewer could click the "create a code" box and the plain accept box. Remote input and capture pause while either shows.
+    * Turning two-step codes on or off signs LAN page logins out; taking Clipboard away stops a running clipboard transfer; 50 wrong support codes instead of 5 end a code; a late clipboard answer no longer replaces the viewer's clipboard.
+  * **Tested live** (browser pane and `-profile` hosts on one laptop): PC to PC both ways, two viewers at once with different permissions, switch sides, request dialog, files, drop to upload, sound, pointer, system info, two-step and support-code sign-in, all screens at 1280 and 375 px.
+  * **Tested live on the Android 15 emulator** (signed 3.2.0 APK installed over 3.1.0, ID and address book kept):
+    * **PC to phone:** `MYDESK_DIAL_ID=<id> MYDESK_DIAL_CODE=<code> go test -tags public -run DialSupport -v .` offers video and sound tracks like a real viewer: support-code sign-in, VP8 picture, Opus packets, a file both ways in the shared folder, system info.
+    * **Phone to PC:** password sign-in, picture, toolbar, System and Files panels, Disconnect.
+    * **Bugs this found, both fixed:** every read of `pc.transceivers` disposes the objects of the last read, so a viewer that offered video and sound could not connect to a phone at all; and an app updated with sharing already on never asked for the sound permission (now asked when it is opened from its icon).
+    * A **browser on this PC can't reach the emulator** (it hides its local address, the emulator is behind its own NAT); use the Go dialer. Whether captured sound is audible on a real phone is not checked.
+  * **Not tested, needs real devices or service mode:** Wake-on-LAN on a sleeping PC; restart, sign out and shut down; the one-click update (first possible from 3.2.0 to the next version); clipboard between two PCs; Win and Alt+F4 keys on a real keyboard; idle end and lock on end in a live session; sound, support code and clipboard files in service mode; a real phone.
+  * **Known:** a phone or PC trusted before v3.2.0 without the Files permission must be trusted again to reach an Android phone's files. A device shows a different ID in requests than on its own Home screen: viewers have one key per host, by design.
 * **2026-12-21 (later), after v3.1.0: remote shortcuts, security review, feature tour:**
   * **Win+V opened the viewer PC's own clipboard (user report).** Windows acts on Win, Alt+Tab, Alt/Ctrl+Esc before any window. Fix:
     * `host/keyhook_windows.go`: a low-level keyboard hook. While the viewer says its session has the keyboard (`POST /ui/api/keycapture`, sent on stage focus and blur, not in view-only) **and** a window whose title starts with "MyDesk" is in front, it swallows those keys and re-sends them as F24/F23/F22. `viewer.js` maps them back to Meta/Tab/Escape.
     * Works in the Wails window and in the service-mode Edge app window (the helper serves that window's API). In a plain browser, fullscreen now calls `navigator.keyboard.lock()`.
     * Unit-tested only: injected keys are ignored by design, so it **needs a real-keyboard test**.
-    * Not covered: Alt+F4 still closes the local window.
+    * Alt+F4 followed in v3.2.0 (sent as F21).
   * **Security review (Opus, whole repo).**
     * Nothing critical. Fixed: network/UNC paths in remote Files, stuck keys after a session ends, the password hash encrypted at rest (`pass_hash_dpapi`, migrated on start), secrets scoped to the APK step.
     * The rest is listed under ROADMAP "Security follow-ups (2026-12-21)".

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,6 +67,16 @@ type clientMsg struct {
 	Dir  string `json:"dir"`
 	Name string `json:"name"`
 	Size int64  `json:"size"`
+	More bool   `json:"more"` // clipboard: more files of the same group follow
+	// pointer strokes, wake
+	P     [][2]float64 `json:"p"`
+	C     int          `json:"c"`
+	New   bool         `json:"new"`
+	Clear bool         `json:"clear"`
+	MAC   string       `json:"mac"`
+	// switch sides: the viewer's own ID and a support code for it
+	ID   string `json:"id"`
+	Code string `json:"code"`
 }
 
 // ---------- transports ----------
@@ -82,6 +93,8 @@ type transport interface {
 	// VideoFeedback: did the receiver ask for a key frame since the last
 	// call, and its estimated bandwidth in bits/s (0 = not known yet).
 	VideoFeedback() (key bool, bitrate int)
+	// SendAudio sends one 20 ms Opus packet on the WebRTC audio track (audio.go).
+	SendAudio(ctx context.Context, ts uint32, pkt []byte) error
 	Close()
 }
 
@@ -113,6 +126,9 @@ func (t wsTransport) SendFrame(ctx context.Context, f []byte) error {
 
 func (t wsTransport) SendVideo(context.Context, []byte) error { return errNoVideo }
 func (t wsTransport) VideoFeedback() (bool, int)              { return false, 0 }
+func (t wsTransport) SendAudio(context.Context, uint32, []byte) error {
+	return errNoAudio
+}
 func (t wsTransport) SendChunk(context.Context, uint32, []byte) error {
 	return errors.New("file chunks are not supported on the LAN transport")
 }
@@ -146,6 +162,12 @@ func (t mdpTransport) VideoFeedback() (bool, int) {
 	}
 	return t.ch.video.feedback()
 }
+func (t mdpTransport) SendAudio(_ context.Context, ts uint32, pkt []byte) error {
+	if t.ch.audio == nil {
+		return errNoAudio
+	}
+	return t.ch.audio.writeAudio(ts, pkt)
+}
 func (t mdpTransport) Close() { t.ch.pipe.Close() }
 
 // ---------- session ----------
@@ -157,6 +179,7 @@ type sessionInfo struct {
 	Perm  perms
 	Mode  string      `json:"mode,omitempty"`  // how it signed in: password, interactive, trusted, resume ("" on the LAN page)
 	Video bool        `json:"video,omitempty"` // the connection carries a WebRTC video track for the screen
+	Audio bool        `json:"audio,omitempty"` // ... and one for its sound
 	link  *resumeLink // resume ticket issued for this session; nil when not offered
 
 	// Service mode: the verified device as the pipe's session-open message
@@ -191,8 +214,14 @@ type session struct {
 	ackCh    chan struct{}
 	reconfig chan struct{}
 	forceKey atomic.Bool
-	noVideo  atomic.Bool // the viewer can't show the video track, or the encoder failed: JPEG frames
-	normal   atomic.Bool // ended on purpose (bye, host user): the resume ticket dies with it
+	noVideo  atomic.Bool  // the viewer can't show the video track, or the encoder failed: JPEG frames
+	normal   atomic.Bool  // ended on purpose (bye, host user): the resume ticket dies with it
+	byHost   atomic.Bool  // ended by the person at the PC
+	active   atomic.Int64 // unix time of the viewer's last activity (idle timeout)
+
+	audioMu   sync.Mutex
+	audioStop context.CancelFunc // sound is being sent
+	audioDone chan struct{}      // closed when the last sender finished
 
 	trustMu   sync.Mutex // serializes trust updates to the viewer (pushTrust)
 	pvMu      sync.Mutex // orders privacy on/off against permission changes and the session's end
@@ -200,6 +229,9 @@ type session struct {
 	trustSent int64      // last trust state the viewer was told; -1 = not trusted
 
 	fs       fsState
+	clip     clipState
+	lastWake time.Time // read loop only
+	offer    atomic.Pointer[switchOffer]
 	fsMu     sync.Mutex
 	fsw      fsWorker // service mode: impersonates the signed-in user
 	fsClosed bool     // closeFS ran: no file operation may run any more
@@ -301,8 +333,13 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 		s.logf("resume: session for %s (%s) not started (ticket used or grant revoked)", info.Name, info.IP)
 		return
 	}
+	defer s.lockOnEnd(ss) // after removeSession: another session keeps the PC unlocked
 	s.addSession(ss)
 	defer s.removeSession(ss)
+	if info.Mode == "support" {
+		s.support.clear() // used: the helper's window stops showing it too
+	}
+	go ss.idleLoop()
 	if f := s.onConnect.Load(); f != nil {
 		if title, text, ok := connectNotice(info); ok {
 			go (*f)(title, text)
@@ -315,6 +352,7 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 	// timeout, resume takeover) leaves the ticket usable for a while.
 	defer func() { s.resume.ended(info.link, ss.normal.Load(), ss.permissions()) }()
 	defer ss.closeFS()
+	defer drawExpire(ss)
 	s.logf("session start: %s (%s) perm=%+v", info.Name, info.IP, info.Perm)
 	defer s.logf("session end: %s (%s)", info.Name, info.IP)
 	go ss.readLoop()
@@ -332,9 +370,15 @@ func (ss *session) revokeGrant() {
 // disconnectByHost is the PC user's Disconnect. The grant is revoked before
 // the bye goes out: a slow or dead link must not leave a window for a resume.
 func (ss *session) disconnectByHost() {
+	ss.byHost.Store(true)
+	ss.end("disconnected by the PC user")
+}
+
+// end closes the session for good, telling the viewer why.
+func (ss *session) end(reason string) {
 	ss.revokeGrant()
 	wctx, cancel := context.WithTimeout(ss.ctx, 2*time.Second)
-	ss.tr.SendJSON(wctx, map[string]string{"t": "bye", "reason": "disconnected by the PC user"})
+	ss.tr.SendJSON(wctx, map[string]string{"t": "bye", "reason": reason})
 	cancel()
 	ss.stop()
 }
@@ -394,6 +438,7 @@ func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 		ss.mu.Unlock()
 		return false
 	}
+	lostClip := ss.perm.Clipboard && !p.Clipboard
 	ss.perm = p
 	ss.mu.Unlock()
 	if !p.Input {
@@ -403,7 +448,7 @@ func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 		ss.pvMu.Unlock()
 		ss.sendJSON(map[string]any{"t": "privacy", "on": false})
 	}
-	if !p.Files {
+	if !p.Files || lostClip { // a clipboard transfer may be running
 		ss.fsExisting(ss.fs.cleanup) // stop running downloads, delete partial uploads
 	}
 	ss.sendJSON(map[string]any{"t": "perm", "perm": ss.permissions()})
@@ -424,6 +469,9 @@ func (ss *session) readLoop() {
 		if err != nil || ss.ctx.Err() != nil {
 			return
 		}
+		if inner == innerChunk {
+			ss.touch()
+		}
 		switch inner {
 		case innerJSON:
 			var m clientMsg
@@ -439,9 +487,13 @@ func (ss *session) readLoop() {
 var inputMsgs = map[string]bool{
 	"mm": true, "md": true, "mu": true, "click": true, "wh": true, "text": true,
 	"key": true, "kd": true, "ku": true, "combo": true, "action": true, "privacy": true,
+	"draw": true, "wake": true,
 }
 
 func (ss *session) handle(m *clientMsg) {
+	if m.T != "ack" && m.T != "refresh" && m.T != "novideo" && m.T != "audio" { // those come from the viewer app, not its user
+		ss.touch()
+	}
 	switch m.T {
 	case "ack":
 		if ss.inFlight.Add(-1) < 0 {
@@ -479,6 +531,12 @@ func (ss *session) handle(m *clientMsg) {
 	case "novideo": // the viewer got no picture from the video track
 		ss.videoOff()
 		return
+	case "audio":
+		ss.setAudio(m.On)
+		return
+	case "sysinfo":
+		ss.sendJSON(map[string]any{"t": "sysinfo", "items": sysInfo()})
+		return
 	case "bye":
 		ss.revokeGrant()
 		ss.stop()
@@ -490,6 +548,11 @@ func (ss *session) handle(m *clientMsg) {
 				text = text[:4000]
 			}
 			ss.srv.chat.add(ss.sid, ss.info.Name, "remote", string(text))
+		}
+		return
+	case "switch":
+		if fromIDRe.MatchString(m.ID) && supportCodeRe.MatchString(m.Code) {
+			ss.offer.Store(&switchOffer{ID: m.ID, Code: m.Code})
 		}
 		return
 	}
@@ -524,7 +587,15 @@ func (ss *session) handleClipboard(m *clientMsg) {
 			ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
 			return
 		}
-		ss.sendJSON(map[string]string{"t": "clip", "text": text})
+		out := map[string]any{"t": "clip", "text": text}
+		if text == "" && ss.permissions().Files {
+			_ = ss.fsDo(func() { // the files are read as the signed-in user
+				if items := ss.clipItems(); len(items) > 0 {
+					out["files"] = items
+				}
+			})
+		}
+		ss.sendJSON(out)
 		return
 	}
 	if err := setClipboardText(m.Text); err != nil {
@@ -540,8 +611,16 @@ func (ss *session) handleInput(m *clientMsg) {
 		ss.ctrlAltDel()
 		return
 	}
-	if m.T == "action" && m.A == "restart" {
-		ss.restartPC()
+	if m.T == "action" && slices.Contains(powerKinds, m.A) {
+		ss.powerPC(m.A)
+		return
+	}
+	switch m.T {
+	case "draw":
+		ss.draw(m)
+		return
+	case "wake":
+		ss.wake(m.MAC)
 		return
 	}
 	if m.T == "privacy" {
@@ -611,17 +690,37 @@ func (ss *session) setPrivacy(on bool) {
 	ss.sendJSON(map[string]any{"t": "privacy", "on": on})
 }
 
-// restartPC needs service mode: only the service is sure to come back after
-// the restart, before anyone signs in. The hello offers it only then.
-func (ss *session) restartPC() {
-	if ss.srv.restart == nil {
-		ss.sendJSON(map[string]string{"t": "error", "msg": "Restart needs MyDesk's service mode on this PC"})
+var powerKinds = []string{"restart", "signout", "shutdown"}
+
+// powerPC needs service mode: only the service is still there after a restart
+// or sign-out, before anyone signs in. The hello offers it only then.
+func (ss *session) powerPC(kind string) {
+	if ss.srv.power == nil {
+		ss.sendJSON(map[string]string{"t": "error", "msg": "This needs MyDesk's service mode on the PC"})
 		return
 	}
-	ss.srv.logf("restart requested by %s (%s)", ss.info.Name, ss.info.IP)
-	if err := ss.srv.restart(); err != nil {
-		ss.sendJSON(map[string]string{"t": "error", "msg": "Restart failed: " + err.Error()})
+	ss.srv.logf("%s requested by %s (%s)", kind, ss.info.Name, ss.info.IP)
+	if err := ss.srv.power(kind); err != nil {
+		ss.sendJSON(map[string]string{"t": "error", "msg": "That failed: " + err.Error()})
 	}
+}
+
+// draw puts a viewer's pointer strokes on this PC's screen.
+func (ss *session) draw(m *clientMsg) {
+	if m.Clear {
+		drawExpire(ss)
+		return
+	}
+	if len(m.P) == 0 || len(m.P) > 64 || m.C < 0 || m.C >= len(drawColors) {
+		return
+	}
+	mon := ss.currentMon()
+	pts := make([][2]int32, len(m.P))
+	for i, p := range m.P {
+		x, y := toScreen(mon, p[0], p[1])
+		pts[i] = [2]int32{int32(x), int32(y)}
+	}
+	drawPoints(ss, m.C, m.New, pts)
 }
 
 func (ss *session) trackHeld(k any, down bool) {
@@ -805,10 +904,15 @@ func (ss *session) captureLoop() {
 			}
 		}
 		p := ss.permissions()
+		power := []string{}
+		if ss.srv.power != nil {
+			power = powerKinds
+		}
 		ss.sendJSON(map[string]any{
 			"t": "hello", "host": ss.srv.deviceName(), "monitors": mons, "monitor": st.Monitor,
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
-			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "restart": ss.srv.restart != nil, "privacy": privacySupported(),
+			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "clipfiles": true, "downloads": true, "switch": true, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.power != nil, "power": power,
+			"draw": true, "sysinfo": true, "wake": true, "macs": ownMACs(), "privacy": privacySupported(),
 		})
 		return nil
 	}

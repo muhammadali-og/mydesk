@@ -54,6 +54,26 @@ class MainActivity : AppCompatActivity() {
         AppCore.fire("changed")
     }
     private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private var askingSound = false
+    private var captureAfterSound = false
+    private val soundPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        askingSound = false
+        if (captureAfterSound) {
+            captureAfterSound = false
+            requestCapture()
+        }
+        AppCore.fire("changed")
+    }
+    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) AppCore.io.execute {
+            try {
+                AppCore.folders.add(uri)
+                AppCore.host.foldersChanged()
+            } catch (e: Exception) {
+                android.util.Log.w("MyDesk", "folder: ${e.message}")
+            }
+        }
+    }
     private val chooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val cb = chooserCb
         chooserCb = null
@@ -70,7 +90,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val root = FrameLayout(this)
         web = WebView(this)
-        web.setBackgroundColor(0xFF0E1116.toInt())
+        web.setBackgroundColor(0xFF03091B.toInt())
         root.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
@@ -160,6 +180,8 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+        // opened from its icon with sharing already on, e.g. after an update from a version without sound
+        else if (savedInstanceState == null && intent.hasCategory(Intent.CATEGORY_LAUNCHER) && AppCore.hostingEnabled) askSound()
 
         handleIntent(intent)
     }
@@ -214,6 +236,20 @@ class MainActivity : AppCompatActivity() {
             val json = JSONObject().put("type", "changed").toString()
             web.evaluateJavascript("window.__mydeskHostEvent && window.__mydeskHostEvent($json)", null)
         }, 120)
+    }
+
+    /**
+     * Asks for the permission playback capture needs, if sound is shared. Only from the owner's own taps, never
+     * on the way from a remote connection. True while the system's question is open.
+     */
+    private fun askSound(): Boolean {
+        if (askingSound) return true
+        if (Build.VERSION.SDK_INT < 29 || !AppCore.host.soundOn ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) return false
+        askingSound = true
+        soundPerm.launch(Manifest.permission.RECORD_AUDIO)
+        return true
     }
 
     fun requestCapture() {
@@ -297,10 +333,42 @@ class MainActivity : AppCompatActivity() {
                     val remember = boolArg(a, "trust_remember")
                     val rememberDays = intArg(a, "trust_remember_days")
                     if (rememberDays != null && rememberDays !in MyDeskHost.REMEMBER_DAYS) return err("invalid trust_remember_days")
+                    val idle = intArg(a, "idle_minutes")
+                    val lockOnEnd = boolArg(a, "lock_on_end")
+                    val audio = boolArg(a, "audio")
+                    if (idle != null && idle !in MyDeskHost.IDLE_CHOICES) return err(MyDeskHost.IDLE_MSG)
                     if (a.has("name")) AppCore.store.put("device_name", a.optString("name").trim().take(64).ifEmpty { null })
                     if (a.has("interactive")) host.setInteractive(a.optBoolean("interactive", true))
                     if (trustOn != null || remember != null || rememberDays != null) host.setTrustSettings(trustOn, remember, rememberDays)
+                    if (idle != null || lockOnEnd != null) host.setSessionSettings(idle, lockOnEnd)
+                    if (audio != null) {
+                        host.setSound(audio)
+                        if (audio) runOnUiThread { askSound() }
+                    }
                     AppCore.fire("changed")
+                    ok()
+                }
+                "pickFolder" -> {
+                    runOnUiThread {
+                        try { folderPicker.launch(null) } catch (e: Exception) { android.util.Log.w("MyDesk", "picker: ${e.message}") }
+                    }
+                    ok()
+                }
+                "wake" -> if (com.mydesk.core.Wake.local(a.getString("mac"))) ok() else err("This phone is not on a local network.")
+                "removeFolder" -> {
+                    if (!AppCore.folders.remove(a.getString("name"))) return err("no such folder")
+                    host.foldersChanged()
+                    ok()
+                }
+                "totp" -> when (a.optString("action")) {
+                    "begin" -> host.totpBegin().toString()
+                    "enable" -> JSONObject().put("backup", org.json.JSONArray(host.totpEnable(a.optString("code")))).toString()
+                    "disable" -> { host.totpDisable(); ok() }
+                    else -> err("bad request")
+                }
+                "support" -> {
+                    if (!a.optBoolean("on")) host.cancelSupportCode()
+                    else if (!host.newSupportCode()) return err("Someone is connected. End that session first, then create a code.")
                     ok()
                 }
                 "respond" -> result(host.respond(a.getString("rid"), a.getString("action"), intArg(a, "trust_days") ?: 0))
@@ -316,14 +384,14 @@ class MainActivity : AppCompatActivity() {
                     MyDeskHost.Disconnect.UNTRUSTED -> """{"ok":true,"untrusted":true}"""
                     MyDeskHost.Disconnect.DISCONNECTED -> ok()
                 }
-                "requestCapture" -> { runOnUiThread { requestCapture() }; ok() }
+                "requestCapture" -> { runOnUiThread { if (askSound()) captureAfterSound = true else requestCapture() }; ok() }
                 "openAccessibilitySettings" -> {
                     runOnUiThread { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                     ok()
                 }
                 "setHosting" -> {
                     val on = a.optBoolean("on")
-                    runOnUiThread { setHosting(on) }
+                    runOnUiThread { setHosting(on); if (on) askSound() }
                     ok()
                 }
                 "clearHistory" -> { host.clearHistory(); AppCore.fire("changed"); ok() }

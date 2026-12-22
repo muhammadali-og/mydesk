@@ -15,6 +15,8 @@ interface RecordPipe {
     fun read(timeoutMs: Long): ByteArray
     fun write(rec: ByteArray)
     fun close()
+    /** Signalling through a public broker, where anyone can inject records. */
+    val isPublic: Boolean get() = false
 }
 
 /** Shared queue-based read side for pipes. */
@@ -70,7 +72,14 @@ class SecureChannel(@Volatile var pipe: RecordPipe, private val sendKey: ByteArr
 
     /** Next inner message (type, payload). One reader thread only. */
     fun recv(timeoutMs: Long): Pair<Int, ByteArray> {
-        val rec = pipe.read(timeoutMs)
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000
+        while (true) {
+            val rec = pipe.read(maxOf(1L, (deadline - System.nanoTime()) / 1_000_000))
+            try { return open(rec) } catch (e: ProtocolException) { if (!pipe.isPublic) throw e } // an injected record must not end the attempt
+        }
+    }
+
+    private fun open(rec: ByteArray): Pair<Int, ByteArray> {
         if (rec.size < 9 + 16 + 1 || rec[0].toInt() != Mdp.REC_SEALED) throw ProtocolException("bad record")
         if (Mdp.recordCounter(rec) != recvCtr) throw ProtocolException("out-of-order record")
         val r = Mdp.open(recvKey, recvCtr, rec) ?: throw ProtocolException("decryption failed")
@@ -87,7 +96,8 @@ class ClientHello(val eph: ByteArray, val nonce: ByteArray, val name: String)
 /** What hello.auth advertises. [device]: accepts B3b device proofs; [remember]: password sign-ins may be remembered. */
 class AuthInfo(
     val password: Boolean, val interactive: Boolean, val salt: ByteArray?, val iter: Int, val resume: Boolean = false,
-    val device: Boolean = false, val remember: Boolean = false,
+    val device: Boolean = false, val remember: Boolean = false, val totp: Boolean = false,
+    val support: SupportOffer? = null,
 )
 
 /** Host side of the handshake (PROTOCOL_V2 B1). Returns channel, transcript hash and client hello. */
@@ -114,6 +124,8 @@ fun hostHandshake(
     if (auth.resume) a.put("resume", true)
     if (auth.device) a.put("device", true).put("remember", auth.remember)
     if (auth.password && auth.salt != null) a.put("salt", Mdp.b64(auth.salt)).put("iter", auth.iter)
+    if (auth.totp) a.put("totp", true)
+    auth.support?.let { a.put("support", JSONObject().put("salt", Mdp.b64(it.salt)).put("iter", it.iter)) }
     val hh = JSONObject().put("v", 1).put("eph", Mdp.b64(ephH)).put("nonce", Mdp.b64(nonceH))
         .put("pub", Mdp.b64(id.spki)).put("name", hostName).put("id", hostId).put("sig", Mdp.b64(sig)).put("auth", a)
     pipe.write(byteArrayOf(Mdp.REC_HELLO_H.toByte()) + hh.toString().toByteArray(Charsets.UTF_8))

@@ -46,6 +46,10 @@ func main() {
 		trustSw     = flag.String("trust", "", "with -machine: trusted devices on | off")
 		trustRem    = flag.String("trust-remember", "", "with -machine: a password sign-in may ask to trust its device: on | off (default off)")
 		trustRemDay = flag.String("trust-remember-days", "", "with -machine: how long a remembered device stays trusted: 7 | 30 | 90 | 0 (no expiry)")
+		totpSw      = flag.String("totp", "", "two-step codes for the password: on (shows a QR code for your authenticator app) | off; with -machine: for the service")
+		idleMin     = flag.Int("idle-minutes", -1, "end a remote session after this many minutes without activity: 0 (never), 5, 15, 30, 60 or 240 (saved)")
+		lockEnd     = flag.String("lock-on-end", "", "lock this PC when a remote session ends: on | off (saved)")
+		soundSw     = flag.String("sound", "", "let connected devices hear this PC's sound: on | off (saved, default on)")
 		openUI      = flag.Bool("ui", false, "open the control window of the installed MyDesk service")
 		helper      = flag.Bool("service-helper", false, "internal: desktop helper started by the service")
 		pipeName    = flag.String("pipe", "", "internal: service pipe name")
@@ -179,10 +183,29 @@ func main() {
 		mustSetPassword(logger, dir, strings.TrimSpace(line))
 		fmt.Println("Password updated.")
 		return
+	case *totpSw != "":
+		if err := totpCLI(dir, *totpSw, os.Stdin, os.Stdout); err != nil {
+			fatal(nil, "%v", err)
+		}
+		return
 	}
 
 	// persistent settings given on the command line
-	settings := *serverURL != "" || *serverKey != "" || *devName != ""
+	settings := *serverURL != "" || *serverKey != "" || *devName != "" || *idleMin >= 0 || *lockEnd != "" || *soundSw != ""
+	if *idleMin >= 0 && !idleChoices[*idleMin] {
+		fatal(nil, "-idle-minutes takes 0 (never), 5, 15, 30, 60 or 240")
+	}
+	lockOn, soundOn := false, false
+	if *soundSw != "" {
+		if soundOn, err = parseOnOff("sound", *soundSw); err != nil {
+			fatal(nil, "%v", err)
+		}
+	}
+	if *lockEnd != "" {
+		if lockOn, err = parseOnOff("lock-on-end", *lockEnd); err != nil {
+			fatal(nil, "%v", err)
+		}
+	}
 	if *serverURL != "" {
 		if _, err := wsBase(*serverURL); err != nil {
 			fatal(logger, "-server: %v", err)
@@ -198,6 +221,15 @@ func main() {
 			}
 			if *devName != "" {
 				c.DeviceName = cleanName(*devName)
+			}
+			if *idleMin >= 0 {
+				c.IdleMin = *idleMin
+			}
+			if *lockEnd != "" {
+				c.LockOnEnd = lockOn
+			}
+			if *soundSw != "" {
+				c.NoAudio = !soundOn
 			}
 			return true, nil
 		})
@@ -223,7 +255,7 @@ func main() {
 	}
 	if *machine {
 		if !settings && !tc.any() {
-			fatal(nil, "-machine needs a setting: -password, -set-password, -server, -server-key, -name, "+
+			fatal(nil, "-machine needs a setting: -password, -set-password, -server, -server-key, -name, -totp, -idle-minutes, -lock-on-end, -sound, "+
 				"-trusted, -untrust, -untrust-all, -trust, -trust-remember or -trust-remember-days")
 		}
 		if settings || trustSaved {

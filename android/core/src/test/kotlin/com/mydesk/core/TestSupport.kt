@@ -82,6 +82,8 @@ class FakeStore : Store {
 class FakeUi : HostUi {
     val logs = java.util.concurrent.CopyOnWriteArrayList<String>()
     @Volatile var autoAnswer: String? = null
+    val notices = java.util.concurrent.CopyOnWriteArrayList<String>()
+    override fun notice(title: String, text: String) { notices.add("$title: $text") }
     override fun askUser(name: String, ip: String, answer: (String) -> Unit) { autoAnswer?.let(answer) }
     override fun changed() {}
     override fun log(s: String) { logs.add(s) }

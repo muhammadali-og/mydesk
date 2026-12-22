@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 )
@@ -16,9 +17,10 @@ import (
 // ctrlMsg is a control message on stream 0.
 //
 //	service -> helper: ask {rid,name,ip,device_id,trust}, status {connected,error},
-//	                   reply {rid,ok,found,error}
+//	                   reply {rid,ok,found,error}, notice {name,error}, support_code {key}
 //	helper -> service: answer {rid,action,trust_days}, sas,
-//	                   untrust {rid,key}, untrust_all {rid}, history_clear {rid}
+//	                   untrust {rid,key}, untrust_all {rid}, history_clear {rid},
+//	                   support {rid}, support_cancel {rid}
 //
 // The service is the only writer of the machine config (B3b): the helper's
 // control window may only reduce access, and does so through the service.
@@ -63,9 +65,9 @@ const sasMinGap = 2 * time.Second
 
 // svcLink is the service's connection to the current desktop helper.
 type svcLink struct {
-	srv     *server
-	sas     func() error // Ctrl+Alt+Del (SendSAS); nil in tests
-	restart func() error // restarts the PC (restartPC); nil in tests
+	srv   *server
+	sas   func() error            // Ctrl+Alt+Del (SendSAS); nil in tests
+	power func(kind string) error // powerPC; nil in tests
 
 	mu      sync.Mutex
 	pc      *pipeConn
@@ -116,15 +118,15 @@ func (l *svcLink) handleCtrl(pc *pipeConn, b []byte) {
 			default:
 			}
 		}
-	case "untrust", "untrust_all", "history_clear":
+	case "untrust", "untrust_all", "history_clear", "support", "support_cancel":
 		if m.Rid != "" {
 			go l.configOp(pc, m)
 		}
-	case "restart": // a remote session with control asked; the helper pipe is SYSTEM-only
-		if l.restart != nil {
+	case "power": // a remote session with control asked; the helper pipe is SYSTEM-only
+		if l.power != nil && slices.Contains(powerKinds, m.Action) {
 			go func() {
-				if err := l.restart(); err != nil {
-					l.srv.logf("restart: %v", err)
+				if err := l.power(m.Action); err != nil {
+					l.srv.logf("%s: %v", m.Action, err)
 				}
 			}()
 		}
@@ -148,7 +150,8 @@ func (l *svcLink) handleCtrl(pc *pipeConn, b []byte) {
 }
 
 // configOp performs a config change the helper's control window asked for.
-// Only reductions exist here: removing trust, clearing the history.
+// Only reductions exist here (removing trust, clearing the history), except
+// for a support code, which the PC user confirmed in the helper's own prompt.
 func (l *svcLink) configOp(pc *pipeConn, m ctrlMsg) {
 	r := ctrlMsg{T: "reply", Rid: m.Rid}
 	var err error
@@ -161,6 +164,14 @@ func (l *svcLink) configOp(pc *pipeConn, m ctrlMsg) {
 		r.Found, err = l.srv.removeTrusted(m.Key)
 	case "untrust_all":
 		err = l.srv.clearTrusted()
+	case "support":
+		var code string
+		if code, _, err = l.srv.support.issue(l.srv.auth.now()); err == nil {
+			l.srv.logf("support code created")
+			err = pc.sendCtrl(ctrlMsg{T: "support_code", Key: code})
+		}
+	case "support_cancel":
+		l.srv.support.clear()
 	case "history_clear":
 		if err = l.srv.clearHistory(); err == nil {
 			l.srv.logf("connection history cleared from the control window")
@@ -181,6 +192,13 @@ func validTrustDays(d int) bool {
 	}
 	_, err := trustUntil(d, time.Time{})
 	return err == nil
+}
+
+// notice shows a notification through the helper (server.noticeHook).
+func (l *svcLink) notice(title, text string) {
+	if pc := l.current(); pc != nil {
+		_ = pc.sendCtrl(ctrlMsg{T: "notice", Name: title, Error: text})
+	}
 }
 
 // ask lets the helper show the "incoming connection" prompt to the PC user.
@@ -267,7 +285,7 @@ func (l *svcLink) forward(ctx context.Context, ch rawChannel, info sessionInfo) 
 			if err != nil {
 				return
 			}
-			if inner == innerVideo || inner == innerVideoCtl {
+			if inner == innerVideo || inner == innerVideoCtl || inner == innerAudio {
 				continue // pipe-only types: a client must not forge them
 			}
 			if st.send(inner, data) != nil {
@@ -278,6 +296,10 @@ func (l *svcLink) forward(ctx context.Context, ch rawChannel, info sessionInfo) 
 	var video videoWriter
 	if vc, ok := ch.(interface{ videoSink() videoWriter }); ok {
 		video = vc.videoSink()
+	}
+	var audio audioWriter
+	if ac, ok := ch.(interface{ audioSink() audioWriter }); ok {
+		audio = ac.audioSink()
 	}
 	if video != nil {
 		go func() { // the track's feedback, also while the screen is still
@@ -313,6 +335,12 @@ func (l *svcLink) forward(ctx context.Context, ch rawChannel, info sessionInfo) 
 		}
 		if inner == innerVideo { // the screen goes on the WebRTC track
 			if video != nil && video.write(data) != nil {
+				return
+			}
+			continue
+		}
+		if inner == innerAudio {
+			if audio != nil && len(data) > 4 && audio.writeAudio(binary.LittleEndian.Uint32(data), data[4:]) != nil {
 				return
 			}
 			continue
@@ -459,6 +487,10 @@ func serveHelperConn(ctx context.Context, srv *server, pc *pipeConn) error {
 			}()
 		case "reply":
 			ops.deliver(m)
+		case "support_code":
+			srv.support.show(m.Key, srv.auth.now().Add(supportCodeTTL))
+		case "notice":
+			srv.notice(m.Name, m.Error)
 		case "status":
 			if srv.rv != nil {
 				srv.rv.setStatus(m.Connected, m.Error)
@@ -467,7 +499,7 @@ func serveHelperConn(ctx context.Context, srv *server, pc *pipeConn) error {
 		}
 	}
 	srv.sas = func() error { return pc.sendCtrl(ctrlMsg{T: "sas"}) }
-	srv.restart = func() error { return pc.sendCtrl(ctrlMsg{T: "restart"}) }
+	srv.power = func(kind string) error { return pc.sendCtrl(ctrlMsg{T: "power", Action: kind}) }
 	srv.setServiceOp(ops.do)
 	return pc.run()
 }

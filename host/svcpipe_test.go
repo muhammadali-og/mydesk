@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -571,6 +572,17 @@ type fakeVideoChannel struct {
 	v *fakeVideo
 }
 
+type fakeAudio chan string
+
+func (f fakeAudio) writeAudio(ts uint32, pkt []byte) error {
+	f <- fmt.Sprintf("%d %s", ts, pkt)
+	return nil
+}
+
+func (f fakeVideoChannel) audioSink() audioWriter { return fakeAudio(audioGot) }
+
+var audioGot = make(chan string, 4)
+
 func (f fakeVideoChannel) videoSink() videoWriter { return f.v }
 
 // Service mode: the helper's H.264 goes to the service's WebRTC track, the
@@ -587,6 +599,7 @@ func TestSvcLinkForwardVideo(t *testing.T) {
 
 	ch.in <- pipeMsg{innerVideoCtl, []byte{1, 0xff, 0xff, 0xff, 0x7f}} // forged by the client
 	ch.in <- pipeMsg{innerVideo, []byte("12345678forged")}
+	ch.in <- pipeMsg{innerAudio, []byte("1234forged")}
 	ch.in <- pipeMsg{innerJSON, []byte(`{"t":"mm"}`)}
 	if inner, _, err := recvT(t, hs); err != nil || inner != innerJSON {
 		t.Fatalf("helper got inner %d (%v); pipe-only types from a client must be dropped", inner, err)
@@ -595,6 +608,17 @@ func TestSvcLinkForwardVideo(t *testing.T) {
 	// delivered, it would have been applied before the JSON above.
 	if hs.vkey.Load() || hs.vbr.Load() != 0 {
 		t.Fatalf("forged feedback reached the helper: key=%v br=%d", hs.vkey.Load(), hs.vbr.Load())
+	}
+	if err := hs.SendAudio(context.Background(), 960, []byte("OP")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-audioGot:
+		if got != "960 OP" {
+			t.Fatalf("sound track got %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("sound not forwarded to the track")
 	}
 	if err := hs.SendVideo(context.Background(), []byte("AU1")); err != nil {
 		t.Fatal(err)

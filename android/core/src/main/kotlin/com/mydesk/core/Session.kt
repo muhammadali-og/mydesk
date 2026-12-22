@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class SessionInfo(
     val name: String, val ip: String, val perm: Perm, val grant: Grant = Grant(name), val resumed: Boolean = false,
-    val video: VideoOut? = null,
+    val video: VideoOut? = null, val sound: SoundOut? = null,
 )
 
 /**
@@ -45,6 +45,16 @@ class Session internal constructor(
     /** Marks a polite end (no resume). */
     fun markNormalEnd() { endedNormally = true }
 
+    /** Ended by the phone's user: they are there, so no lock afterwards. */
+    @Volatile var endedByHost = false
+        private set
+    fun markEndedByHost() { endedByHost = true }
+
+    // idle timeout: the viewer's last activity, and what the capture thread last did about it
+    @Volatile private var active = host.clock()
+    private var idleChecked = System.nanoTime()
+    private var idleWarned = false
+
     private val stopped = AtomicBoolean(false)
     private val inFlight = AtomicInteger(0)
     private val ackSignal = LinkedBlockingQueue<Boolean>(1)
@@ -59,6 +69,16 @@ class Session internal constructor(
     private var scale = 1.0
     private var lastX = 0f
     private var lastY = 0f
+    private val sound = info.sound
+    /** The viewer wants to show its own screen: its ID and a support code for it. */
+    @Volatile internal var offer: Pair<String, String>? = null
+        private set
+    private var lastWake: Long? = null
+    private val transfers = host.files?.let { store ->
+        SessionFiles(store, ::sendJson, { data ->
+            try { if (!stopped.get()) ch.send(Mdp.INNER_CHUNK, data); !stopped.get() } catch (e: IOException) { stop(); false }
+        }) { host.log("$name: $it") }
+    }
     private val keys = KeyState()
     private var screenW = 0
     private var screenH = 0
@@ -81,21 +101,40 @@ class Session internal constructor(
         synchronized(lock) { permFrozen = true; return perm }
     }
 
-    /** Applies new permissions (files never granted) and tells the viewer. */
+    /** Applies new permissions (files only while a folder is shared) and tells the viewer. */
     fun setPerm(p: Perm) {
         synchronized(lock) {
             if (permFrozen) return
-            perm = p.copy(files = false)
+            perm = p.copy(files = p.files && host.filesShared)
         }
+        if (!perm.files) transfers?.cancelAll()
+        if (!perm.input) clearDrawing()
         sendJson(JSONObject().put("t", "perm").put("perm", perm.toJson()))
         host.changed()
+    }
+
+    /** The shared folders changed: a transfer may sit in one that is gone. */
+    internal fun foldersChanged() {
+        transfers?.cancelAll()
+        if (perm.files && !host.filesShared) setPerm(perm.copy(files = false))
+    }
+
+    private fun clearDrawing() {
+        host.board.clear(sid)
+        host.input.drawing(host.board)
     }
 
     /** Runs until the session ends. Returns after cleanup. */
     internal fun run() {
         val reader = Thread({ readLoop() }, "mydesk-session-read").apply { isDaemon = true }
         reader.start()
-        try { captureLoop() } finally { stop(); reader.interrupt() }
+        try { captureLoop() } finally {
+            stop()
+            reader.interrupt()
+            transfers?.close()
+            sound?.setOn(false)
+            clearDrawing()
+        }
     }
 
     // ---------------- reading ----------------
@@ -107,8 +146,9 @@ class Session internal constructor(
                 if (inner == Mdp.INNER_JSON) {
                     val m = try { Json.parseObjectSafe(data) } catch (e: JSONException) { continue }
                     handle(m)
+                } else if (inner == Mdp.INNER_CHUNK && perm.files && transfers?.chunk(data) == true) {
+                    active = host.clock()
                 }
-                // inner 0x03 (file chunks) are ignored: files are not supported on Android
             }
         } catch (e: Throwable) {
             // transport closed, protocol violation, or hostile input: drop the session
@@ -122,6 +162,7 @@ class Session internal constructor(
 
     private fun handle(m: JSONObject) {
         val t = m.optString("t")
+        if (t != "ack" && t != "refresh" && t != "novideo" && t != "audio") active = host.clock() // those come from the viewer app, not its user
         when (t) {
             "ack" -> {
                 if (inFlight.decrementAndGet() < 0) inFlight.set(0)
@@ -138,6 +179,14 @@ class Session internal constructor(
                 return
             }
             "refresh" -> { forceKey.set(true); return }
+            "audio" -> { (m.opt("on") as? Boolean)?.let { sound?.setOn(it && audioOk()) }; return }
+            "sysinfo" -> { sendSysinfo(); return }
+            "switch" -> {
+                val id = m.optString("id")
+                val code = m.optString("code")
+                if (OFFER_ID.matches(id) && code.length == 8 && code.all { it in Totp.ALPHABET }) { offer = id to code; host.changed() }
+                return
+            }
             "novideo" -> {
                 if (!noVideo.getAndSet(true) && video != null) { host.log("video: the viewer shows no picture, back to JPEG frames"); reconfig.set(true) }
                 return
@@ -157,8 +206,49 @@ class Session internal constructor(
                 if (!p.clipboard) { err("clipboard access is not permitted"); return }
                 handleClipboard(t, m)
             }
-            t.startsWith("fs_") -> sendJson(JSONObject().put("t", "fs_err").put("rid", m.optLong("rid")).put("error", "file access is not permitted"))
+            t == "draw" -> if (p.input && host.input.canDraw()) handleDraw(m)
+            t == "wake" -> if (p.input) handleWake(m)
+            t.startsWith("fs_") ->
+                if (p.files && transfers != null) transfers.handle(t, m)
+                else sendJson(JSONObject().put("t", "fs_err").put("rid", m.optLong("rid")).put("error", "file access is not permitted"))
         }
+    }
+
+    private fun audioOk() = sound != null && host.soundOn && sound.available()
+
+    private fun sendSysinfo() {
+        val info = host.sysinfo ?: return
+        val items = JSONArray()
+        try { info().forEach { items.put(JSONArray().put(it.first).put(it.second)) } } catch (e: Exception) { host.log("sysinfo: $e") }
+        sendJson(JSONObject().put("t", "sysinfo").put("items", items))
+    }
+
+    /** A point is two finite numbers, clamped to the screen; anything else drops the whole message. */
+    private fun handleDraw(m: JSONObject) {
+        if (m.opt("clear") == true) { clearDrawing(); return }
+        val a = m.optJSONArray("p") ?: return
+        if (a.length() !in 1..DrawBoard.MAX_PER_MESSAGE) return
+        val points = (0 until a.length()).map { i ->
+            val pt = a.optJSONArray(i)?.takeIf { it.length() == 2 } ?: return
+            FloatArray(2) { j ->
+                val v = (pt.opt(j) as? Number)?.toDouble() ?: return
+                if (!v.isFinite()) return
+                v.coerceIn(0.0, 1.0).toFloat()
+            }
+        }
+        val color = if (m.has("c")) (m.opt("c") as? Number)?.toInt()?.takeIf { it in 0..3 } ?: return else 0
+        host.board.add(sid, points, color, m.opt("new") == true)
+        host.input.drawing(host.board)
+    }
+
+    private fun handleWake(m: JSONObject) {
+        fun woke(error: String?) = sendJson(JSONObject().put("t", "woke").put("ok", error == null).also { if (error != null) it.put("error", error) })
+        val mac = (m.opt("mac") as? String)?.let { Wake.parseMac(it) } ?: return woke("That is not a network address.")
+        val now = host.clock()
+        lastWake?.let { if (now - it < 1000) return woke("Wait a second and try again.") }
+        lastWake = now
+        val sent = try { Wake.send(mac, host.wakeTargets(), host.wakePort) } catch (e: Exception) { host.log("wake: $e"); false }
+        woke(if (sent) null else "This device is not on a local network.")
     }
 
     private fun handleClipboard(t: String, m: JSONObject) {
@@ -214,6 +304,7 @@ class Session internal constructor(
                 "action" -> when (m.optString("a")) {
                     "desktop" -> inp.key("Home")
                     "taskmgr" -> inp.key("Recents")
+                    "lock" -> inp.lock()
                 }
             }
         } catch (e: Exception) { host.log("input: ${e.message}") }
@@ -231,9 +322,37 @@ class Session internal constructor(
 
     // ---------------- capture ----------------
 
+    /**
+     * Warns a minute before, then ends a session nobody used for the configured time. Called from the capture
+     * thread; the setting is read every time, so a change applies to open sessions.
+     */
+    private fun checkIdle() {
+        val t = System.nanoTime()
+        if (t - idleChecked < host.idleTickMs * 1_000_000) return
+        idleChecked = t
+        val min = host.idleMinutes
+        val limit = min * 60_000L
+        val idle = host.clock() - active
+        when {
+            limit > 0 && idle >= limit -> {
+                host.log("session $name ($ip) ended: idle for $min minutes")
+                host.end(this, "nothing happened for $min minutes")
+            }
+            limit > 0 && idle >= limit - IDLE_WARN_MS -> if (!idleWarned) {
+                idleWarned = true
+                sendJson(JSONObject().put("t", "status").put("msg", "This session ends in a minute because nothing is happening. Move the mouse or press a key to stay."))
+            }
+            idleWarned -> {
+                idleWarned = false
+                sendJson(JSONObject().put("t", "status").put("msg", ""))
+            }
+        }
+    }
+
     private fun waitForSlot(): Boolean {
         val deadline = System.nanoTime() + ACK_TIMEOUT_MS * 1_000_000
         while (inFlight.get() >= MAX_IN_FLIGHT) {
+            checkIdle()
             if (stopped.get()) return false
             val left = deadline - System.nanoTime()
             if (left <= 0) { inFlight.set(0); forceKey.set(true); return true }
@@ -251,6 +370,8 @@ class Session internal constructor(
         var v: VideoOut? = null // this hello's mode: the video track, or JPEG frames with acks
         var vFails = 0
         var vLast = 0L
+        var toldAudio = false // what the last hello offered
+        var toldDraw = false
 
         fun setup(): Boolean {
             val sw = src.width
@@ -277,12 +398,25 @@ class Session internal constructor(
                 .put("monitor", 0).put("w", outW).put("h", outH).put("quality", q).put("fps", f).put("scale", sc)
                 .put("viewOnly", !p.input).put("perm", p.toJson())
             if (v != null) hello.put("video", true)
+            val au = audioOk()
+            if (toldAudio && !au) sound?.setOn(false)
+            toldAudio = au
+            toldDraw = host.input.canDraw()
+            if (au) hello.put("audio", true)
+            if (toldDraw) hello.put("draw", true)
+            if (host.wakeTargets().isNotEmpty()) hello.put("wake", true)
+            hello.put("switch", true)
+            if (host.sysinfo != null) hello.put("sysinfo", true)
             sendJson(hello)
             forceKey.set(true)
             return true
         }
 
         while (!stopped.get()) {
+            checkIdle()
+            if (stopped.get()) return
+            // permission, screen capture or the accessibility service came or went
+            if (audioOk() != toldAudio || host.input.canDraw() != toldDraw) reconfig.set(true)
             if (reconfig.getAndSet(false) || enc == null) {
                 if (!setup()) { reconfig.set(true); sleep(200); continue }
             }
@@ -335,7 +469,10 @@ class Session internal constructor(
 
         const val MAX_IN_FLIGHT = 2
         const val ACK_TIMEOUT_MS = 3000L
+        private const val IDLE_WARN_MS = 60_000L
         private val INPUT_MSGS = setOf("mm", "md", "mu", "click", "wh", "text", "key", "kd", "ku", "combo", "action")
         private val MODIFIERS = setOf("Shift", "Control", "Alt", "Meta")
     }
 }
+
+private val OFFER_ID = Regex("[1-9][0-9]{9}")

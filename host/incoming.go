@@ -299,6 +299,7 @@ type authMsg struct {
 	Dpub     string `json:"dpub"`
 	Dsig     string `json:"dsig"`
 	Remember bool   `json:"remember"`
+	Code     string `json:"code"` // password mode with two-step codes on (B3c)
 }
 
 // handleIncoming serves one connection request relayed by the server.
@@ -400,17 +401,37 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			fail("unavailable", 0)
 			return
 		}
+		if am.Code == "" && s.auth.config().totp != nil {
+			fail("code_required", 0) // a viewer from before two-step codes, or they were just switched on
+			return
+		}
+		backup := "" // the backup code this sign-in used up
 		wait, ok := s.auth.attempt(ip, func(c *Config) bool {
 			if !checkPasswordProof(c.PassHash, th, proof) {
 				return false
 			}
+			if c.totp != nil {
+				var ok bool
+				if backup, ok = s.auth.checkSecondStep(c.totp, am.Code); !ok {
+					return false // same answer as a wrong password: it must not tell a guesser which one was right
+				}
+			}
 			pwTag = passwordTag(c) // the password this proof matched, read under the same lock
 			return true
 		})
+		if ok && backup != "" {
+			if err := s.auth.dropBackup(backup); err != nil {
+				s.logf("backup code: %v", err)
+				fail("unavailable", 0) // a code that can't be crossed off must not work
+				return
+			}
+			s.logf("%s (%s) used a two-step backup code", name, ip)
+		}
 		if !ok {
 			reason := "wrong_password"
 			if wait > 0 {
 				reason = "locked"
+				s.guessNotice(ip)
 			}
 			s.logf("password FAILED from %s (%s)", name, ip)
 			fail(reason, wait)
@@ -422,6 +443,27 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			if am.Remember {
 				s.rememberDevice(dev, name, sameEpoch)
 			}
+		}
+	case "support":
+		proof, derr := b64.DecodeString(am.Proof)
+		if ai.Support == nil || derr != nil {
+			fail("unavailable", 0)
+			return
+		}
+		wait, ok := s.auth.attempt(ip, func(*Config) bool { return s.support.redeem(th, proof, s.auth.now()) })
+		if !ok {
+			reason := "wrong_code"
+			if wait > 0 {
+				reason = "locked"
+				s.guessNotice(ip)
+			}
+			s.logf("support code FAILED from %s (%s)", name, ip)
+			fail(reason, wait)
+			return
+		}
+		granted = fullPerms // the PC user made the code for this
+		if dev != nil {
+			dev.ensureID()
 		}
 	case "interactive":
 		if !ai.Interactive {
@@ -526,6 +568,7 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 	if a, ok := ch.pipe.(interface{ authed() }); ok {
 		a.authed() // authenticated: large records (uploads) allowed from now on
 	}
+	s.support.clear() // service mode keeps the code here, the session in the helper (addSession)
 	sctx, c := context.WithTimeout(ctx, 10*time.Second)
 	okMsg := map[string]any{"t": "auth_ok", "perm": granted, "id": deviceID, "host": s.deviceName()}
 	trustSent := int64(-1) // what the viewer was told about its trust (-1 = not trusted)
@@ -548,7 +591,7 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 		return
 	}
 	s.recordHistory(am.From, name, histMode, !granted.Input)
-	info := sessionInfo{Name: name, IP: ip, Relay: ip != "p2p", Perm: granted, Mode: histMode, Video: ch.video != nil, link: link, // P2P sessions run over a direct WebRTC link
+	info := sessionInfo{Name: name, IP: ip, Relay: ip != "p2p", Perm: granted, Mode: histMode, Video: ch.video != nil, Audio: ch.audio != nil, link: link, // P2P sessions run over a direct WebRTC link
 		device: dev, trustSent: trustSent, pwLineage: pwLineage, pwTag: pwTag}
 	if s.forwardSession != nil {
 		s.forwardSession(ctx, ch, info)

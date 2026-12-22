@@ -343,6 +343,10 @@ func (p *p2pService) serve(ctx context.Context, pd *p2pPending) {
 	if err != nil {
 		s.logf("p2p: video track: %v", err) // the session falls back to JPEG frames
 	}
+	audio, err := attachAudio(pc)
+	if err != nil {
+		s.logf("p2p: audio track: %v", err)
+	}
 	answer, err := pc.CreateAnswer(nil)
 	if err != nil {
 		return
@@ -376,7 +380,7 @@ func (p *p2pService) serve(ctx context.Context, pd *p2pPending) {
 	}
 	defer s.incoming.Add(-1)
 	ch.rebind(pipe)
-	ch.video = video
+	ch.video, ch.audio = video, audio
 	ip := "p2p"
 	if pair, err := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair(); err == nil && pair != nil {
 		if a := net.ParseIP(pair.Remote.Address); a != nil {

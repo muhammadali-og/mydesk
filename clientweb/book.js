@@ -16,9 +16,13 @@ function load() {
       fp: typeof e.fp === 'string' ? e.fp : '',
       lastConnected: Number(e.lastConnected) || 0,
       trustedUntil: parseTrustedUntil(e.trustedUntil),
+      group: cleanGroup(e.group),
+      macs: cleanMacs(e.macs),
     }));
   } catch { return []; }
 }
+export const cleanGroup = (v) => (typeof v === 'string' ? v.trim().slice(0, 40) : '');
+const cleanMacs = (v) => (Array.isArray(v) ? v : []).filter((m) => /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(String(m))).slice(0, 4);
 function save(list) { LS.set(KEY, JSON.stringify(list)); }
 
 export function getBook() { return load(); }
@@ -27,11 +31,42 @@ export function findEntry(id) { return load().find((e) => e.id === id) || null; 
 export function upsert(id, patch) {
   const list = load();
   let e = list.find((x) => x.id === id);
-  if (!e) { e = { id, alias: '', pub: '', fp: '', lastConnected: 0, trustedUntil: null }; list.push(e); }
+  if (!e) { e = { id, alias: '', pub: '', fp: '', lastConnected: 0, trustedUntil: null, group: '', macs: [] }; list.push(e); }
   Object.assign(e, patch);
   save(list);
   return e;
 }
+// ---------------------------------------------------------------- export / import
+// Trust is not exported: it belongs to this device's own key, which never leaves it.
+export function exportBook() {
+  return JSON.stringify({ app: 'MyDesk', book: 1, devices: load().map(({ id, alias, group, pub, fp, macs }) => ({ id, alias, group, pub, fp, macs })) }, null, 2);
+}
+
+/** Merge an exported address book. What is already saved here wins, above all the pinned key. Returns how many entries are new. */
+export function importBook(text) {
+  let j;
+  try { j = JSON.parse(text); } catch { throw new Error('This file is not a MyDesk address book.'); }
+  if (!j || j.app !== 'MyDesk' || !Array.isArray(j.devices)) throw new Error('This file is not a MyDesk address book.');
+  const list = load();
+  let added = 0;
+  for (const d of j.devices.slice(0, 1000)) {
+    if (!d || !ID_RE.test(String(d.id))) continue;
+    const id = String(d.id), alias = typeof d.alias === 'string' ? d.alias.slice(0, 64) : '';
+    const old = list.find((e) => e.id === id);
+    if (old) {
+      old.alias = old.alias || alias;
+      old.group = old.group || cleanGroup(d.group);
+      if (!old.macs.length) old.macs = cleanMacs(d.macs);
+      continue;
+    }
+    const pub = typeof d.pub === 'string' && d.pub.length < 1000 ? d.pub : '';
+    list.push({ id, alias, group: cleanGroup(d.group), pub, fp: pub && typeof d.fp === 'string' ? d.fp.slice(0, 200) : '', macs: cleanMacs(d.macs), lastConnected: 0, trustedUntil: null });
+    added++;
+  }
+  save(list);
+  return added;
+}
+
 export function removeEntry(id) { save(load().filter((e) => e.id !== id)); }
 export function clearPin(id) {
   const list = load();

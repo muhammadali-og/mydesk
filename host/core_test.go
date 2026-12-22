@@ -140,12 +140,12 @@ func TestPasswordHashing(t *testing.T) {
 func TestConfigRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	c, _ := loadConfig(dir)
-	_ = c.setPassword("abcdefgh12")
+	_ = c.setPassword("some words 12")
 	if err := c.save(); err != nil {
 		t.Fatal(err)
 	}
 	c2, err := loadConfig(dir)
-	if err != nil || !c2.checkPassword("abcdefgh12") {
+	if err != nil || !c2.checkPassword("some words 12") {
 		t.Fatalf("reload failed: %v", err)
 	}
 }

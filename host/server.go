@@ -22,7 +22,6 @@ import (
 //go:embed web
 var webFS embed.FS
 
-
 type options struct {
 	viewOnly bool
 	noFiles  bool
@@ -56,7 +55,7 @@ type server struct {
 	onConnect      atomic.Pointer[func(title, text string)]                             // desktop app / helper: tell the person at the PC (notify.go)
 	askHook        func(ctx context.Context, name, ip string, dev *deviceKey) askAnswer // service: the helper asks the PC user
 	sas            func() error                                                         // helper: Ctrl+Alt+Del through the service
-	restart        func() error                                                         // helper: restart the PC through the service (nil: not offered)
+	power          func(kind string) error                                              // helper: powerKinds through the service (nil: not offered)
 	userFS         func() (fsWorker, error)                                             // helper: file access as the signed-in user
 
 	opMu      sync.Mutex
@@ -64,6 +63,17 @@ type server struct {
 
 	resume  *resumeStore    // session-resume tickets (resume.go)
 	devFail *failLogLimiter // failed device auths are logged once a minute per address (trust.go)
+
+	captureAudio func(ctx context.Context, push func(pcm []byte) error) error // this PC's sound (tests replace it)
+
+	wakeDevice func(mac string) error // tests replace it
+
+	lockPC   func()        // locks Windows (tests replace it)
+	idleTick time.Duration // how often sessions check the idle timeout
+
+	support    supportCode              // one-time support code (support.go)
+	noticeHook func(title, text string) // service: the helper shows notices to the PC user
+	guessLog   *failLogLimiter          // password-guessing notices, one per address and guessNoticeGap
 
 	sessMu   sync.Mutex
 	sessions map[string]*session
@@ -76,7 +86,9 @@ func newServer(auth *authManager, opts options, logger *log.Logger) *server {
 		panic(err)
 	}
 	s := &server{auth: auth, opts: opts, hostname: h, logger: logger, ident: id, sessions: map[string]*session{},
-		resume: newResumeStore(), devFail: newFailLogLimiter(deviceLogGap)}
+		resume: newResumeStore(), devFail: newFailLogLimiter(deviceLogGap), guessLog: newFailLogLimiter(guessNoticeGap)}
+	s.captureAudio, s.wakeDevice = captureAudio, wakeDevice
+	s.idleTick, s.lockPC = 5*time.Second, func() { onInputDesktop(lockWorkstation) }
 	auth.onSecurityChange = s.resume.clear
 	auth.onTrustChange = s.trustChangedHook
 	return s
@@ -93,6 +105,8 @@ func (s *server) helloAuth(cfg Config) authInfo {
 		ai.Salt, ai.Iter = b64.EncodeToString(cfg.Salt), cfg.Iter
 	}
 	ai.Remember = ai.Device && cfg.TrustRemember && !cfg.TrustOff
+	ai.TOTP = ai.Password && cfg.totp != nil
+	ai.Support = s.support.offer(s.auth.now())
 	return ai
 }
 
@@ -121,6 +135,7 @@ func (s *server) deviceName() string {
 func (s *server) addSession(ss *session) {
 	s.sessMu.Lock()
 	s.sessions[ss.sid] = ss
+	s.support.clear() // it may be on the screen this session sees
 	s.sessMu.Unlock()
 }
 
@@ -231,6 +246,10 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if s.auth.config().totp != nil { // this page has no code field: it must not be a way around the second step
+		writeErr(w, http.StatusForbidden, "Two-step codes are on. Connect with the device ID in the MyDesk app instead.")
 		return
 	}
 	ip := clientIP(r)

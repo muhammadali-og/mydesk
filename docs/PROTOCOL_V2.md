@@ -244,7 +244,30 @@ H→C {"t":"trusted","until":<unix s>|0|-1}         in a session: trust granted 
 * **Password form.** Show a "Remember this device" checkbox when `hello.auth.device && hello.auth.remember`.
 * **Address book.** Trusted hosts show a "Trusted" badge. "Forget" also deletes the device key for that host.
 
+### B3c. Two-step codes
+When the host has two-step codes on, HELLO_H carries `auth.totp: true` and a password sign-in must bring a code in the same message:
+```
+C→H {"t":"auth","mode":"password","proof":"…","code":"123456"}
+```
+* `code` is the current RFC 6238 code (SHA-1, 6 digits, 30 s, one step of clock drift either way) or one of 8 backup codes (`XXXXX-XXXXX`, alphabet `ABCDEFGHJKMNPQRSTUVWXYZ23456789`; spaces, dashes and case are ignored). Each code works once.
+* The host checks proof and code together. A wrong code gets the same `wrong_password` as a wrong password, and counts as a failure for the lockout. No code at all gets `code_required` and doesn't count.
+* Only password sign-ins need a code. Accepting a request, trusted devices and session resume are unchanged. Switching two-step codes on or off ends every resume ticket.
+* The secret stays on the host, encrypted (Windows DPAPI). If it can't be decrypted, password sign-in is off. The LAN web page refuses the password while two-step codes are on, because it has no field for the code.
+
+### B3d. Support codes
+The person at the host can create a code that lets one helper connect once. While it can be used, HELLO_H carries `auth.support: {"salt":"<b64>","iter":210000}`:
+```
+C→H {"t":"auth","mode":"support","proof":"<b64 32B>"}     proof as in B3, with the support code as the password
+```
+* 8 characters of the alphabet above, shown as `K7QM-3XPD` and hashed without the dash, in capitals. Passwords have at least 10 characters, so a viewer can take both in one field.
+* Valid for 10 minutes, for one successful sign-in, and gone after 50 wrong tries (`wrong_code`; guesses are rate limited too), when any session starts, or on cancel. None can be made while someone is connected: they could read it off the screen. Kept in memory only.
+* Gives full control. It never makes the device trusted. No two-step code is needed.
+* Service mode: the SYSTEM helper asks the PC user in its own prompt before the service creates a code.
+
 **Host UI bridge contract** (Windows `/ui/api`, Android `MyDeskAndroid.call`), additions:
+* state: `totp:{enabled, backup_left}`, `support:{code, expires_in}` (`code` is `""` when there is none), `idle_minutes`, `lock_on_end`.
+* `totp(action, code)`: `begin` answers `{secret, uri}`, `enable` (with a code) answers `{backup:[…]}`, `disable`. Windows: `POST /totp`. `support({on})` creates or cancels a code. Windows: `POST /support`.
+* `saveSettings` accepts `idle_minutes` (0, 5, 15, 30, 60, 240) and `lock_on_end`.
 * state: `trust:{enabled:bool, remember:bool, remember_days:int}`, and `trusted:[{key, id, name, perm, added, until, last_used, via}]`. `key` = first 16 hex characters of SHA-256(SPKI), used for removal.
 * Every pending request and every session gains `device_id` (`""` if none was verified). Every session gains `trusted_until`: absent or null = not trusted, 0 = no expiry.
 * `respond(rid, action, trust_days)`: `trust_days` is 0 (don't), 1, 7, 30, 90, or -1 (no expiry). It is ignored for reject and when there is no verified device.
@@ -282,6 +305,39 @@ upload    C→H {"t":"fs_put","rid":3,"dir":"C:\\x","name":"a.jpg","size":12345}
           H→C {"t":"fs_done","rid":3,"path":"..."}
 
 cancel    either {"t":"fs_cancel","rid":n}   (the host deletes a partial upload)
+```
+
+`fs_list_r` may carry `"sep":"/"`, the separator the client uses to join and split paths (absent = `\`). On Android the top level (`""`) lists the folders the owner shared, paths look like `Pictures/2026/a.jpg`, and `files` in `perm` is only true while at least one folder is shared.
+
+#### B4a. More session messages
+Each is offered by a field in `hello`; a client must not send a message the host did not offer. Unless noted they need the `input` permission.
+
+```
+upload     hello "downloads":true  C→H fs_put with "dir":"@downloads": into the user's Downloads folder; needs `files`
+
+switch     hello "switch":true     C→H {"t":"switch","id":"<viewer's own ID>","code":"<support code>"}
+                                   the host's window offers to open a session the other way round with it
+
+sound      hello "audio":true      C→H {"t":"audio","on":true|false}            (PROTOCOL_P2P "Audio track"; no permission needed)
+
+pointer    hello "draw":true       C→H {"t":"draw","p":[[x,y],...],"c":0..3,"new":true}
+                                   up to 64 points, 0..1 in the streamed monitor; "new" starts a stroke, later messages extend it;
+                                   the stroke disappears 4 s after its last point. c: 0 red, 1 yellow, 2 green, 3 blue.
+                                   {"t":"draw","clear":true} removes all of this viewer's strokes at once.
+
+system     hello "sysinfo":true    C→H {"t":"sysinfo"}   H→C {"t":"sysinfo","items":[["Windows","11 Pro 24H2"],...]}   (no permission needed)
+
+power      hello "power":["restart","signout","shutdown"]   C→H {"t":"action","a":"signout"}   (only the listed ones)
+
+wake       hello "macs":["aa:bb:cc:dd:ee:ff"]     this device's wired and Wi-Fi addresses, kept by the viewer in its address book
+           hello "wake":true       C→H {"t":"wake","mac":"aa:bb:cc:dd:ee:ff"}   the host broadcasts a Wake-on-LAN packet in its own network
+                                   H→C {"t":"woke","ok":true} or {"t":"woke","ok":false,"error":"..."}
+
+clipboard  hello "clipfiles":true  images and files on the clipboard; needs `clipboard` and `files`
+           C→H fs_put with "dir":"@clipboard": when the upload is complete the host puts it on its clipboard, an image (PNG)
+               as a picture, anything else as a file. "more":true on every file but the last of a group.
+           H→C {"t":"clip","text":"","files":[{"name":"a.png","size":123}]} as the answer to clipget when the clipboard holds
+               a picture or files; the client fetches them with fs_get "path":"@clipboard/0", "@clipboard/1", ...
 ```
 `rid` is chosen by the client and is unique per session (u32).
 
