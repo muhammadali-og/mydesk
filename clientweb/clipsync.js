@@ -10,7 +10,7 @@ let io = null;                         // { send(obj), perm(), host() }
 let caps = { files: false, downloads: false };
 let lastLocal = null;                  // what this device's clipboard held when both sides were last equal
 let remoteNewer = false;               // something was copied there since: don't overwrite it
-let auto = false;                      // the next "clip" answers our own request
+let auto = 0;                          // when we asked for a "clip" ourselves (ms), else 0
 let copyTimer = 0;
 
 export const enabled = () => LS.get('clipsync', '1') === '1';
@@ -19,7 +19,7 @@ export function setEnabled(on) { LS.set('clipsync', on ? 1 : 0); }
 export function bind(x) { io = x; }
 export function reset() {
   caps = { files: false, downloads: false };
-  lastLocal = null; remoteNewer = auto = false;
+  lastLocal = null; remoteNewer = false; auto = 0;
   clearTimeout(copyTimer);
   $('dropZone').hidden = true;
   $('clipFiles').textContent = '';
@@ -53,14 +53,14 @@ export function copiedThere() {
   if (!enabled() || !io.perm().clipboard) return;
   remoteNewer = true;
   clearTimeout(copyTimer);
-  copyTimer = setTimeout(() => { auto = true; io.send({ t: 'clipget' }); }, COPY_WAIT_MS);
+  copyTimer = setTimeout(() => { auto = Date.now(); io.send({ t: 'clipget' }); }, COPY_WAIT_MS);
 }
 window.addEventListener('focus', () => { remoteNewer = false; });   // back from another program: the copy may be from there
 
 /** The host's answer to clipget. */
 export async function onClip(m) {
-  const wasAuto = auto;
-  auto = false;
+  const wasAuto = Date.now() - auto < 5000;   // a late answer must not replace this device's clipboard
+  auto = 0;
   const text = typeof m.text === 'string' ? m.text : '';
   const items = (Array.isArray(m.files) ? m.files : []).filter((f) => f && typeof f.name === 'string').slice(0, 100);
   $('clipOut').value = text;

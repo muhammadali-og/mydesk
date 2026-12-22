@@ -24,7 +24,7 @@ import (
 )
 
 // version is the app version; scripts/build.ps1 sets it from installer\mydesk.iss (-X main.version=...).
-var version = "3.1.0"
+var version = "3.2.0"
 
 const (
 	releaseAPI      = "https://api.github.com/repos/muhammadali-og/mydesk/releases/latest"
@@ -45,7 +45,7 @@ type updateInfo struct {
 
 var semverRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)$`)
 
-// parseSemver reads "3.1.0" or "v3.1.0"; anything else (pre-release suffixes included) is not a version.
+// parseSemver reads "3.2.0" or "v3.1.0"; anything else (pre-release suffixes included) is not a version.
 func parseSemver(s string) (v [3]int, ok bool) {
 	m := semverRe.FindStringSubmatch(strings.TrimSpace(s))
 	if m == nil {

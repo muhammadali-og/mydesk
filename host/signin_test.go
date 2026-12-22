@@ -190,6 +190,9 @@ func TestSupportCode(t *testing.T) {
 		t.Fatalf("right code: %+v", r)
 	}
 	waitSession(t, s) // the history is written just before
+	if s.newSupportCode() == nil {
+		t.Error("a code was made while a session could read it")
+	}
 	if h := s.auth.config().History; len(h) == 0 || h[0].Mode != "support" {
 		t.Errorf("history: %+v", h)
 	}

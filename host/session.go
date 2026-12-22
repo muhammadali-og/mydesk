@@ -438,6 +438,7 @@ func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 		ss.mu.Unlock()
 		return false
 	}
+	lostClip := ss.perm.Clipboard && !p.Clipboard
 	ss.perm = p
 	ss.mu.Unlock()
 	if !p.Input {
@@ -447,7 +448,7 @@ func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 		ss.pvMu.Unlock()
 		ss.sendJSON(map[string]any{"t": "privacy", "on": false})
 	}
-	if !p.Files {
+	if !p.Files || lostClip { // a clipboard transfer may be running
 		ss.fsExisting(ss.fs.cleanup) // stop running downloads, delete partial uploads
 	}
 	ss.sendJSON(map[string]any{"t": "perm", "perm": ss.permissions()})

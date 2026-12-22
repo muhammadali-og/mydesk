@@ -138,7 +138,7 @@ func (a *authManager) reloadIfChanged() error {
 	a.cfg = c
 	a.mu.Unlock()
 	a.notifySecurityChange(cur, *c)
-	if passwordChanged(cur, *c) {
+	if passwordChanged(cur, *c) || totpChanged(cur, *c) {
 		a.revokeAll()
 	}
 	if a.onTrustChange != nil && trustChanged(cur, *c) {
@@ -232,7 +232,7 @@ func (a *authManager) apply(fn func(c *Config) error) (old, cur Config, err erro
 	a.mu.Unlock()
 	a.cfgMTime = a.configMTime()
 	a.notifySecurityChange(old, c)
-	if !bytes.Equal(old.PassHash, c.PassHash) {
+	if !bytes.Equal(old.PassHash, c.PassHash) || totpChanged(old, c) {
 		a.revokeAll()
 	}
 	return old, c, nil

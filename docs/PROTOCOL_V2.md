@@ -260,7 +260,7 @@ The person at the host can create a code that lets one helper connect once. Whil
 C→H {"t":"auth","mode":"support","proof":"<b64 32B>"}     proof as in B3, with the support code as the password
 ```
 * 8 characters of the alphabet above, shown as `K7QM-3XPD` and hashed without the dash, in capitals. Passwords have at least 10 characters, so a viewer can take both in one field.
-* Valid for 10 minutes, for one successful sign-in, and gone after 5 wrong tries (`wrong_code`). Kept in memory only.
+* Valid for 10 minutes, for one successful sign-in, and gone after 50 wrong tries (`wrong_code`; guesses are rate limited too), when any session starts, or on cancel. None can be made while someone is connected: they could read it off the screen. Kept in memory only.
 * Gives full control. It never makes the device trusted. No two-step code is needed.
 * Service mode: the SYSTEM helper asks the PC user in its own prompt before the service creates a code.
 
@@ -322,7 +322,7 @@ sound      hello "audio":true      C→H {"t":"audio","on":true|false}          
 
 pointer    hello "draw":true       C→H {"t":"draw","p":[[x,y],...],"c":0..3,"new":true}
                                    up to 64 points, 0..1 in the streamed monitor; "new" starts a stroke, later messages extend it;
-                                   the stroke fades 4 s after its last point. c: 0 red, 1 yellow, 2 green, 3 blue.
+                                   the stroke disappears 4 s after its last point. c: 0 red, 1 yellow, 2 green, 3 blue.
                                    {"t":"draw","clear":true} removes all of this viewer's strokes at once.
 
 system     hello "sysinfo":true    C→H {"t":"sysinfo"}   H→C {"t":"sysinfo","items":[["Windows","11 Pro 24H2"],...]}   (no permission needed)
