@@ -35,6 +35,9 @@ class AuthLimiter(
     private val loginLock = ReentrantLock()
     private val fails = HashMap<String, Rec>()
 
+    /** Runs [block] with no sign-in check in progress (two-step settings change under it). */
+    fun <T> locked(block: () -> T): T = loginLock.withLock(block)
+
     /** Returns (retryAfterMs, ok). */
     fun attempt(ip: String, check: () -> Boolean): Pair<Long, Boolean> = loginLock.withLock {
         val key = ipKey(ip)

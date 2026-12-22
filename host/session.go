@@ -191,8 +191,10 @@ type session struct {
 	ackCh    chan struct{}
 	reconfig chan struct{}
 	forceKey atomic.Bool
-	noVideo  atomic.Bool // the viewer can't show the video track, or the encoder failed: JPEG frames
-	normal   atomic.Bool // ended on purpose (bye, host user): the resume ticket dies with it
+	noVideo  atomic.Bool  // the viewer can't show the video track, or the encoder failed: JPEG frames
+	normal   atomic.Bool  // ended on purpose (bye, host user): the resume ticket dies with it
+	byHost   atomic.Bool  // ended by the person at the PC
+	active   atomic.Int64 // unix time of the viewer's last activity (idle timeout)
 
 	trustMu   sync.Mutex // serializes trust updates to the viewer (pushTrust)
 	pvMu      sync.Mutex // orders privacy on/off against permission changes and the session's end
@@ -301,8 +303,13 @@ func (s *server) runSession(ctx context.Context, tr transport, info sessionInfo)
 		s.logf("resume: session for %s (%s) not started (ticket used or grant revoked)", info.Name, info.IP)
 		return
 	}
+	defer s.lockOnEnd(ss) // after removeSession: another session keeps the PC unlocked
 	s.addSession(ss)
 	defer s.removeSession(ss)
+	if info.Mode == "support" {
+		s.support.clear() // used: the helper's window stops showing it too
+	}
+	go ss.idleLoop()
 	if f := s.onConnect.Load(); f != nil {
 		if title, text, ok := connectNotice(info); ok {
 			go (*f)(title, text)
@@ -332,9 +339,15 @@ func (ss *session) revokeGrant() {
 // disconnectByHost is the PC user's Disconnect. The grant is revoked before
 // the bye goes out: a slow or dead link must not leave a window for a resume.
 func (ss *session) disconnectByHost() {
+	ss.byHost.Store(true)
+	ss.end("disconnected by the PC user")
+}
+
+// end closes the session for good, telling the viewer why.
+func (ss *session) end(reason string) {
 	ss.revokeGrant()
 	wctx, cancel := context.WithTimeout(ss.ctx, 2*time.Second)
-	ss.tr.SendJSON(wctx, map[string]string{"t": "bye", "reason": "disconnected by the PC user"})
+	ss.tr.SendJSON(wctx, map[string]string{"t": "bye", "reason": reason})
 	cancel()
 	ss.stop()
 }
@@ -424,6 +437,9 @@ func (ss *session) readLoop() {
 		if err != nil || ss.ctx.Err() != nil {
 			return
 		}
+		if inner == innerChunk {
+			ss.touch()
+		}
 		switch inner {
 		case innerJSON:
 			var m clientMsg
@@ -442,6 +458,9 @@ var inputMsgs = map[string]bool{
 }
 
 func (ss *session) handle(m *clientMsg) {
+	if m.T != "ack" && m.T != "refresh" && m.T != "novideo" { // those come from the viewer app, not its user
+		ss.touch()
+	}
 	switch m.T {
 	case "ack":
 		if ss.inFlight.Add(-1) < 0 {

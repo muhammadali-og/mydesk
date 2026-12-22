@@ -11,7 +11,7 @@ import * as book from './book.js';
 import * as devicekey from './devicekey.js';
 import * as viewer from './viewer.js';
 import * as files from './files.js';
-import { detectBridge, visibleTabs } from './hostbridge.js';
+import { detectBridge, visibleTabs, supportCodeOf } from './hostbridge.js';
 import { initHost } from './host.js';
 
 const hasCrypto = !!(globalThis.crypto && globalThis.crypto.subtle);
@@ -198,6 +198,8 @@ $('kwTrust').addEventListener('click', () => {
 // ---------------------------------------------------------------- authentication
 const AUTH_FAIL = {
   wrong_password: 'Wrong password.',
+  wrong_code: 'Wrong support code. Ask for the code shown there now.',
+  code_required: 'This device now also asks for a two-step code. Try again.',
   rejected: 'The person at the PC declined the request.',
   unavailable: 'The remote device cannot accept connections right now.',
 };
@@ -212,9 +214,13 @@ function authView(state, text) {
   const form = state === 'form';
   const au = conn && conn.hello && conn.hello.auth || {};
   $('authForm').hidden = !form;
-  $('pwBox').hidden = !(form && au.password);
+  $('pwBox').hidden = !(form && (au.password || au.support));
+  const pwName = !au.support ? 'Password' : au.password ? 'Password or support code' : 'Support code';
+  $('authPw').placeholder = pwName;
+  $('authPw').setAttribute('aria-label', pwName);
+  showCodeField();
   $('authReq').hidden = !(form && au.interactive);
-  $('orSep').hidden = !(form && au.password && au.interactive);
+  $('orSep').hidden = !(form && (au.password || au.support) && au.interactive);
   // "Remember this device" only when the host allows it and this browser can keep a device key
   const canRemember = !!(form && au.password && au.device === true && au.remember === true && devicekey.available());
   $('rememberRow').hidden = !canRemember;
@@ -229,6 +235,13 @@ function authView(state, text) {
   $('authDev').textContent = devId ? 'This device appears there as ' + fmtId(devId) : '';
 }
 
+/** The two-step code goes with a password; a support code needs none. */
+function showCodeField() {
+  const au = conn && conn.hello && conn.hello.auth || {};
+  $('authCode').hidden = !(au.password && au.totp === true) || !!(au.support && supportCodeOf($('authPw').value));
+}
+$('authPw').addEventListener('input', showCodeField);
+
 /** Fill the auth screen's header (also before a trusted-device sign-in, whose failure lands there). */
 function fillAuthHeader(c) {
   $('authHost').textContent = c.hello.name || c.host || 'Remote device';
@@ -239,13 +252,13 @@ function fillAuthHeader(c) {
 function showAuth(notice) {
   const c = conn;
   fillAuthHeader(c);
-  $('authPw').value = '';
+  $('authPw').value = $('authCode').value = '';
   $('authRemember').checked = false;               // remembering is never the default
   const au = c.hello.auth || {};
-  if (!au.password && !au.interactive) authView('fail', (notice ? notice + ' ' : '') + 'This device does not accept any sign-in method.');
+  if (!au.password && !au.interactive && !au.support) authView('fail', (notice ? notice + ' ' : '') + 'This device does not accept any sign-in method.');
   else authView('form', notice || '');
   show('auth');
-  if (au.password) setTimeout(() => { try { $('authPw').focus(); } catch { /* ignore */ } }, 50);
+  if (au.password || au.support) setTimeout(() => { try { $('authPw').focus(); } catch { /* ignore */ } }, 50);
 }
 
 $('authForm').addEventListener('submit', async (e) => {
@@ -253,27 +266,31 @@ $('authForm').addEventListener('submit', async (e) => {
   const c = conn;
   if (!c || c.phase !== 'auth' || $('pwBox').hidden) return;
   const pw = $('authPw').value;
-  if (!pw) { authView('form', 'Enter the password.'); return; }
   const au = c.hello.auth;
-  const iter = Number(au.iter);
+  const support = au.support ? supportCodeOf(pw) : '';
+  if (!pw || (!support && !au.password)) { authView('form', au.password ? 'Enter the password.' : 'Enter the 8-character support code shown on the other device.'); return; }
+  const code = $('authCode').hidden ? '' : $('authCode').value.trim();
+  if (!code && !$('authCode').hidden) { authView('form', 'Enter the code from your authenticator app.'); $('authCode').focus(); return; }
+  const { salt, iter: it } = support ? au.support : au;
+  const iter = Number(it);
   // A low iteration count would let an impostor crack the proof offline.
   if (!(iter >= 100000 && iter <= 2000000)) { authView('fail', 'The device sent unsafe password settings. Not sending your password.'); return; }
   if (!confirmFirstContact(c)) return;
-  const wantRemember = !$('rememberRow').hidden && $('authRemember').checked;
+  const wantRemember = !support && !$('rememberRow').hidden && $('authRemember').checked;
   c.phase = 'authwait';
-  c.authMode = 'password';
+  c.authMode = support ? 'support' : 'password';
   authView('wait', 'Verifying…');
   try {
-    const proof = await mdpPasswordProof(pw, au.salt, iter, c.th);
+    const proof = await mdpPasswordProof(support || pw, salt, iter, c.th);
     const dev = await deviceFields(c);
     if (conn !== c) return;
     // remember is only meaningful with a device proof (the host stores that key)
     const extra = wantRemember && dev.dpub && au.remember === true ? { remember: true } : {};
-    c.channel.sendJSON(authMsg(Object.assign({ mode: 'password', proof }, dev, extra)));
+    c.channel.sendJSON(authMsg(Object.assign({ mode: c.authMode, proof }, code ? { code } : {}, dev, extra)));
   } catch {
     if (conn === c) { c.phase = 'auth'; authView('form', 'Could not verify the password.'); }
   }
-  $('authPw').value = '';        // never kept
+  $('authPw').value = $('authCode').value = '';        // never kept
 });
 
 // On the first connection to a device nothing proves the key is genuine yet
@@ -328,6 +345,7 @@ function onAuthMessage(m) {
     if (r === 'not_trusted') { onNotTrusted(c); return; }
     c.phase = 'authfail';
     let msg = r === 'rejected' ? 'Nobody accepted on ' + (c.host || 'the remote device') + '. The request was declined or not answered in time.' : AUTH_FAIL[r] || 'Authentication failed.';
+    if (r === 'wrong_password' && c.hello.auth && c.hello.auth.totp === true) msg = 'Wrong password or code. Each code works only once.';
     if (r === 'locked') {
       const s = Number(m.retry_after) || 0;
       msg = 'Too many failed attempts. Try again' + (s > 0 ? ' in ' + (s >= 120 ? Math.ceil(s / 60) + ' min' : Math.ceil(s) + ' s') : ' later') + '.';

@@ -299,6 +299,7 @@ type authMsg struct {
 	Dpub     string `json:"dpub"`
 	Dsig     string `json:"dsig"`
 	Remember bool   `json:"remember"`
+	Code     string `json:"code"` // password mode with two-step codes on (B3c)
 }
 
 // handleIncoming serves one connection request relayed by the server.
@@ -400,17 +401,37 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			fail("unavailable", 0)
 			return
 		}
+		if am.Code == "" && s.auth.config().totp != nil {
+			fail("code_required", 0) // a viewer from before two-step codes, or they were just switched on
+			return
+		}
+		backup := "" // the backup code this sign-in used up
 		wait, ok := s.auth.attempt(ip, func(c *Config) bool {
 			if !checkPasswordProof(c.PassHash, th, proof) {
 				return false
 			}
+			if c.totp != nil {
+				var ok bool
+				if backup, ok = s.auth.checkSecondStep(c.totp, am.Code); !ok {
+					return false // same answer as a wrong password: it must not tell a guesser which one was right
+				}
+			}
 			pwTag = passwordTag(c) // the password this proof matched, read under the same lock
 			return true
 		})
+		if ok && backup != "" {
+			if err := s.auth.dropBackup(backup); err != nil {
+				s.logf("backup code: %v", err)
+				fail("unavailable", 0) // a code that can't be crossed off must not work
+				return
+			}
+			s.logf("%s (%s) used a two-step backup code", name, ip)
+		}
 		if !ok {
 			reason := "wrong_password"
 			if wait > 0 {
 				reason = "locked"
+				s.guessNotice(ip)
 			}
 			s.logf("password FAILED from %s (%s)", name, ip)
 			fail(reason, wait)
@@ -422,6 +443,27 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			if am.Remember {
 				s.rememberDevice(dev, name, sameEpoch)
 			}
+		}
+	case "support":
+		proof, derr := b64.DecodeString(am.Proof)
+		if ai.Support == nil || derr != nil {
+			fail("unavailable", 0)
+			return
+		}
+		wait, ok := s.auth.attempt(ip, func(*Config) bool { return s.support.redeem(th, proof, s.auth.now()) })
+		if !ok {
+			reason := "wrong_code"
+			if wait > 0 {
+				reason = "locked"
+				s.guessNotice(ip)
+			}
+			s.logf("support code FAILED from %s (%s)", name, ip)
+			fail(reason, wait)
+			return
+		}
+		granted = fullPerms // the PC user made the code for this
+		if dev != nil {
+			dev.ensureID()
 		}
 	case "interactive":
 		if !ai.Interactive {

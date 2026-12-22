@@ -116,7 +116,7 @@ func TestResumeRevokedOnNormalEnd(t *testing.T) {
 }
 
 func TestResumeByeRevokesViaSession(t *testing.T) {
-	s := &server{resume: newResumeStore()}
+	s := &server{resume: newResumeStore(), auth: newAuthManager(&Config{})}
 	tk, l := iss(s.resume, fullPerms)
 	ss := &session{srv: s, info: sessionInfo{link: l}, stop: func() {}}
 	s.resume.attach(l, ss)
@@ -256,6 +256,11 @@ func dial(ctx context.Context, t *testing.T, s *server, msg map[string]any, hell
 	if err := ch.SendJSON(ctx, msg); err != nil {
 		t.Fatal(err)
 	}
+	return recvReply(ctx, t, ch), cp
+}
+
+func recvReply(ctx context.Context, t *testing.T, ch *secureChannel) resumeReply {
+	t.Helper()
 	for {
 		inner, data, err := ch.Recv(ctx)
 		if err != nil {
@@ -263,7 +268,7 @@ func dial(ctx context.Context, t *testing.T, s *server, msg map[string]any, hell
 		}
 		var r resumeReply
 		if inner == innerJSON && json.Unmarshal(data, &r) == nil && (r.T == "auth_ok" || r.T == "auth_fail") {
-			return r, cp
+			return r
 		}
 	}
 }

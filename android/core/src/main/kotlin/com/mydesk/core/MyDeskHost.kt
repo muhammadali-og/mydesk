@@ -31,7 +31,8 @@ val DEFAULT_STUN = listOf(
  * stun_servers (newline list), turn_servers (JSON array of {urls,username,credential}).
  * history (JSON array of incoming connections, newest first, max 30).
  * trusted (JSON array of trusted devices, see [TrustStore]), trust_off ("1"), trust_remember ("1"),
- * trust_remember_days (7|30|90|0).
+ * trust_remember_days (7|30|90|0), totp_secret (base64), totp_backup (JSON array of SHA-256 hex),
+ * idle_minutes (0|5|15|30|60|240), lock_on_end ("1").
  *
  * Threading: all methods are thread-safe; callbacks to [HostUi]/[InputSink]/[ClipboardSink] come from core
  * worker threads (never the Android main thread).
@@ -53,6 +54,16 @@ class MyDeskHost(
 
     internal val chat = ChatHub()
     internal val limiter = AuthLimiter()
+    /** Monotonic milliseconds (idle timeout, support code); tests replace these clocks and delays. */
+    internal var clock: () -> Long = { System.nanoTime() / 1_000_000L }
+    /** Wall clock of the two-step codes. */
+    internal var wallClock: () -> Long = System::currentTimeMillis
+    internal var idleTickMs = 1000L
+    internal var lockDelayMs = ResumeStore.TTL_MS + 5000
+    private val support = SupportCode { clock() }
+    private var totpNew: ByteArray? = null // guarded by the limiter's lock, like totpLast
+    private var totpLast = 0L // last two-step time step used: each code works once
+    @Volatile private var stops = 0 // cancels pending locks: whoever switched sharing off is at the phone
     private val resume = ResumeStore()
     private val sessions = ConcurrentHashMap<String, Session>()
     private val pending = ConcurrentHashMap<String, PendingAsk>()
@@ -118,7 +129,9 @@ class MyDeskHost(
         if (!running) return
         running = false
         resume.clear()
-        sessions.values.forEach { it.stop() }
+        stops++
+        support.clear()
+        sessions.values.forEach { it.markEndedByHost(); it.stop() }
         pool?.shutdownNow()
         encPool?.shutdownNow()
         pool = null
@@ -148,7 +161,9 @@ class MyDeskHost(
         return out
     }
 
-    private fun hasPassword() = !store.get("pass_hash").isNullOrEmpty() && !store.get("pass_salt").isNullOrEmpty()
+    /** An unreadable two-step secret switches the password off: the password alone must not be enough. */
+    private fun hasPassword() = !store.get("pass_hash").isNullOrEmpty() && !store.get("pass_salt").isNullOrEmpty() &&
+        (store.get("totp_secret") == null || totpSecret() != null)
     private val interactiveOn get() = store.get("no_interactive") != "1"
 
     /** "Allow trusted devices" (default on). */
@@ -161,13 +176,17 @@ class MyDeskHost(
     internal fun authInfo(): AuthInfo {
         val pw = hasPassword()
         return AuthInfo(pw, interactiveOn, if (pw) Mdp.unb64(store.get("pass_salt")!!) else null, store.get("pass_iter")?.toIntOrNull() ?: PBKDF2_ITER,
-            resume = true, device = true, remember = trustEnabled && trustRemember)
+            resume = true, device = true, remember = trustEnabled && trustRemember,
+            totp = pw && totpSecret() != null, support = support.offer())
     }
 
-    /** Sets the unattended password (min 10 bytes). PBKDF2-SHA256, 210000 iterations, 16-byte salt. */
+    /** Sets the unattended password (min 10 bytes, not [WeakPassword]). PBKDF2-SHA256, 210000 iterations, 16-byte salt. */
     fun setPassword(pw: String) {
         val b = pw.toByteArray(Charsets.UTF_8)
         require(b.size >= 10) { "password must be at least 10 characters" }
+        require(!WeakPassword.isWeak(pw)) { WeakPassword.MESSAGE }
+        // a broken two-step secret goes now, or it would keep the new password switched off
+        if (store.get("totp_secret") != null && totpSecret() == null) removeTotp()
         val salt = Mdp.randomBytes(16)
         val h = Mdp.pbkdf2(b, salt, PBKDF2_ITER, 32)
         store.put("pass_hash", Mdp.b64(h))
@@ -312,6 +331,147 @@ class MyDeskHost(
         changed()
     }
 
+    // ------------------------------------------------------------------ two-step codes (PROTOCOL_V2 B3c)
+
+    private fun totpSecret(): ByteArray? = store.get("totp_secret")?.let {
+        try { Mdp.unb64(it).takeIf { b -> b.size >= 10 } } catch (e: IllegalArgumentException) { null }
+    }
+
+    private fun backupHashes(): List<String> = try {
+        val a = JSONArray(store.get("totp_backup") ?: "[]")
+        (0 until a.length()).map { a.getString(it) }
+    } catch (e: org.json.JSONException) { emptyList() }
+
+    private fun removeTotp() { store.put("totp_secret", null); store.put("totp_backup", null) }
+
+    /** Starts the setup: a new secret, and the URI the authenticator app reads. */
+    fun totpBegin(): JSONObject = limiter.locked {
+        require(hasPassword()) { TOTP_NEEDS_PASSWORD }
+        val secret = Mdp.randomBytes(20).also { totpNew = it }
+        JSONObject().put("secret", Totp.base32(secret)).put("uri", Totp.uri(secret, deviceName()))
+    }
+
+    /** Switches two-step codes on once [code] proves the app has the secret; returns the backup codes to show once. */
+    fun totpEnable(code: String): List<String> = limiter.locked {
+        val secret = requireNotNull(totpNew) { "Start the setup again." }
+        val step = Totp.match(secret, Totp.clean(code), wallClock() / 1000, 0)
+        require(step >= 0) { "That code doesn't match. Make sure the clock is right on both devices, then try the newest code." }
+        require(hasPassword()) { TOTP_NEEDS_PASSWORD }
+        val codes = List(Totp.BACKUP_CODES) { Totp.random(10) }
+        store.put("totp_backup", JSONArray(codes.map { Totp.backupHash(it) }).toString())
+        store.put("totp_secret", Mdp.b64(secret))
+        totpLast = step
+        totpNew = null
+        resume.clear()
+        log("two-step codes switched on")
+        changed()
+        codes.map { it.take(5) + "-" + it.drop(5) }
+    }
+
+    fun totpDisable() {
+        limiter.locked { removeTotp() }
+        resume.clear()
+        log("two-step codes switched off")
+        changed()
+    }
+
+    /** A code typed next to a correct password. Call with the limiter's lock held: it makes each code work once. */
+    private fun checkSecondStep(code: String): Boolean {
+        val secret = totpSecret() ?: return false
+        val c = Totp.clean(code)
+        if (c.length == 6) {
+            val step = Totp.match(secret, c, wallClock() / 1000, totpLast)
+            if (step >= 0) totpLast = step
+            return step >= 0
+        }
+        val h = Totp.backupHash(c)
+        val left = backupHashes()
+        if (h !in left) return false
+        store.put("totp_backup", JSONArray(left - h).toString())
+        log("a two-step backup code was used")
+        return true
+    }
+
+    // ------------------------------------------------------------------ support code (PROTOCOL_V2 B3d)
+
+    /** Makes a code that lets one helper connect once within 10 minutes. */
+    fun newSupportCode() {
+        support.issue()
+        log("support code created")
+        changed()
+    }
+
+    fun cancelSupportCode() {
+        support.clear()
+        changed()
+    }
+
+    // ------------------------------------------------------------------ forgotten sessions (idle timeout, lock on end)
+
+    /** Minutes without activity after which a session ends (0 = never). */
+    val idleMinutes: Int get() = store.get("idle_minutes")?.toIntOrNull()?.takeIf { it in IDLE_CHOICES } ?: 0
+    val lockOnEnd: Boolean get() = store.get("lock_on_end") == "1"
+
+    /** null leaves a value unchanged. */
+    fun setSessionSettings(idle: Int?, lock: Boolean?) {
+        require(idle == null || idle in IDLE_CHOICES) { IDLE_MSG }
+        if (idle != null) store.put("idle_minutes", idle.toString())
+        if (lock != null) store.put("lock_on_end", if (lock) "1" else null)
+        changed()
+    }
+
+    /** Ends [s] for good: the resume lineage dies before the bye goes out. */
+    internal fun end(s: Session, reason: String) {
+        s.markNormalEnd()
+        resume.revokeGrant(s.grant)
+        s.sendJson(JSONObject().put("t", "bye").put("reason", reason))
+        s.stop()
+    }
+
+    /**
+     * Locks the phone after a session that could control it. A dropped connection may still be resumed, so that
+     * waits until resuming is impossible. Never while another session is live.
+     */
+    private fun lockAfter(s: Session, resumable: Boolean) {
+        if (!lockOnEnd || !s.perm.input || s.endedByHost) return
+        val gen = stops
+        fun lock() {
+            if (stops != gen || sessions.isNotEmpty()) return
+            log("locking this phone: the remote session ended")
+            if (!input.lock()) log("could not lock this phone (accessibility service off, or Android below 9)")
+        }
+        if (s.endedNormally || !resumable) lock()
+        else Thread({ try { Thread.sleep(lockDelayMs); lock() } catch (_: InterruptedException) {} }, "mydesk-lock")
+            .apply { isDaemon = true }.start()
+    }
+
+    // ------------------------------------------------------------------ notices
+
+    private val guessNotices = HashMap<String, Long>()
+
+    private fun notice(title: String, text: String) = try { ui.notice(title, text) } catch (_: Exception) {}
+
+    /** Sign-in was locked after repeated wrong passwords or codes: with an ID alone anyone can try. */
+    private fun guessNotice(ip: String) {
+        if (!allow(guessNotices, ip, 10 * 60_000L)) return
+        notice("MyDesk: wrong passwords", "Someone keeps trying to connect with a wrong password or code, so MyDesk is blocking them for a while. " +
+            "If it wasn't you, set a new password and turn on two-step codes in Settings.")
+    }
+
+    /** Nobody clicked Accept for these, so the phone's user must at least see that a session began. */
+    private fun connectNotice(mode: String, name: String, perm: Perm) {
+        val how = when (mode) {
+            "device" -> "Trusted device: nobody had to accept. "
+            "password" -> "Signed in with the password. "
+            "support" -> "Signed in with your support code, which no longer works. "
+            else -> return // a resume was announced already, an interactive session was just accepted
+        }
+        // the name comes from the viewer: a long one must not push "connected" out of sight
+        val short = if (name.codePointCount(0, name.length) > 40) name.substring(0, name.offsetByCodePoints(0, 39)) + "…" else name
+        val access = if (perm.input) "full control" else "view only"
+        notice("MyDesk: a device connected", "“$short” is connected ($access). ${how}Open MyDesk to see or end the session.")
+    }
+
     // ------------------------------------------------------------------ incoming connection history
 
     private val historyLock = Any()
@@ -367,6 +527,9 @@ class MyDeskHost(
             .put("p2p", JSONObject().put("brokers", on).put("total", total))
             .put("trust", JSONObject().put("enabled", trustEnabled).put("remember", trustRemember).put("remember_days", trustRememberDays))
             .put("trusted", trustedArr)
+            .put("idle_minutes", idleMinutes).put("lock_on_end", lockOnEnd)
+            .put("totp", (totpSecret() != null).let { on -> JSONObject().put("enabled", on).put("backup_left", if (on) backupHashes().size else 0) })
+            .put("support", support.current().let { (code, left) -> JSONObject().put("code", code).put("expires_in", left / 1000) })
             .toString()
     }
 
@@ -416,6 +579,7 @@ class MyDeskHost(
     fun disconnect(sid: String, untrust: Boolean = false): Disconnect {
         val s = sessions[sid] ?: return Disconnect.NO_SESSION
         s.markNormalEnd()
+        s.markEndedByHost()
         resume.revokeGrant(s.grant) // whole lineage, under the store lock, before the bye goes out
         val removed = if (untrust) s.grant.device?.let { trust.removeDevice(it.spki) } else null
         if (removed != null) {
@@ -536,6 +700,7 @@ class MyDeskHost(
     }
 
     private class MqttSigPipe(val pd: Pending) : RecordPipe {
+        override val isPublic get() = true
         override fun read(timeoutMs: Long): ByteArray {
             val deadline = System.nanoTime() + timeoutMs * 1_000_000
             while (true) {
@@ -642,13 +807,18 @@ class MyDeskHost(
             "password" -> {
                 val proof = try { Mdp.unb64(am.optString("proof")) } catch (e: Exception) { null }
                 if (!ai.password || proof == null) { fail("unavailable", 0); return }
+                val code = am.optString("code")
+                // a viewer from before two-step codes, or they were just switched on: not a lockout strike
+                if (code.isEmpty() && store.get("totp_secret") != null) { fail("code_required", 0); return }
                 // the hash checked is the one a remember grant is bound to (a concurrent password change voids it)
                 val passSnap = store.get("pass_hash")
                 val (wait, ok) = limiter.attempt(ip) {
                     val h = passSnap?.let { Mdp.unb64(it) } ?: ByteArray(0)
-                    Mdp.checkPasswordProof(h, th, proof)
+                    // a wrong code answers like a wrong password: it must not tell a guesser which one was right
+                    Mdp.checkPasswordProof(h, th, proof) && (store.get("totp_secret") == null || checkSecondStep(code))
                 }
                 if (!ok) {
+                    if (wait > 0) guessNotice(ip)
                     log("password FAILED from $name ($ip)")
                     fail(if (wait > 0) "locked" else "wrong_password", wait)
                     return
@@ -671,6 +841,18 @@ class MyDeskHost(
                         }
                     }
                 }
+            }
+            "support" -> {
+                val proof = try { Mdp.unb64(am.optString("proof")) } catch (e: Exception) { null }
+                if (ai.support == null || proof == null) { fail("unavailable", 0); return }
+                val (wait, ok) = limiter.attempt(ip) { support.redeem(th, proof) }
+                if (!ok) {
+                    if (wait > 0) guessNotice(ip)
+                    log("support code FAILED from $name ($ip)")
+                    fail(if (wait > 0) "locked" else "wrong_code", wait)
+                    return
+                }
+                granted = Perm.FULL // the phone's user made the code for this
             }
             "interactive" -> {
                 if (!ai.interactive) { fail("unavailable", 0); return }
@@ -742,8 +924,11 @@ class MyDeskHost(
             fail("resume_failed", 0)
             return
         }
+        var started = false
+        var resumable = false
         try {
             val ticket = resume.issue(s, epoch0)
+            resumable = ticket != null
             try {
                 val ok = JSONObject().put("t", "auth_ok").put("perm", granted.toJson()).put("id", id).put("host", deviceName())
                 if (ticket != null) ok.put("resume", Mdp.b64(ticket))
@@ -761,12 +946,15 @@ class MyDeskHost(
             try { recordHistory(am.optString("from"), effName, if (mode == "device") "trusted" else mode, !granted.input) } catch (_: Exception) {}
             log("session start: $effName ($ip) perm=${granted.toJson()}")
             changed()
+            connectNotice(mode, effName, granted)
+            started = true
             s.run()
         } finally {
             sessions.remove(s.sid)
             val abnormal = !s.endedNormally && running
             resume.sessionEnded(s.sid, abnormal)
             if (abnormal) scheduleResumeExpiryCheck()
+            if (started) lockAfter(s, resumable)
             log("session end: $effName ($ip)")
             changed()
         }
@@ -780,13 +968,15 @@ class MyDeskHost(
 
     /** Logs [msg] at most once per minute per address, tracked in [seen]. */
     private fun logLimited(seen: HashMap<String, Long>, ip: String, msg: String) {
+        if (allow(seen, ip, 60_000L)) log(msg)
+    }
+
+    /** True at most once per [gapMs] per address, tracked in [seen]. */
+    private fun allow(seen: HashMap<String, Long>, ip: String, gapMs: Long): Boolean = synchronized(seen) {
         val now = System.nanoTime() / 1_000_000L
-        val doLog = synchronized(seen) {
-            if (seen.size > 1000) seen.clear()
-            val last = seen[ip]
-            if (last != null && now - last < 60_000L) false else { seen[ip] = now; true }
-        }
-        if (doLog) log(msg)
+        if (seen.size > 1000) seen.clear()
+        val last = seen[ip]
+        if (last != null && now - last < gapMs) false else { seen[ip] = now; true }
     }
 
     /** Host-wide permission limits a trusted device's stored permissions are intersected with (Android: no files). */
@@ -875,6 +1065,10 @@ class MyDeskHost(
         const val ASK_GLOBAL_PER_MIN = 8
         const val APPROVAL_TIMEOUT_MS = 30_000L
         const val TRUST_OFF_MSG = "Trusted devices are switched off in Settings"
+        /** Allowed idle timeouts in minutes (0 = never). */
+        val IDLE_CHOICES = setOf(0, 5, 15, 30, 60, 240)
+        const val IDLE_MSG = "idle_minutes must be 0 (never), 5, 15, 30, 60 or 240"
+        private const val TOTP_NEEDS_PASSWORD = "Set an unattended password first: the code is asked for together with it."
         /** Allowed "remember" durations in days (0 = no expiry). */
         val REMEMBER_DAYS = setOf(7, 30, 90, 0)
         private val REPLY_TOPIC = Regex("^mydesk/v1/c/[0-9a-f]{32}$")

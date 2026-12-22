@@ -133,6 +133,14 @@ type authInfo struct {
 	Resume      bool   `json:"resume,omitempty"`   // session resume offered (PROTOCOL_V2 B3a)
 	Device      bool   `json:"device,omitempty"`   // device proofs accepted (B3b)
 	Remember    bool   `json:"remember,omitempty"` // password sign-ins may ask to be remembered (B3b)
+
+	TOTP    bool         `json:"totp,omitempty"`    // a password sign-in also needs a two-step code (B3c)
+	Support *supportInfo `json:"support,omitempty"` // a support code can be used right now (B3d)
+}
+
+type supportInfo struct {
+	Salt string `json:"salt"`
+	Iter int    `json:"iter"`
 }
 
 type helloH struct {
@@ -453,10 +461,20 @@ func (c *secureChannel) SendJSON(ctx context.Context, v any) error {
 
 // Recv returns the next inner message. Must be called from one goroutine.
 func (c *secureChannel) Recv(ctx context.Context) (byte, []byte, error) {
-	rec, err := c.pipe.ReadRecord(ctx)
-	if err != nil {
-		return 0, nil, err
+	for {
+		rec, err := c.pipe.ReadRecord(ctx)
+		if err != nil {
+			return 0, nil, err
+		}
+		inner, data, err := c.open(rec)
+		if _, public := c.pipe.(mqttSigPipe); err != nil && public {
+			continue // on a public broker anyone can inject records: they must not end the attempt
+		}
+		return inner, data, err
 	}
+}
+
+func (c *secureChannel) open(rec []byte) (byte, []byte, error) {
 	if len(rec) < 9+16+1 || rec[0] != recSealed {
 		return 0, nil, errors.New("mdp: bad record")
 	}

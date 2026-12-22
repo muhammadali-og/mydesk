@@ -3,7 +3,7 @@
 // module only provides "pipes" (WebSocket-shaped transports) for it.
 import { mdpClientHandshake, mdpVerifyHostHello, INNER_JSON, mdpDecodeJSON } from './mdp.js';
 
-const MAX_HELLO_CHECKS = 6;   // bound the verification work an attacker can trigger
+const MAX_HELLO_CHECKS = 40;  // bound the verification work an attacker can trigger, without letting a few fakes end the attempt
 import { mqttConnect, randomHex } from './mqtt.js';
 
 export const DEFAULT_BROKERS = [
@@ -137,7 +137,9 @@ class SignalPipe extends PipeBase {
     this.hostTopic = 'mydesk/v1/h/' + id;
     this.id = id;
     this.helloCRec = null;           // our raw HELLO_C, to verify answers against
-    this.checks = 0;                 // candidate answers verified so far (bounded)
+    this.checks = 0;                 // candidate answers so far (bounded)
+    this.verifying = Promise.resolve();
+    this.public = true;              // MdpChannel ignores records it can't open here
     this.hooks = hooks;                 // {onHelloH(), fail(err)}
     this.slots = brokers.map((url) => ({ url, client: null, ready: false }));
     this.locked = -1;
@@ -182,7 +184,7 @@ class SignalPipe extends PipeBase {
       // proves ownership of this ID (derived key + valid signature) counts.
       if (!this.helloCRec || this.checks >= MAX_HELLO_CHECKS) return;
       this.checks++;
-      mdpVerifyHostHello(this.helloCRec, rec, this.id).then((pub) => {
+      this.verifying = this.verifying.then(() => (this.stopped ? null : mdpVerifyHostHello(this.helloCRec, rec, this.id, this.hooks.pinnedPub))).then((pub) => {
         if (!pub || this.stopped) return;                   // forged/garbage: ignore
         if (this.pub === null) {
           this.pub = pub;
@@ -303,6 +305,7 @@ export async function connectP2P(id, { name = 'MyDesk web client', pinnedPub = n
 
   let pc = null, dcPipe = null, channel = null, finished = false;
   const sig = new SignalPipe(String(id), brokers, {
+    pinnedPub,
     onHelloH: () => onStatus('Securing…'),
     fail: (e) => failFn(e),
   });

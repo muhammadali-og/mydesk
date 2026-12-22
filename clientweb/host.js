@@ -4,8 +4,9 @@ import { $, el, toast } from './util.js';
 import {
   viewModel, fmtDuration, countdownLeft, countdownFraction, permSummary, validatePassword, fmtHostId,
   TRUST_REQUEST_CHOICES, TRUST_SESSION_CHOICES, REMEMBER_DAYS_CHOICES, TRUST_ALWAYS_WARNING, normTrustDays, fmtExpiry, fmtLastUsed,
-  trustOffer, TRUST_OFF_HINT, TRUST_PROMPT_HINT, disconnectPrompt,
+  trustOffer, TRUST_OFF_HINT, TRUST_PROMPT_HINT, disconnectPrompt, fmtSupportCode, IDLE_CHOICES,
 } from './hostbridge.js';
+import { qrSvg } from './qr.js';
 
 const POLL_MS = 1000;
 const CHAT_KEEP = 200;
@@ -142,6 +143,15 @@ export function initHost(bridge, hooks) {
     err.hidden = !(vm.serverError && vm.online.kind !== 'ok');
     err.textContent = vm.serverError;
 
+    const sup = vm.support;
+    $('supBox').hidden = !sup;
+    if (sup) {
+      $('supOn').hidden = !sup.code;
+      $('supOff').hidden = !!sup.code;
+      $('supCode').textContent = sup.code ? fmtSupportCode(sup.code) : '';
+      $('supLeft').textContent = 'Works once, for the next ' + fmtDuration(sup.expiresIn);
+    }
+
     const lan = $('hostLan');
     const sig = vm.lanUrls.join('|');
     lan.hidden = vm.lanUrls.length === 0;
@@ -177,16 +187,18 @@ export function initHost(bridge, hooks) {
     li.querySelector('button').hidden = ok || !canAct;
   }
 
-  $('hostCopy').addEventListener('click', async () => {
-    const text = vm.id;
-    if (!text) return;
-    try { await navigator.clipboard.writeText(text); toast('ID copied', true); return; } catch { /* fall back */ }
-    try {
-      const r = document.createRange(); r.selectNodeContents($('hostId'));
-      const s = getSelection(); s.removeAllRanges(); s.addRange(r);
-      toast(document.execCommand('copy') ? 'ID copied' : 'Select the ID and copy it', true);
-    } catch { toast('Select the ID and copy it'); }
-  });
+  async function copyText(text, okMsg) {
+    let ok = true;
+    try { await navigator.clipboard.writeText(text); } catch {     // no permission or not a secure page
+      const t = el('textarea', { class: 'offscreen' });
+      t.value = text;
+      document.body.appendChild(t); t.select();
+      ok = document.execCommand('copy');
+      t.remove();
+    }
+    if (ok) toast(okMsg, true); else toast('Could not copy. Select the text and copy it yourself.');
+  }
+  $('hostCopy').addEventListener('click', () => { if (vm.id) copyText(vm.id, 'ID copied'); });
 
   $('hostSwitch').addEventListener('change', async (e) => {
     const on = e.target.checked;
@@ -486,6 +498,13 @@ export function initHost(bridge, hooks) {
     $('hsAutoRow').hidden = !(isDesktop && typeof bridge.setAutostart === 'function');
     if (document.activeElement !== auto) auto.checked = vm.platform.autostart;
     auto.disabled = locked && !vm.platform.has.includes('autostart');
+    $('hsLockRow').hidden = vm.lockOnEnd === null;
+    if (document.activeElement !== $('hsLock')) $('hsLock').checked = !!vm.lockOnEnd;
+    $('hsLock').disabled = locked;
+    $('hsIdleRow').hidden = vm.idleMinutes === null;
+    if (document.activeElement !== $('hsIdle')) $('hsIdle').value = String(vm.idleMinutes || 0);
+    $('hsIdle').disabled = locked;
+    renderTotp(locked);
     $('pwState').textContent = vm.passwordSet
       ? 'A password is set. Setting a new one replaces it.'
       : 'No password set. Every connection needs someone here to accept it.';
@@ -533,6 +552,65 @@ export function initHost(bridge, hooks) {
     try { await bridge.saveSettings({ update_check: e.target.checked }); } catch (err) { fail(err); }
     poll();
   });
+  fillSelect($('hsIdle'), IDLE_CHOICES, 0);
+  $('hsIdle').addEventListener('change', (e) => run(() => bridge.saveSettings({ idle_minutes: Number(e.target.value) }), 'Saved'));
+  $('hsLock').addEventListener('change', (e) => run(() => bridge.saveSettings({ lock_on_end: e.target.checked })));
+
+  // Two-step codes. The secret and the backup codes only exist in this panel, until it is closed.
+  let tfStep = '';                                   // '' | 'setup' | 'backup'
+  function renderTotp(locked) {
+    const t = vm.totp;
+    $('tfBox').hidden = !t;
+    if (!t) return;
+    $('tfState').textContent = t.enabled
+      ? 'On. Signing in with the password also needs a code from your authenticator app. ' + t.backupLeft + (t.backupLeft === 1 ? ' backup code left.' : ' backup codes left.')
+      : vm.passwordSet ? 'Off. Turn it on so a leaked password alone lets nobody in.'
+        : 'Set a password first. The code is asked for together with it.';
+    $('tfStart').hidden = t.enabled || !!tfStep;
+    $('tfStart').disabled = locked || !vm.passwordSet;
+    $('tfOff').hidden = !t.enabled || !!tfStep;
+    $('tfOff').disabled = locked;
+    $('tfSetup').hidden = tfStep !== 'setup';
+    $('tfBackup').hidden = tfStep !== 'backup';
+  }
+  function tfShow(step) {
+    tfStep = step;
+    if (step !== 'setup') { $('tfQr').textContent = ''; $('tfKey').textContent = ''; $('tfCode').value = ''; }
+    if (step !== 'backup') $('tfCodes').textContent = '';
+    renderTotp(lockedSettings());
+  }
+  async function tfRun(fn) {
+    $('tfErr').textContent = '';
+    try { await fn(); } catch (e) { $('tfErr').textContent = e.message || String(e); }
+    poll();
+  }
+  $('tfStart').addEventListener('click', () => tfRun(async () => {
+    const j = await bridge.totp('begin');
+    $('tfQr').replaceChildren(qrSvg(j.uri));
+    $('tfKey').textContent = j.secret.replace(/(.{4})(?=.)/g, '$1 ');
+    tfShow('setup');
+    $('tfCode').focus();
+  }));
+  $('tfSetup').addEventListener('submit', (e) => {
+    e.preventDefault();
+    tfRun(async () => {
+      const j = await bridge.totp('enable', $('tfCode').value);
+      tfShow('backup');
+      for (const c of j.backup) $('tfCodes').appendChild(el('li', { text: c }));
+      $('tfDone').focus();
+    });
+  });
+  $('tfOff').addEventListener('click', () => {
+    if (confirm('Turn off two-step codes?\n\nThe password alone is then enough to connect. Your backup codes stop working.')) tfRun(() => bridge.totp('disable'));
+  });
+  $('tfCancel').addEventListener('click', () => { $('tfErr').textContent = ''; tfShow(''); });
+  $('tfDone').addEventListener('click', () => tfShow(''));
+  $('tfCopy').addEventListener('click', () => copyText($('tfKey').textContent.replace(/ /g, ''), 'Key copied'));
+  $('tfCopyCodes').addEventListener('click', () => copyText([...$('tfCodes').children].map((n) => n.textContent).join('\n'), 'Codes copied'));
+
+  $('supNew').addEventListener('click', () => run(() => bridge.support(true), vm.managed ? 'Answer the MyDesk prompt on this PC to create the code' : ''));
+  $('supCancel').addEventListener('click', () => run(() => bridge.support(false), 'The code no longer works'));
+
   $('hsAutostart').addEventListener('change', async (e) => {
     try { await bridge.setAutostart(e.target.checked); toast(e.target.checked ? 'MyDesk will start with Windows' : 'Autostart off', true); } catch (err) { fail(err); }
     poll();

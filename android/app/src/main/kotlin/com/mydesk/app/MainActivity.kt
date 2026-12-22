@@ -297,12 +297,23 @@ class MainActivity : AppCompatActivity() {
                     val remember = boolArg(a, "trust_remember")
                     val rememberDays = intArg(a, "trust_remember_days")
                     if (rememberDays != null && rememberDays !in MyDeskHost.REMEMBER_DAYS) return err("invalid trust_remember_days")
+                    val idle = intArg(a, "idle_minutes")
+                    val lockOnEnd = boolArg(a, "lock_on_end")
+                    if (idle != null && idle !in MyDeskHost.IDLE_CHOICES) return err(MyDeskHost.IDLE_MSG)
                     if (a.has("name")) AppCore.store.put("device_name", a.optString("name").trim().take(64).ifEmpty { null })
                     if (a.has("interactive")) host.setInteractive(a.optBoolean("interactive", true))
                     if (trustOn != null || remember != null || rememberDays != null) host.setTrustSettings(trustOn, remember, rememberDays)
+                    if (idle != null || lockOnEnd != null) host.setSessionSettings(idle, lockOnEnd)
                     AppCore.fire("changed")
                     ok()
                 }
+                "totp" -> when (a.optString("action")) {
+                    "begin" -> host.totpBegin().toString()
+                    "enable" -> JSONObject().put("backup", org.json.JSONArray(host.totpEnable(a.optString("code")))).toString()
+                    "disable" -> { host.totpDisable(); ok() }
+                    else -> err("bad request")
+                }
+                "support" -> { if (a.optBoolean("on")) host.newSupportCode() else host.cancelSupportCode(); ok() }
                 "respond" -> result(host.respond(a.getString("rid"), a.getString("action"), intArg(a, "trust_days") ?: 0))
                 "trustSession" -> {
                     val days = intArg(a, "days") ?: return err("invalid days")

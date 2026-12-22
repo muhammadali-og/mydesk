@@ -72,6 +72,8 @@ interface InputSink {
     fun text(s: String)
     fun key(name: String)
     fun available(): Boolean
+    /** Locks the screen; false if this device can't. */
+    fun lock(): Boolean = false
 }
 
 interface ClipboardSink {
@@ -85,6 +87,8 @@ interface HostUi {
     /** State changed (sessions/pending/chat/presence); re-read stateJson(). May be called from any thread. */
     fun changed()
     fun log(s: String)
+    /** Tell the device owner something they should see (a session started, sign-in was locked). */
+    fun notice(title: String, text: String) {}
 }
 
 interface Store {

@@ -16,9 +16,10 @@ import (
 // ctrlMsg is a control message on stream 0.
 //
 //	service -> helper: ask {rid,name,ip,device_id,trust}, status {connected,error},
-//	                   reply {rid,ok,found,error}
+//	                   reply {rid,ok,found,error}, notice {name,error}, support_code {key}
 //	helper -> service: answer {rid,action,trust_days}, sas,
-//	                   untrust {rid,key}, untrust_all {rid}, history_clear {rid}
+//	                   untrust {rid,key}, untrust_all {rid}, history_clear {rid},
+//	                   support {rid}, support_cancel {rid}
 //
 // The service is the only writer of the machine config (B3b): the helper's
 // control window may only reduce access, and does so through the service.
@@ -116,7 +117,7 @@ func (l *svcLink) handleCtrl(pc *pipeConn, b []byte) {
 			default:
 			}
 		}
-	case "untrust", "untrust_all", "history_clear":
+	case "untrust", "untrust_all", "history_clear", "support", "support_cancel":
 		if m.Rid != "" {
 			go l.configOp(pc, m)
 		}
@@ -148,7 +149,8 @@ func (l *svcLink) handleCtrl(pc *pipeConn, b []byte) {
 }
 
 // configOp performs a config change the helper's control window asked for.
-// Only reductions exist here: removing trust, clearing the history.
+// Only reductions exist here (removing trust, clearing the history), except
+// for a support code, which the PC user confirmed in the helper's own prompt.
 func (l *svcLink) configOp(pc *pipeConn, m ctrlMsg) {
 	r := ctrlMsg{T: "reply", Rid: m.Rid}
 	var err error
@@ -161,6 +163,14 @@ func (l *svcLink) configOp(pc *pipeConn, m ctrlMsg) {
 		r.Found, err = l.srv.removeTrusted(m.Key)
 	case "untrust_all":
 		err = l.srv.clearTrusted()
+	case "support":
+		var code string
+		if code, _, err = l.srv.support.issue(l.srv.auth.now()); err == nil {
+			l.srv.logf("support code created")
+			err = pc.sendCtrl(ctrlMsg{T: "support_code", Key: code})
+		}
+	case "support_cancel":
+		l.srv.support.clear()
 	case "history_clear":
 		if err = l.srv.clearHistory(); err == nil {
 			l.srv.logf("connection history cleared from the control window")
@@ -181,6 +191,13 @@ func validTrustDays(d int) bool {
 	}
 	_, err := trustUntil(d, time.Time{})
 	return err == nil
+}
+
+// notice shows a notification through the helper (server.noticeHook).
+func (l *svcLink) notice(title, text string) {
+	if pc := l.current(); pc != nil {
+		_ = pc.sendCtrl(ctrlMsg{T: "notice", Name: title, Error: text})
+	}
 }
 
 // ask lets the helper show the "incoming connection" prompt to the PC user.
@@ -459,6 +476,10 @@ func serveHelperConn(ctx context.Context, srv *server, pc *pipeConn) error {
 			}()
 		case "reply":
 			ops.deliver(m)
+		case "support_code":
+			srv.support.show(m.Key, srv.auth.now().Add(supportCodeTTL))
+		case "notice":
+			srv.notice(m.Name, m.Error)
 		case "status":
 			if srv.rv != nil {
 				srv.rv.setStatus(m.Connected, m.Error)
