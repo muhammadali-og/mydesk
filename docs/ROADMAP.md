@@ -28,29 +28,30 @@ Trusted devices (now being built) remove the Accept click. But **the desktop app
 | 7 | **Protect the identity key at rest** ✅ 2026-12-21 | `identity_key` sat in plain JSON. Anyone who copied config.json became this PC | Done: Windows keeps it as `identity_key_dpapi`, DPAPI user scope for the desktop app and machine scope for the service's folder (SYSTEM + Administrators only, and elevated installs must read it). Old plain keys are encrypted on the next start, same ID. A key that can't be decrypted stops the start instead of being replaced. Android already keeps its key in the AndroidKeyStore |
 | 8 | **Update check from GitHub Releases** ✅ Windows host | Users run old builds forever otherwise | Serverless: GitHub's public API. Show "update available" with the changelog. Never install silently without a signature check |
 
-## Tier 2: soon
+## Tier 2: done in v3.2.0, except #17
+Built 2026-12-21. What is tested and what is not: `docs/CONTEXT.md`, newest log entry. **#17 needs the project owner:** apply at the SignPath Foundation, then add signing to `release.yml`.
 | # | Feature | Why | Notes |
 |---|---|---|---|
-| 9 | **Wake-on-LAN through a LAN helper** | Switch on a sleeping PC from outside | Serverless trick: another MyDesk device on the same LAN (a second PC, or an Android phone left at home) gets a sealed "wake" request over MQTT and broadcasts the magic packet. The host records its MAC while awake |
-| 10 | **Audio** | Videos, calls and alerts on the remote PC | WebRTC audio track; Windows WASAPI loopback; Android `AudioPlaybackCapture` (Android 10+, limited by app policy) |
-| 11 | **Drag-and-drop upload; images and files on the clipboard** | Everyday file moves without the file panel | The browser drop event goes into the existing upload path |
-| 12 | **TOTP two-factor for the unattended password** | Defence in depth if the password leaks | Fully local (RFC 6238); a QR code for the authenticator app; backup codes |
-| 13 | **Session timeout, and lock the PC when the session ends** | Don't leave the PC unlocked after a session | Host settings; AnyDesk has both |
-| 14 | **"Help me" mode: one-time support code** | Helping mom: she reads out a short code, no password or account | A temporary password valid for one session, shown big on her screen (like Quick Assist) |
-| 15 | **Whiteboard / pointer on the remote screen** | Show mom where to click | A transparent overlay window on the host that draws strokes sent by the viewer |
-| 16 | **Mobile viewer gestures** | The phone is the main viewer | Two-finger scroll, a three-finger tap for the keyboard, a right-click button, zoom that follows the cursor |
+| 9 | **Wake-on-LAN through a LAN helper** ✅ | Switch on a sleeping PC from outside | Serverless trick: another MyDesk device on the same LAN (a second PC, or an Android phone left at home) gets a sealed "wake" request over MQTT and broadcasts the magic packet. The host records its MAC while awake |
+| 10 | **Audio** ✅ | Videos, calls and alerts on the remote PC | WebRTC audio track; Windows WASAPI loopback; Android `AudioPlaybackCapture` (Android 10+, limited by app policy) |
+| 11 | **Drag-and-drop upload; images and files on the clipboard** ✅ | Everyday file moves without the file panel | The browser drop event goes into the existing upload path |
+| 12 | **TOTP two-factor for the unattended password** ✅ | Defence in depth if the password leaks | Fully local (RFC 6238); a QR code for the authenticator app; backup codes |
+| 13 | **Session timeout, and lock the PC when the session ends** ✅ | Don't leave the PC unlocked after a session | Host settings; AnyDesk has both |
+| 14 | **"Help me" mode: one-time support code** ✅ | Helping mom: she reads out a short code, no password or account | A temporary password valid for one session, shown big on her screen (like Quick Assist) |
+| 15 | **Whiteboard / pointer on the remote screen** ✅ | Show mom where to click | A transparent overlay window on the host that draws strokes sent by the viewer |
+| 16 | **Mobile viewer gestures** ✅ | The phone is the main viewer | Two-finger scroll, a three-finger tap for the keyboard, a right-click button, zoom that follows the cursor |
 | 17 | **Code-sign the Windows build** | SmartScreen warnings scare users | Free for open source through the SignPath Foundation (needs an application) |
-| 18 | **Android host file transfer** | Files are off on Android today | Storage Access Framework picker; scoped storage |
+| 18 | **Android host file transfer** ✅ | Files are off on Android today | Storage Access Framework picker; scoped storage |
 
 ## Tier 3: later or niche
-* **Remote terminal** (PowerShell) over the session, gated by its own permission.
-* **TCP port forwarding / tunnels**: niche and powerful, so off by default.
-* **Switch sides**.
-* **System info panel; sign out / shut down actions**.
-* **Address-book groups and tags**, export and import, and syncing between your own devices over MyDesk itself (no cloud).
-* **Relay through one of your own devices** for networks where direct P2P fails (strict CGNAT on both ends). A TURN-like role on a PC you trust, end-to-end encrypted.
+**Done in v3.2.0:** switch sides; system info; sign out and shut down; address-book groups, export and import; several viewers at once, each with its own permissions.
+
+**Not built, and why:**
+* **Remote terminal** (PowerShell): a viewer with control can already open one on the screen. A hidden one adds risk and little else.
+* **TCP port forwarding / tunnels**: a browser can't listen on a port, and it would open the PC's whole network to a viewer.
+* **Address-book syncing**: export and import covers it for now. Idea: syncing between your own devices over MyDesk itself (no cloud).
+* **Relay through one of your own devices** (a project of its own; until then the TURN field or `server/` covers these networks) for networks where direct P2P fails (strict CGNAT on both ends). A TURN-like role on a PC you trust, end-to-end encrypted.
 * **Remote printing**: high effort, rare need.
-* **Multiple viewers in one session** (view-only spectators).
 
 ## Security follow-ups (from the trusted-devices review, 2026-12-06)
 * ~~Trusted devices in service mode~~: done 2026-12-07 (SYSTEM prompt on a private desktop, admin CLI; verified at the lock screen).
@@ -59,8 +60,8 @@ Trusted devices (now being built) remove the Accept click. But **the desktop app
 
 ## Security follow-ups (from the full review, 2026-12-21)
 Fixed the same day: remote Files refused network and device paths (an NTLM hash leak); keys and mouse buttons a viewer left held are released when the session ends or loses Input; the password hash is DPAPI-encrypted at rest like the device key; the Android signing secrets reach only the APK build step. Still open, most important first:
-* **Password spraying across every online host.** Online IDs are public (retained presence on the brokers), and the per-host and per-IP limits still allow thousands of guesses a day from many IPs. Reject common and low-variety passwords (Windows, Android, web), notify the PC user after repeated failures, and ship TOTP (#12).
-* **Anyone watching the brokers can abort a connection attempt** with a junk record (the client gives up after 6 bad HELLO_H; the host's first record must be the offer), and 30 hellos a minute plus 8 idle pre-auth slots block new connections. While signalling, drop records that fail to decrypt instead of aborting; check the signature before PBKDF2 and count only valid candidates; shorten the pre-auth wait.
+* **Password spraying across every online host.** Online IDs are public (retained presence on the brokers), and the per-host and per-IP limits still allow thousands of guesses a day from many IPs. **Mostly done in v3.2.0:** weak passwords are refused and TOTP exists. Still open: notify the PC user after repeated failures.
+* **Anyone watching the brokers can abort a connection attempt** with a junk record (the client gives up after 6 bad HELLO_H; the host's first record must be the offer), and 30 hellos a minute plus 8 idle pre-auth slots block new connections. **Junk records no longer abort a connection (v3.2.0).** Still open: a stranger can use up the global 30 hellos a minute and the 8 pre-auth slots (3 minutes each).
 * **HELLO_H's name, salt and auth flags aren't signed** (a broker can change the shown name, hide device sign-in, or swap the salt to lock the user out). Sign them with the transcript in a protocol v2 (Go, JS, Kotlin).
 * **Names in clear on the brokers:** the viewer's device name is in HELLO_C. Send it only inside the sealed `auth`.
 * **`mydesk-console.exe` serves the LAN web app over plain HTTP by default** (`-lan=true -tls=false`). Default to `-lan=false` or TLS.

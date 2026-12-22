@@ -36,7 +36,7 @@ export function onlineStatus(state) {
   const srv = s.server || {};
   const p2p = s.p2p || {};
   const on = Number(p2p.brokers) || 0, total = Number(p2p.total) || 0;
-  if (on > 0) return { kind: 'ok', text: 'Online, ' + on + '/' + total + ' brokers' };
+  if (on > 0) return { kind: 'ok', text: 'Online' };
   if (srv.connected) return { kind: 'ok', text: 'Online' };
   if (total > 0 && !srv.error) return { kind: 'warn', text: 'Connecting…' };
   return { kind: 'bad', text: 'Offline' };
@@ -79,7 +79,7 @@ export const IDLE_CHOICES = [
 // ---------------------------------------------------------------- trusted devices (PROTOCOL_V2 B3b)
 /** Accept-dialog choices. trust_days: 0 = don't trust, -1 = no expiry. */
 export const TRUST_REQUEST_CHOICES = [
-  { days: 0, label: "Don't trust" }, { days: 1, label: '1 day' }, { days: 7, label: '7 days' },
+  { days: 0, label: 'No, ask me each time' }, { days: 1, label: '1 day' }, { days: 7, label: '7 days' },
   { days: 30, label: '30 days' }, { days: -1, label: 'Always' },
 ];
 /** Session-card choices ("Trust this device…"): 0 is not allowed there. */

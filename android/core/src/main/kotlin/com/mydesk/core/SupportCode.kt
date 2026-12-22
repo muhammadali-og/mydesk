@@ -45,6 +45,6 @@ internal class SupportCode(private val now: () -> Long) {
     companion object {
         const val TTL_MS = 10 * 60_000L
         const val LEN = 8
-        const val MAX_FAILS = 5
+        const val MAX_FAILS = 50 // guesses are rate limited; a low number lets a stranger kill every code
     }
 }

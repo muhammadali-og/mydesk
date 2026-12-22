@@ -168,6 +168,7 @@ class SigninTest {
         assertEquals("ok", ok.result)
         assertTrue(ok.reply.getJSONObject("perm").getBoolean("input"))
         assertTrue(ok.reply.has("resume"))
+        assertFalse(host.newSupportCode(), "a code was made while a session could read it")
         assertEquals("support", state().getJSONArray("history").getJSONObject(0).getString("mode"))
         await("connect notice") { ui.notices.any { "support code" in it } }
         ok.bye()

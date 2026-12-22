@@ -568,6 +568,7 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 	if a, ok := ch.pipe.(interface{ authed() }); ok {
 		a.authed() // authenticated: large records (uploads) allowed from now on
 	}
+	s.support.clear() // service mode keeps the code here, the session in the helper (addSession)
 	sctx, c := context.WithTimeout(ctx, 10*time.Second)
 	okMsg := map[string]any{"t": "auth_ok", "perm": granted, "id": deviceID, "host": s.deviceName()}
 	trustSent := int64(-1) // what the viewer was told about its trust (-1 = not trusted)

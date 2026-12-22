@@ -79,6 +79,12 @@
           <p id="homeErr" class="err" role="alert"></p>
         </form>
 
+        <section id="recentSec" class="card plain" aria-labelledby="recentTitle">
+          <h2 id="recentTitle">Your devices</h2>
+          <div id="recentRow" class="booklist"></div>
+          <p id="recentEmpty" class="empty">Nothing here yet. Connect once with a device’s 10-digit ID and it stays in this list, one click away.</p>
+        </section>
+
         <section id="hostCard" class="card hero-card" hidden aria-labelledby="hostCardTitle">
           <div class="card-top">
             <h2 id="hostCardTitle">This device</h2>
@@ -89,10 +95,6 @@
             <button id="hostCopy" type="button" class="btn">Copy ID</button>
           </div>
           <p id="hostName" class="host-name"></p>
-          <dl class="facts">
-            <div><dt>Fingerprint</dt><dd id="hostFp" class="mono"></dd></div>
-            <div><dt>Unattended password</dt><dd id="hostPw"></dd></div>
-          </dl>
           <div id="supBox" class="support" hidden>
             <div id="supOff" class="support-off">
               <p class="note">Need help from someone? A support code lets one person connect once, without the password.</p>
@@ -105,6 +107,10 @@
               <button id="supCancel" type="button" class="btn">Cancel the code</button>
             </div>
           </div>
+          <dl class="facts">
+            <div><dt>Fingerprint</dt><dd id="hostFp" class="mono"></dd></div>
+            <div><dt>Unattended password</dt><dd id="hostPw"></dd></div>
+          </dl>
           <p id="hostErr" class="err" hidden></p>
           <div id="androidBox" class="android-box" hidden>
             <label class="switch-row">
@@ -124,12 +130,6 @@
             </ul>
           </div>
           <ul id="hostLan" class="lan" hidden></ul>
-        </section>
-
-        <section id="recentSec" class="card plain" aria-labelledby="recentTitle">
-          <h2 id="recentTitle">Your devices</h2>
-          <div id="recentRow" class="booklist"></div>
-          <p id="recentEmpty" class="empty">Nothing here yet. Connect once with a device’s 10-digit ID and it stays in this list, one click away.</p>
         </section>
       </section>
 
@@ -164,7 +164,7 @@
         <section id="inSec" class="card" hidden aria-labelledby="inTitle">
           <div class="card-top"><h2 id="inTitle">Connected to this device</h2><button id="inClear" type="button" class="btn small">Clear</button></div>
           <div id="inList" class="booklist"></div>
-          <p class="note">IDs here are what the other device reported. Connecting back still checks that device's key.</p>
+          <p class="note">IDs here are what the other device reported. Connecting back still checks that device’s key.</p>
         </section>
       </section>
 
@@ -176,6 +176,7 @@
           <h2 id="hsTitle">This device</h2>
           <label class="lbl" for="hsName">Device name</label>
           <input id="hsName" type="text" maxlength="64" autocomplete="off">
+          <div class="row"><button id="hsSave" type="button" class="btn primary">Save name</button></div>
           <label class="switch-row">
             <span class="switch-text"><b>Allow requests to connect</b><small>Ask someone at this device to accept incoming connections.</small></span>
             <input id="hsInteractive" type="checkbox" role="switch">
@@ -212,7 +213,6 @@
             <button id="smBtn" type="button" class="btn"></button>
             <p id="smErr" class="err" role="alert"></p>
           </div>
-          <div class="row"><button id="hsSave" type="button" class="btn primary">Save device settings</button></div>
           <p id="hsErr" class="err" role="alert"></p>
 
           <form id="pwForm" class="pw-form" autocomplete="off">
@@ -337,7 +337,7 @@
     <p id="reqSub" class="note"></p>
     <p id="reqDev" class="req-dev" hidden></p>
     <div id="reqTrustRow" class="req-trust" hidden>
-      <label class="lbl" for="reqTrust">Trust this device</label>
+      <label class="lbl" for="reqTrust">Let this device in later without asking</label>
       <select id="reqTrust" aria-describedby="reqTrustNote"></select>
       <p id="reqTrustNote" class="note">A trusted device connects later without anyone accepting. Only trust your own devices.</p>
     </div>
@@ -347,8 +347,8 @@
     <p id="reqQueue" class="note" hidden></p>
     <p id="reqErr" class="err" role="alert"></p>
     <div class="req-actions">
-      <button id="reqAccept" type="button" class="btn primary big">Accept, full control</button>
-      <button id="reqView" type="button" class="btn big">View only</button>
+      <button id="reqAccept" type="button" class="btn primary big">Allow full control</button>
+      <button id="reqView" type="button" class="btn big">Allow viewing only</button>
       <button id="reqReject" type="button" class="btn big danger">Reject</button>
     </div>
   </div>
@@ -368,7 +368,7 @@
   <div class="center-col">
     <h2 id="authHost">Remote device</h2>
     <p id="authId" class="sub"></p>
-    <p class="verify">The other device must show this fingerprint <b id="authFp"></b></p>
+    <p class="verify">Right device? Its MyDesk Home screen shows this same fingerprint <b id="authFp"></b></p>
     <p class="enc">Encrypted end to end, connected directly</p>
 
     <form id="authForm" class="authbox">
@@ -385,7 +385,7 @@
         <button id="authPwBtn" type="submit" class="btn primary big">Connect</button>
       </div>
       <div id="orSep" class="sep-or" hidden>or</div>
-      <button id="authReq" type="button" class="btn big" hidden>Request access</button>
+      <button id="authReq" type="button" class="btn big" hidden>Ask them to accept</button>
     </form>
 
     <div id="authWait" class="authbox" hidden>
@@ -481,11 +481,12 @@
         <input id="clipAuto" type="checkbox" role="switch">
         <span class="switch" aria-hidden="true"></span>
       </label>
-      <div class="row"><button type="button" id="clipGet" class="btn">Get their clipboard</button><button type="button" id="clipCopy" class="btn">Copy to this device</button></div>
+      <div class="row"><button type="button" id="clipGet" class="btn">Get their clipboard</button></div>
       <textarea id="clipOut" rows="3" placeholder="Their clipboard appears here" aria-label="Clipboard of the remote device" spellcheck="false"></textarea>
+      <div class="row"><button type="button" id="clipCopy" class="btn">Copy this text</button></div>
       <div id="clipFiles" class="filelist"></div>
       <textarea id="clipIn" rows="3" placeholder="Text to send" aria-label="Text to send" spellcheck="false"></textarea>
-      <div class="row"><button type="button" id="clipPaste" class="btn">Paste from this device</button><button type="button" id="clipSend" class="btn primary">Send</button></div>
+      <div class="row"><button type="button" id="clipPaste" class="btn">Paste my clipboard here</button><button type="button" id="clipSend" class="btn primary">Send to them</button></div>
     </section>
 
     <section id="p-chat" class="panel" hidden>

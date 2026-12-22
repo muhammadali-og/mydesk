@@ -3,7 +3,7 @@
 ; Expects ..\dist\mydesk.exe (the GUI build, see scripts\build.ps1).
 
 #define AppName "MyDesk"
-#define AppVersion "3.1.0"
+#define AppVersion "3.2.0"
 #define AppExe "mydesk.exe"
 
 [Setup]

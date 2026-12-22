@@ -420,11 +420,16 @@ class MyDeskHost(
 
     // ------------------------------------------------------------------ support code (PROTOCOL_V2 B3d)
 
-    /** Makes a code that lets one helper connect once within 10 minutes. */
-    fun newSupportCode() {
+    /**
+     * Makes a code that lets one helper connect once within 10 minutes. False while someone is connected: they could
+     * read it off the screen and come back with full permissions.
+     */
+    fun newSupportCode(): Boolean {
+        if (sessions.isNotEmpty()) return false
         support.issue()
         log("support code created")
         changed()
+        return true
     }
 
     fun cancelSupportCode() {
@@ -956,6 +961,7 @@ class MyDeskHost(
             fail("resume_failed", 0)
             return
         }
+        support.clear() // it may be on the screen this session sees
         var started = false
         var resumable = false
         try {

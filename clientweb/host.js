@@ -519,9 +519,9 @@ export function initHost(bridge, hooks) {
     $('hsService').hidden = !locked;
     $('hsName').disabled = locked; $('hsInteractive').disabled = locked; $('hsSave').disabled = locked;
     $('pwNew').disabled = locked; $('pwConfirm').disabled = locked; $('pwSave').disabled = locked;
+    if (document.activeElement !== $('hsInteractive')) $('hsInteractive').checked = vm.interactive;
     if (!dirty.settings) {
       if (document.activeElement !== $('hsName')) $('hsName').value = vm.name;
-      $('hsInteractive').checked = vm.interactive;
     }
     const upd = $('hsUpdate');
     $('hsUpdRow').hidden = !(isDesktop && vm.updateCheck !== null);
@@ -573,13 +573,14 @@ export function initHost(bridge, hooks) {
       renderServiceMode();
     } catch (e) { $('smErr').textContent = e.message || String(e); }
   });
-  for (const id of ['hsName', 'hsInteractive']) $(id).addEventListener('input', () => { dirty.settings = true; });
+  $('hsName').addEventListener('input', () => { dirty.settings = true; });
+  $('hsInteractive').addEventListener('change', (e) => run(() => bridge.saveSettings({ interactive: e.target.checked })));
   $('hsSave').addEventListener('click', async () => {
     $('hsErr').textContent = '';
     const name = $('hsName').value.trim();
     if (!name) { $('hsErr').textContent = 'Give this device a name.'; return; }
     try {
-      await bridge.saveSettings({ name: name.slice(0, 64), interactive: $('hsInteractive').checked });
+      await bridge.saveSettings({ name: name.slice(0, 64) });
       dirty.settings = false;
       toast('Device settings saved', true);
       poll();

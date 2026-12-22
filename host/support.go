@@ -8,6 +8,7 @@ import (
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"regexp"
 	"runtime"
 	"sync"
@@ -17,10 +18,12 @@ import (
 const (
 	supportCodeTTL   = 10 * time.Minute
 	supportCodeLen   = 8
-	supportMaxFails  = 5
+	supportMaxFails  = 50                                // guesses are limited per address and to about one a second; a low number lets a stranger kill every code
 	supportAlphabet  = "ABCDEFGHJKMNPQRSTUVWXYZ23456789" // no 0/O, 1/I/L
 	supportPromptFor = 60 * time.Second
 )
+
+var errSupportBusy = errors.New("Someone is connected. End that session first, then create a code.")
 
 func randomFrom(alphabet string, n int) string {
 	b := make([]byte, n)
@@ -110,7 +113,13 @@ func (c *supportCode) redeem(th, proof []byte, now time.Time) bool {
 // session can reach the sign-in screen and UAC prompts, so (as with access
 // requests, waitAnswer) the SYSTEM helper asks in its own prompt first: a
 // program running as the user can't create a code by itself.
+//
+// Not while someone is connected: they could read the code off the screen and
+// come back with full permissions (addSession drops a code already showing).
 func (s *server) newSupportCode() error {
+	if len(s.listSessions()) > 0 {
+		return errSupportBusy
+	}
 	op := s.getServiceOp()
 	if !s.managed || op == nil {
 		if _, _, err := s.support.issue(s.auth.now()); err != nil {
@@ -134,7 +143,7 @@ func (s *server) newSupportCode() error {
 			s.support.mu.Unlock()
 		}()
 		if messageBoxAsk("MyDesk - support code", "Create a code that lets one person control this PC once?\n\n"+
-			"Only do this if you asked someone you trust for help. The code works for 10 minutes.", supportPromptFor) != askYes {
+			"Only do this if you asked someone you trust for help. The code works for 10 minutes.", supportPromptFor) != askYes || len(s.listSessions()) > 0 {
 			return
 		}
 		if _, err := op("support", ""); err != nil { // the code comes back as its own message (serveHelperConn)

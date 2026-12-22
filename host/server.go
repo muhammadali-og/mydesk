@@ -135,6 +135,7 @@ func (s *server) deviceName() string {
 func (s *server) addSession(ss *session) {
 	s.sessMu.Lock()
 	s.sessions[ss.sid] = ss
+	s.support.clear() // it may be on the screen this session sees
 	s.sessMu.Unlock()
 }
 

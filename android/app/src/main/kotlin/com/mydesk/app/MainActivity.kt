@@ -364,7 +364,11 @@ class MainActivity : AppCompatActivity() {
                     "disable" -> { host.totpDisable(); ok() }
                     else -> err("bad request")
                 }
-                "support" -> { if (a.optBoolean("on")) host.newSupportCode() else host.cancelSupportCode(); ok() }
+                "support" -> {
+                    if (!a.optBoolean("on")) host.cancelSupportCode()
+                    else if (!host.newSupportCode()) return err("Someone is connected. End that session first, then create a code.")
+                    ok()
+                }
                 "respond" -> result(host.respond(a.getString("rid"), a.getString("action"), intArg(a, "trust_days") ?: 0))
                 "trustSession" -> {
                     val days = intArg(a, "days") ?: return err("invalid days")

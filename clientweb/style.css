@@ -1,5 +1,6 @@
 /* Hallmark v2.0.0 · genre: modern-minimal · theme: Midnight (dealt 2/3) · shape: app screen · signature: your devices as one live register, beside this device's own ID set large · fonts: the system's own, the app works offline and asks no third party */
-/* Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4 · weakest: S, a remote desktop reads like any dashboard; led with the device register and the ID instead of cards */
+/* Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4 · finish-review: subagent, 8 findings, 8 resolved · weakest: S, a remote desktop reads like any dashboard; led with the device register and the ID instead of cards */
+/* Hallmark · reworded "Recent" to "Your devices" · the list now shows every used device, online first */
 :root {
   /* hex, not oklch: Android WebViews before Chrome 111 can't read it. Mixed from Midnight's OKLCH values. */
   --color-paper: #03091b;
@@ -8,6 +9,7 @@
   --color-ink: #e7f0f9;
   --color-ink-2: #c0d3e8;
   --color-muted: #9bacc4;
+  --color-hint: #5f7399;
   --color-rule: #1e2b44;
   --color-rule-2: #3b4d6e;
   --color-accent: #6bcbf7;
@@ -217,17 +219,17 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
 .connect-label { font: 300 var(--text-xl)/1.2 var(--font-display); }
 .connect-row { display: flex; gap: var(--space-xs); }
 #remoteId {
-  flex: 1 1 auto; width: 0; min-width: 0; min-height: 60px; padding: 0 var(--space-md); font: 300 28px/1.2 var(--font-display); letter-spacing: -.01em;
+  flex: 1 1 auto; width: 0; min-width: 0; min-height: 52px; padding: 0 var(--space-md); font: 300 28px/1.2 var(--font-display); letter-spacing: -.01em;
   font-variant-numeric: tabular-nums;
 }
-.connect-row .btn { flex: 0 0 auto; min-height: 60px; padding: 0 var(--space-lg); }
-@media (max-width: 480px) { .connect-row { flex-direction: column; } #remoteId { flex: none; width: 100%; } .connect-row .btn { min-height: 52px; } }
+.connect-row .btn { flex: 0 0 auto; min-height: 52px; padding: 0 var(--space-lg); }
+@media (max-width: 480px) { .connect-row { flex-direction: column; } #remoteId { flex: none; width: 100%; } }
 input[type=text], input[type=url], input[type=password], select, textarea {
   min-height: 44px; padding: 0 var(--space-sm); font-size: var(--text-md); width: 100%;
   background: var(--color-paper); border: 1px solid var(--color-muted);
 }
 input::placeholder, textarea::placeholder { color: var(--color-muted); opacity: 1; }
-#remoteId::placeholder { color: var(--color-rule-2); }
+#remoteId::placeholder { color: var(--color-hint); }
 select { appearance: none; -webkit-appearance: none; padding-right: var(--space-xl); background-image: url("chevron.svg"); background-repeat: no-repeat; background-position: right 12px center; }
 input:disabled, select:disabled, textarea:disabled { opacity: .55; cursor: not-allowed; }
 
