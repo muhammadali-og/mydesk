@@ -13,11 +13,13 @@ const state = { path: '', parent: null, loaded: false, listRid: 0, sep: '\\' };
 const downloads = new Map();    // rid -> download
 const uploads = new Map();      // rid -> upload
 let uploadQueue = Promise.resolve();
+let life = 0;                   // counts up with every connection: what was queued on one must never go to another
 
 export function bind(channelIo) { io = channelIo; }
 
 /** Session ended / reconnecting: abort everything. */
 export function reset() {
+  life++;
   for (const d of downloads.values()) d.fail('Connection lost', false);
   for (const u of uploads.values()) u.fail('Connection lost', false);
   downloads.clear(); uploads.clear();
@@ -121,15 +123,16 @@ function makeXfer(label, onCancel) {
 // ---------------------------------------------------------------- download
 function download(path, name) { fetchBlob(path, name).then((b) => saveBlob(b, name)).catch(() => { /* shown in the row */ }); }
 
-/** Fetch a remote file into memory. Rejects when it fails or is cancelled. */
-export function fetchBlob(path, name) {
-  return new Promise((resolve, reject) => startDownload(path, name, resolve, reject));
+/** Fetch a remote file into memory, or part by part into sink (which returns a promise). max: the size it was listed with.
+ *  Rejects when it fails, is cancelled or is larger than max. */
+export function fetchBlob(path, name, sink, max = Infinity) {
+  return new Promise((resolve, reject) => startDownload(path, name, resolve, reject, sink, max));
 }
 
-function startDownload(path, name, resolve, reject) {
+function startDownload(path, name, resolve, reject, sink, max) {
   const rid = nextRid();
   const d = {
-    rid, name, size: 0, chunks: [], n: 0, got: 0, started: false, done: false, resolve,
+    rid, name, max, size: 0, chunks: [], n: 0, got: 0, started: false, done: false, resolve, sink, tail: Promise.resolve(),
     ui: null,
     fail(msg, notify) {
       if (d.done) return;
@@ -149,8 +152,9 @@ function startDownload(path, name, resolve, reject) {
 function onGetR(m) {
   const d = downloads.get(m.rid);
   if (!d) return;
+  if (!(Number.isFinite(m.size) && m.size >= 0 && m.size <= d.max)) { d.fail('The file is larger than the device said', true); return; }
   d.started = true;
-  d.size = Number(m.size) || 0;
+  d.size = m.size;
   // Keep the name the user clicked: the remote side must not choose what
   // (or which file type) gets saved on this device.
   d.ui.progress(0, d.name + ' \u00b7 ' + fmtSize(d.size));
@@ -167,16 +171,23 @@ export function onChunk(p) {
     d.fail('Download aborted: the device sent more data than announced', true);
     return;
   }
-  d.chunks.push(data);          // payload buffer is private to this record: safe to retain
   d.got += data.length;
-  d.n++;
-  io.sendJSON({ t: 'fs_ack', rid, n: d.n });     // total chunks received so far
+  const n = ++d.n;                                // total chunks received so far
+  if (d.sink) {
+    d.tail = d.tail.then(() => d.done || d.sink(data)).then(() => { if (!d.done) io.sendJSON({ t: 'fs_ack', rid, n }); });
+    d.tail.catch((e) => d.fail(e.message || 'Can\u2019t save it here', true));
+  } else {
+    d.chunks.push(data);        // payload buffer is private to this record: safe to retain
+    io.sendJSON({ t: 'fs_ack', rid, n });
+  }
   d.ui.progress(d.size ? d.got / d.size : 0, d.name + ' \u00b7 ' + fmtSize(d.got) + ' / ' + fmtSize(d.size));
 }
 
-function onEnd(m) {
+async function onEnd(m) {
   const d = downloads.get(m.rid);
   if (!d) return;
+  try { await d.tail; } catch { return; }         // fail() has reported it
+  if (d.done) return;
   d.done = true;
   downloads.delete(d.rid);
   d.resolve(new Blob(d.chunks, { type: 'application/octet-stream' }));
@@ -193,10 +204,11 @@ function enqueueUploads(files) {
 
 /** Send files one after another. Resolves to true when all of them arrived. */
 export function uploadAll(dir, files) {
+  const my = life;
   const run = uploadQueue.then(async () => {
     let ok = true;
-    for (let i = 0; i < files.length && (ok || dir !== '@clipboard'); i++) ok = await uploadOne(dir, files[i], i < files.length - 1) && ok;
-    return ok;
+    for (let i = 0; i < files.length && my === life && (ok || dir !== '@clipboard'); i++) ok = await uploadOne(dir, files[i], i < files.length - 1) && ok;
+    return ok && my === life;
   });
   uploadQueue = run.catch(() => { /* reported in the row */ });
   return run;
@@ -230,7 +242,7 @@ function uploadOne(dir, file, more) {
     };
     u.ui = makeXfer('Uploading ' + file.name + '\u2026', () => u.fail('Cancelled', true));
     uploads.set(rid, u);
-    io.sendJSON(Object.assign({ t: 'fs_put', rid, dir, name: file.name, size: file.size }, more && dir === '@clipboard' ? { more: true } : {}));
+    io.sendJSON(Object.assign({ t: 'fs_put', rid, dir, name: file.name, size: file.size }, file.sub ? { sub: file.sub } : {}, more && dir === '@clipboard' ? { more: true } : {}));
     run(u).catch((e) => u.fail(e && e.message ? e.message : 'Upload failed', true));
   });
 }

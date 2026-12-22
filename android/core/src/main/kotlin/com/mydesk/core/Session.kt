@@ -54,6 +54,8 @@ class Session internal constructor(
     @Volatile private var active = host.clock()
     private var idleChecked = System.nanoTime()
     private var idleWarned = false
+    private var noFrameSince = 0L // 0: frames are coming
+    private var statusTold = ""
 
     private val stopped = AtomicBoolean(false)
     private val inFlight = AtomicInteger(0)
@@ -324,9 +326,28 @@ class Session internal constructor(
 
     /**
      * Warns a minute before, then ends a session nobody used for the configured time. Called from the capture
-     * thread; the setting is read every time, so a change applies to open sessions.
+     * thread; the setting is read every time, so a change applies to open sessions. Also says why no picture comes.
      */
     private fun checkIdle() {
+        updateIdle()
+        val msg = when {
+            idleWarned -> "This session ends in a minute because nothing is happening. Move the mouse or press a key to stay."
+            noFrameSince != 0L && System.nanoTime() - noFrameSince >= NO_FRAME_MS * 1_000_000 ->
+                "The phone is locked or stopped sharing its screen. The picture comes back when someone there unlocks it and allows sharing."
+            else -> ""
+        }
+        if (msg == statusTold) return
+        statusTold = msg
+        sendJson(JSONObject().put("t", "status").put("msg", msg))
+    }
+
+    /** No picture to send right now. */
+    private fun noFrame(ms: Long) {
+        if (noFrameSince == 0L) noFrameSince = System.nanoTime()
+        sleep(ms)
+    }
+
+    private fun updateIdle() {
         val t = System.nanoTime()
         if (t - idleChecked < host.idleTickMs * 1_000_000) return
         idleChecked = t
@@ -338,14 +359,7 @@ class Session internal constructor(
                 host.log("session $name ($ip) ended: idle for $min minutes")
                 host.end(this, "nothing happened for $min minutes")
             }
-            limit > 0 && idle >= limit - IDLE_WARN_MS -> if (!idleWarned) {
-                idleWarned = true
-                sendJson(JSONObject().put("t", "status").put("msg", "This session ends in a minute because nothing is happening. Move the mouse or press a key to stay."))
-            }
-            idleWarned -> {
-                idleWarned = false
-                sendJson(JSONObject().put("t", "status").put("msg", ""))
-            }
+            else -> idleWarned = limit > 0 && idle >= limit - IDLE_WARN_MS
         }
     }
 
@@ -418,7 +432,7 @@ class Session internal constructor(
             // permission, screen capture or the accessibility service came or went
             if (audioOk() != toldAudio || host.input.canDraw() != toldDraw) reconfig.set(true)
             if (reconfig.getAndSet(false) || enc == null) {
-                if (!setup()) { reconfig.set(true); sleep(200); continue }
+                if (!setup()) { reconfig.set(true); noFrame(200); continue }
             }
             val st: Triple<Int, Int, Double>
             synchronized(lock) { st = Triple(quality, fps, scale) }
@@ -426,7 +440,8 @@ class Session internal constructor(
             val vo = v
             if (vo == null && !waitForSlot()) return // video has no acks: the track paces itself
             val frame = src.frame()
-            if (frame == null) { sleep(50); continue }
+            if (frame == null) { noFrame(50); continue }
+            noFrameSince = 0L
             if (src.width != screenW || src.height != screenH) { reconfig.set(true); continue }
             val e = enc ?: continue
             val packed = TileEncoder.pack(frame, outW, outH)
@@ -470,6 +485,7 @@ class Session internal constructor(
         const val MAX_IN_FLIGHT = 2
         const val ACK_TIMEOUT_MS = 3000L
         private const val IDLE_WARN_MS = 60_000L
+        private const val NO_FRAME_MS = 2_000L // turning the phone also costs a moment without one
         private val INPUT_MSGS = setOf("mm", "md", "mu", "click", "wh", "text", "key", "kd", "ku", "combo", "action")
         private val MODIFIERS = setOf("Shift", "Control", "Alt", "Meta")
     }

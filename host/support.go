@@ -146,7 +146,7 @@ func (s *server) newSupportCode() error {
 			"Only do this if you asked someone you trust for help. The code works for 10 minutes.", supportPromptFor) != askYes || len(s.listSessions()) > 0 {
 			return
 		}
-		if _, err := op("support", ""); err != nil { // the code comes back as its own message (serveHelperConn)
+		if _, err := op("support", "", 0); err != nil { // the code comes back as its own message (serveHelperConn)
 			s.logf("support code: %v", err)
 		}
 	}()
@@ -156,7 +156,7 @@ func (s *server) newSupportCode() error {
 func (s *server) cancelSupportCode() error {
 	s.support.clear()
 	if op := s.getServiceOp(); op != nil {
-		_, err := op("support_cancel", "")
+		_, err := op("support_cancel", "", 0)
 		return err
 	}
 	return nil

@@ -11,6 +11,7 @@ const PATHS = {
   refresh: 'M20 12a8 8 0 1 1-2.5-5.8M20 3v5h-5',
   zoom: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   fullscreen: 'M3 5h18v14H3zM7 12V9h3M17 12v3h-3',
+  rotate: 'M8 3h8v18H8zM2 9a10 10 0 0 1 3-4.5M5 8V4.5H1.5M22 15a10 10 0 0 1-3 4.5M19 16v3.5h3.5',
   eye: 'M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7zM12 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z',
   sound: 'M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 0 1 0 6M19.5 6.5a8 8 0 0 1 0 11',
   clip: 'M6 5h12v16H6zM9 3h6v4H9zM9 12h6M9 16h4',

@@ -52,6 +52,12 @@ type fsState struct {
 	downloads map[uint32]*fsDownload
 }
 
+// dropFiles stops all transfers and removes what is unfinished.
+func (ss *session) dropFiles() {
+	ss.fs.cleanup()
+	ss.clipDone("", false, false)
+}
+
 func (st *fsState) cleanup() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -196,6 +202,12 @@ func (d *fsDownload) waitWindow(ctx context.Context, sent int) bool {
 
 func (ss *session) startUpload(m *clientMsg) {
 	clip := m.Dir == clipPath
+	fail := func(msg string) {
+		if clip { // the rest of its group won't follow
+			ss.clipDone("", false, false)
+		}
+		ss.fsErr(m.Rid, msg)
+	}
 	var dir string
 	var err error
 	switch {
@@ -207,20 +219,24 @@ func (ss *session) startUpload(m *clientMsg) {
 		dir, err = cleanAbs(m.Dir)
 	}
 	if err != nil {
-		ss.fsErr(m.Rid, err.Error())
+		fail(err.Error())
 		return
 	}
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-		ss.fsErr(m.Rid, "target folder does not exist")
+		fail("target folder does not exist")
+		return
+	}
+	if dir, err = subFolder(dir, m.Sub); err != nil {
+		fail("cannot create folder: " + err.Error())
 		return
 	}
 	name, err := safeFileName(m.Name)
 	if err != nil {
-		ss.fsErr(m.Rid, err.Error())
+		fail(err.Error())
 		return
 	}
 	if m.Size < 0 || m.Size > maxUploadBytes {
-		ss.fsErr(m.Rid, "file too large")
+		fail("file too large")
 		return
 	}
 	ss.fs.mu.Lock()
@@ -229,12 +245,12 @@ func (ss *session) startUpload(m *clientMsg) {
 		ss.fs.uploads = map[uint32]*fsUpload{}
 	}
 	if len(ss.fs.uploads) >= fsMaxTransfer || ss.fs.uploads[m.Rid] != nil {
-		ss.fsErr(m.Rid, "too many transfers")
+		fail("too many transfers")
 		return
 	}
 	f, p, err := createUnique(dir, name)
 	if err != nil {
-		ss.fsErr(m.Rid, "cannot create file: "+err.Error())
+		fail("cannot create file: " + err.Error())
 		return
 	}
 	ss.fs.uploads[m.Rid] = &fsUpload{f: f, path: p, size: m.Size, clip: clip, more: m.More}

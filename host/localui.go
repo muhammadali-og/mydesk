@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -56,10 +55,11 @@ type localUI struct {
 	svcAt      time.Time
 	svcRunning bool
 
-	// service mode: start programs as the signed-in user and keep the
-	// browser profile in that user's folder. nil = this process / configDir.
-	launch     func(name string, args ...string) error
-	profileDir func() (string, error)
+	// service mode: start programs as the signed-in user. nil = this process.
+	launch func(name string, args ...string) error
+
+	fronts    atomic.Int32 // service mode: front processes linked right now (front.go)
+	frontQuit atomic.Bool  // the user closed the front on purpose
 }
 
 func (u *localUI) start(name string, args ...string) error {
@@ -107,13 +107,14 @@ func (u *localUI) url() string { return "http://" + u.addr + "/ui/?t=" + u.token
 func (u *localUI) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ui/{$}", u.handleEntry) // a browser window's way in; the old control page is gone
-	appSub, _ := fs.Sub(webappFS, "webapp")
-	appFiles := http.StripPrefix("/app/", http.FileServerFS(appSub))
-	mux.Handle("GET /app/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", appCSP)
-		w.Header().Set("Cache-Control", "no-cache")
-		appFiles.ServeHTTP(w, r)
-	}))
+	mux.Handle("GET /app/", appHandler())
+	if u.srv.managed {
+		mux.HandleFunc("GET /ui/api/front", u.api(u.handleFront))
+		mux.HandleFunc("POST /ui/api/front/quit", u.api(u.handleFrontQuit))
+	}
+	if !u.srv.managed { // never with SYSTEM's rights (localclip.go)
+		(&localClip{}).routes(mux, u.api)
+	}
 	mux.HandleFunc("GET /ui/api/state", u.api(u.handleState))
 	mux.HandleFunc("GET /ui/api/chat", u.api(u.handleChatGet))
 	mux.HandleFunc("POST /ui/api/chat", u.api(u.handleChatPost))
@@ -124,7 +125,6 @@ func (u *localUI) routes() http.Handler {
 	mux.HandleFunc("POST /ui/api/autostart", u.api(u.handleAutostart))
 	mux.HandleFunc("POST /ui/api/keycapture", u.api(u.handleKeyCapture))
 	mux.HandleFunc("POST /ui/api/service", u.api(u.handleServiceMode))
-	mux.HandleFunc("POST /ui/api/open", u.api(u.handleOpen))
 	mux.HandleFunc("POST /ui/api/wake", u.api(u.handleWake))
 	mux.HandleFunc("POST /ui/api/update/open", u.api(u.handleUpdateOpen))
 	mux.HandleFunc("POST /ui/api/update/install", u.api(u.handleUpdateInstall))
@@ -135,6 +135,7 @@ func (u *localUI) routes() http.Handler {
 	mux.HandleFunc("POST /ui/api/sessions/{sid}/trust", u.api(u.handleSessionTrust))
 	mux.HandleFunc("POST /ui/api/trusted/clear", u.api(u.handleTrustedClear))
 	mux.HandleFunc("POST /ui/api/trusted/{key}/remove", u.api(u.handleTrustedRemove))
+	mux.HandleFunc("POST /ui/api/trusted/{key}/until", u.api(u.handleTrustedUntil))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != u.addr { // blocks DNS-rebinding attacks from web pages
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -194,7 +195,7 @@ func (u *localUI) api(h http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusUnauthorized, "bad token")
 			return
 		}
-		if r.Method == http.MethodPost {
+		if r.Method == http.MethodPost && !strings.HasPrefix(r.URL.Path, "/ui/api/clip/") { // those set their own limit
 			r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		}
 		h(w, r)
@@ -218,33 +219,15 @@ func findEdge() string {
 	return ""
 }
 
-// open shows the control window (Edge app window, or the default browser).
+// open shows the control window of console mode (Edge app window, or the default browser).
 func (u *localUI) open() error {
 	u.lastOpen.Store(time.Now().UnixNano())
-	var profile string
-	if u.profileDir != nil {
-		p, err := u.profileDir()
-		if err != nil {
-			return err
-		}
-		profile = p
-	} else {
-		dir, _ := configDir()
-		profile = filepath.Join(dir, "uiprofile")
-	}
-	return openAppWindow(u.url(), profile, u.start)
-}
-
-// openAppWindow shows url in an Edge app window (or the default browser).
-func openAppWindow(target, profile string, start func(name string, args ...string) error) error {
+	dir, _ := configDir()
 	if edge := findEdge(); edge != "" {
-		return start(edge, "--app="+target, "--window-size=500,780",
-			"--user-data-dir="+profile, "--no-first-run", "--no-default-browser-check")
+		return u.start(edge, "--app="+u.url(), "--window-size=500,780",
+			"--user-data-dir="+filepath.Join(dir, "uiprofile"), "--no-first-run", "--no-default-browser-check")
 	}
-	if err := checkWebURL(target); err != nil {
-		return err
-	}
-	return start("rundll32", "url.dll,FileProtocolHandler", target)
+	return u.openBrowser(u.url())
 }
 
 // visible reports whether the window polled recently.
@@ -299,6 +282,10 @@ func (u *localUI) openBrowser(target string) error {
 	return u.start("rundll32", "url.dll,FileProtocolHandler", target)
 }
 
+// frontHeader marks calls that come through the window of service mode, which
+// can change settings with an administrator's approval (machinepatch.go).
+const frontHeader = "X-MyDesk-Front"
+
 // errManaged rejects setting changes in service mode: the settings are
 // machine-wide (ProgramData) and only administrators may change them.
 const errManaged = "MyDesk runs as a Windows service on this PC. An administrator changes this setting with  mydesk.exe -machine ...  (see README)"
@@ -339,6 +326,9 @@ type uiTrusted struct {
 func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 	u.lastPoll.Store(time.Now().UnixNano())
 	s := u.srv
+	if s.managed && r.URL.Query().Has("fresh") { // the window just had a setting changed
+		s.auth.refresh()
+	}
 	cfg := s.auth.config()
 	connected, serr := false, ""
 	if s.rv != nil {
@@ -391,7 +381,7 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 	st := map[string]any{
 		"version": version, "id": s.p2pID, "server_id": cfg.DeviceID, "name": s.deviceName(), "fingerprint": fingerprint(s.ident.spki),
 		"server":       map[string]any{"url": cfg.ServerURL, "connected": connected, "error": serr, "key_set": cfg.ServerKey != ""},
-		"password_set": cfg.hasPassword(), "interactive": !cfg.NoInteractive, "managed": s.managed,
+		"password_set": cfg.hasPassword(), "interactive": !cfg.NoInteractive, "managed": s.managed, "elevate": s.managed && r.Header.Get(frontHeader) != "",
 		"lan":     map[string]any{"enabled": len(s.lanURLs) > 0, "urls": s.lanURLs},
 		"pending": pending, "sessions": sessions, "chat_seq": s.chat.last(), "history": history,
 		"trust":          map[string]any{"enabled": !cfg.TrustOff, "remember": cfg.TrustRemember, "remember_days": cfg.rememberDays()},
@@ -629,82 +619,88 @@ func (u *localUI) handleSupport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// settingsPatch is what the window's Settings change; nil: leave it as it is.
+type settingsPatch struct {
+	Name        *string `json:"name"`
+	Interactive *bool   `json:"interactive"`
+	UpdateCheck *bool   `json:"update_check"`
+	IdleMinutes *int    `json:"idle_minutes"`
+	LockOnEnd   *bool   `json:"lock_on_end"`
+	Audio       *bool   `json:"audio"`
+	ServerURL   *string `json:"server_url"`
+	ServerKey   *string `json:"server_key"`
+
+	TrustEnabled      *bool `json:"trust_enabled"`
+	TrustRemember     *bool `json:"trust_remember"`
+	TrustRememberDays *int  `json:"trust_remember_days"`
+}
+
+func (p *settingsPatch) apply(c *Config) error {
+	if p.TrustRememberDays != nil && !validRememberDays(*p.TrustRememberDays) {
+		return errors.New("trust_remember_days must be 7, 30, 90 or 0 (no expiry)")
+	}
+	if p.IdleMinutes != nil && !idleChoices[*p.IdleMinutes] {
+		return errors.New("idle_minutes must be 0 (never), 5, 15, 30, 60 or 240")
+	}
+	if p.TrustEnabled != nil {
+		c.TrustOff = !*p.TrustEnabled
+	}
+	if p.TrustRemember != nil {
+		c.TrustRemember = *p.TrustRemember
+	}
+	if p.TrustRememberDays != nil {
+		d := *p.TrustRememberDays // a new pointer: configs are shared copies
+		c.TrustRememberDays = &d
+	}
+	if p.Name != nil {
+		c.DeviceName = cleanName(*p.Name)
+	}
+	if p.Interactive != nil {
+		c.NoInteractive = !*p.Interactive
+	}
+	if p.IdleMinutes != nil {
+		c.IdleMin = *p.IdleMinutes
+	}
+	if p.LockOnEnd != nil {
+		c.LockOnEnd = *p.LockOnEnd
+	}
+	if p.Audio != nil {
+		c.NoAudio = !*p.Audio
+	}
+	if p.UpdateCheck != nil {
+		c.NoUpdateCheck = !*p.UpdateCheck
+	}
+	if p.ServerURL != nil {
+		v := strings.TrimSpace(*p.ServerURL)
+		if v != "" {
+			if _, err := wsBase(v); err != nil {
+				return err
+			}
+		}
+		c.ServerURL = v
+	}
+	if p.ServerKey != nil {
+		c.ServerKey = *p.ServerKey
+	}
+	return nil
+}
+
 func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if u.srv.managed {
 		writeErr(w, http.StatusForbidden, errManaged)
 		return
 	}
-	var body struct {
-		Name        *string `json:"name"`
-		Interactive *bool   `json:"interactive"`
-		UpdateCheck *bool   `json:"update_check"`
-		IdleMinutes *int    `json:"idle_minutes"`
-		LockOnEnd   *bool   `json:"lock_on_end"`
-		Audio       *bool   `json:"audio"`
-		ServerURL   *string `json:"server_url"`
-		ServerKey   *string `json:"server_key"`
-
-		TrustEnabled      *bool `json:"trust_enabled"`
-		TrustRemember     *bool `json:"trust_remember"`
-		TrustRememberDays *int  `json:"trust_remember_days"`
-	}
-	if decodeBody(r, &body) != nil {
+	body := &settingsPatch{}
+	if decodeBody(r, body) != nil {
 		writeErr(w, http.StatusBadRequest, "bad request")
-		return
-	}
-	if body.TrustRememberDays != nil && !validRememberDays(*body.TrustRememberDays) {
-		writeErr(w, http.StatusBadRequest, "trust_remember_days must be 7, 30, 90 or 0 (no expiry)")
-		return
-	}
-	if body.IdleMinutes != nil && !idleChoices[*body.IdleMinutes] {
-		writeErr(w, http.StatusBadRequest, "idle_minutes must be 0 (never), 5, 15, 30, 60 or 240")
 		return
 	}
 	reconnect := false
 	err := u.srv.auth.update(func(c *Config) error {
-		if body.TrustEnabled != nil {
-			c.TrustOff = !*body.TrustEnabled
-		}
-		if body.TrustRemember != nil {
-			c.TrustRemember = *body.TrustRemember
-		}
-		if body.TrustRememberDays != nil {
-			d := *body.TrustRememberDays // a new pointer: configs are shared copies
-			c.TrustRememberDays = &d
-		}
-		if body.Name != nil {
-			c.DeviceName = cleanName(*body.Name)
-		}
-		if body.Interactive != nil {
-			c.NoInteractive = !*body.Interactive
-		}
-		if body.IdleMinutes != nil {
-			c.IdleMin = *body.IdleMinutes
-		}
-		if body.LockOnEnd != nil {
-			c.LockOnEnd = *body.LockOnEnd
-		}
-		if body.Audio != nil {
-			c.NoAudio = !*body.Audio
-		}
-		if body.UpdateCheck != nil {
-			c.NoUpdateCheck = !*body.UpdateCheck
-		}
-		if body.ServerURL != nil {
-			v := strings.TrimSpace(*body.ServerURL)
-			if v != "" {
-				if _, err := wsBase(v); err != nil {
-					return err
-				}
-			}
-			reconnect = reconnect || v != c.ServerURL
-			c.ServerURL = v
-		}
-		if body.ServerKey != nil {
-			reconnect = reconnect || *body.ServerKey != c.ServerKey
-			c.ServerKey = *body.ServerKey
-		}
-		return nil
+		url, key := c.ServerURL, c.ServerKey
+		err := body.apply(c)
+		reconnect = url != c.ServerURL || key != c.ServerKey
+		return err
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -712,39 +708,6 @@ func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if reconnect && u.srv.rv != nil {
 		u.srv.rv.reconnect()
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-var idRe = regexp.MustCompile(`^[1-9][0-9]{8,9}$`) // 10 digits P2P, 9 digits server mode
-
-func (u *localUI) handleOpen(w http.ResponseWriter, r *http.Request) {
-	var body struct{ ID string }
-	if decodeBody(r, &body) != nil {
-		writeErr(w, http.StatusBadRequest, "bad request")
-		return
-	}
-	id := strings.ReplaceAll(body.ID, " ", "")
-	if !idRe.MatchString(id) {
-		writeErr(w, http.StatusBadRequest, "an ID has 10 digits")
-		return
-	}
-	if len(id) == 10 { // serverless: open the built-in web client
-		if err := u.openApp(id); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-		return
-	}
-	cfg := u.srv.auth.config()
-	if cfg.ServerURL == "" {
-		writeErr(w, http.StatusBadRequest, "set the server URL first")
-		return
-	}
-	if err := u.openBrowser(strings.TrimRight(cfg.ServerURL, "/") + "/#connect=" + id); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -862,6 +825,25 @@ func (u *localUI) handleTrustedRemove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// handleTrustedUntil changes how long one trusted device is let in.
+func (u *localUI) handleTrustedUntil(w http.ResponseWriter, r *http.Request) {
+	var body struct{ Days int }
+	key := r.PathValue("key")
+	if !trustKeyRe.MatchString(key) || decodeBody(r, &body) != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	found, err := u.srv.retimeTrusted(key, body.Days, u.srv.managed)
+	switch {
+	case err != nil:
+		writeErr(w, http.StatusBadRequest, err.Error())
+	case !found:
+		writeErr(w, http.StatusNotFound, "trusted device not found")
+	default:
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}
+}
+
 func (u *localUI) handleTrustedClear(w http.ResponseWriter, r *http.Request) {
 	if err := u.srv.clearTrusted(); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -920,26 +902,4 @@ func (u *localUI) handleSessionDisconnect(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "untrusted": untrusted})
-}
-
-// openApp opens the built-in web client in its own app window (as the PC
-// user, also in service mode).
-func (u *localUI) openApp(id string) error {
-	target := "http://" + u.addr + "/app/#connect=" + id
-	var profile string
-	if u.profileDir != nil {
-		p, err := u.profileDir()
-		if err != nil {
-			return err
-		}
-		profile = p
-	} else {
-		dir, _ := configDir()
-		profile = filepath.Join(dir, "uiprofile")
-	}
-	if edge := findEdge(); edge != "" {
-		return u.start(edge, "--app="+target, "--window-size=1280,800",
-			"--user-data-dir="+profile, "--no-first-run", "--no-default-browser-check")
-	}
-	return u.openBrowser(target)
 }

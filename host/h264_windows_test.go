@@ -35,12 +35,26 @@ func hasNAL(types []int, t int) bool {
 }
 
 func TestH264EncoderKeyFrames(t *testing.T) {
+	t.Run("graphics chip", func(t *testing.T) { testH264Encoder(t, true) })
+	t.Run("software", func(t *testing.T) { testH264Encoder(t, false) })
+}
+
+func testH264Encoder(t *testing.T, hw bool) {
+	was := hwH264After.Load()
+	defer hwH264After.Store(was)
+	hwH264After.Store(0)
+	if !hw {
+		noHardwareH264()
+	}
 	const w, h = 1366, 767 // odd height: padded to even
 	enc, err := newH264Encoder(w, h, 30, 2_000_000)
 	if err != nil {
 		t.Skipf("no Media Foundation H.264 encoder here: %v", err)
 	}
 	defer enc.Close()
+	if enc.HW != hw {
+		t.Skip("no graphics chip encoder here")
+	}
 	if enc.W != 1366 || enc.H != 768 {
 		t.Fatalf("encoded size %dx%d", enc.W, enc.H)
 	}
@@ -54,7 +68,7 @@ func TestH264EncoderKeyFrames(t *testing.T) {
 				pix[i], pix[i+1], pix[i+2], pix[i+3] = byte(x+f*7), byte(y), byte(x^y), 255
 			}
 		}
-		au, err := enc.Encode(pix, w, h, f == 8, 0)
+		au, err := enc.Encode(pix, w, h, f == 0 || f == 8, 0)
 		if err != nil {
 			t.Fatalf("frame %d: %v", f, err)
 		}

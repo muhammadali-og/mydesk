@@ -21,12 +21,16 @@ const (
 var (
 	pRegisterClipboardFormat = user32.NewProc("RegisterClipboardFormatW")
 	pDragQueryFile           = windows.NewLazySystemDLL("shell32.dll").NewProc("DragQueryFileW")
-	cfPNG                    = func() uintptr {
-		n, _ := windows.UTF16PtrFromString("PNG")
-		r, _, _ := pRegisterClipboardFormat.Call(uintptr(unsafe.Pointer(n)))
-		return r
-	}
+	cfPNG                    = func() uintptr { return clipFormat("PNG") }
+	cfRemote                 = func() uintptr { return clipFormat("MyDesk remote copy") }
+	cfConcealed              = func() uintptr { return clipFormat("ExcludeClipboardContentFromMonitorProcessing") }
 )
+
+func clipFormat(name string) uintptr {
+	n, _ := windows.UTF16PtrFromString(name)
+	r, _, _ := pRegisterClipboardFormat.Call(uintptr(unsafe.Pointer(n)))
+	return r
+}
 
 // userTempDir is the temp folder of the user whose files the calling thread
 // works with: in service mode the process is SYSTEM, the thread is not.
@@ -51,6 +55,36 @@ func userDownloadsDir() (string, error) {
 
 func threadUser() (t windows.Token, ok bool) {
 	return t, windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY|windows.TOKEN_IMPERSONATE, true, &t) == nil
+}
+
+// clipSeq changes with every change of the clipboard.
+func clipSeq() uint32 {
+	n, _, _ := pGetClipboardSequenceNumber.Call()
+	return uint32(n)
+}
+
+// clipConcealed: a password manager marked the content as not for programs
+// that watch the clipboard.
+func clipConcealed() bool {
+	r, _, _ := pIsClipboardFormatAvailable.Call(cfConcealed())
+	return r != 0
+}
+
+// clipRemote: MyDesk put the content there, for a viewer or from the PC this
+// one is viewing. Announcing it would send it back and forth between two PCs
+// that view each other.
+func clipRemote() bool {
+	r, _, _ := pIsClipboardFormatAvailable.Call(cfRemote())
+	return r != 0
+}
+
+// markRemote is called with the clipboard open, after setting its content.
+func markRemote() {
+	if h, _, _ := pGlobalAlloc.Call(gmemMoveable, 1); h != 0 {
+		if r, _, _ := pSetClipboardData.Call(cfRemote(), h); r == 0 {
+			pGlobalFree.Call(h)
+		}
+	}
 }
 
 // setClipboardFiles puts files on the clipboard as if copied in Explorer,
@@ -104,6 +138,7 @@ func setClipboardFiles(paths []string, pic []byte) error {
 			return errors.New("SetClipboardData failed")
 		}
 	}
+	markRemote()
 	return nil
 }
 
@@ -116,7 +151,7 @@ func getClipboardFiles() (paths []string, pic []byte) {
 	}
 	if h, _, _ := pGetClipboardData.Call(cfHDrop); h != 0 {
 		n, _, _ := pDragQueryFile.Call(h, 0xffffffff, 0, 0)
-		for i := range min(n, clipMaxFiles) {
+		for i := range min(n, clipMaxFiles+1) {
 			l, _, _ := pDragQueryFile.Call(h, i, 0, 0)
 			buf := make([]uint16, l+1)
 			pDragQueryFile.Call(h, i, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))

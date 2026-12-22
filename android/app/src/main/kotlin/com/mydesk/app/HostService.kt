@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -16,6 +18,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 
 /** Foreground service that keeps MyDeskHost listening while the UI is closed. */
@@ -33,6 +36,15 @@ class HostService : Service() {
     @Volatile private var curWho = ""
     @Volatile private var curResumeWho = ""
 
+    /** Android 15 ends a screen capture when the phone locks, and only its user can allow the next one: ask when they are back. */
+    private val unlocked = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!active() || AppCore.capturer.active || AppCore.captureDeclined) return
+            if (curSessions > 0) askForCapture("$curWho is connected — tap to share your screen")
+            else if (AppCore.captureMode == AppCore.MODE_ALWAYS) askForCapture("Screen sharing stopped — tap to allow it again")
+        }
+    }
+
     private fun active() = running && !stopping && AppCore.hostingEnabled
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -41,6 +53,8 @@ class HostService : Service() {
         super.onCreate()
         running = true
         AppCore.listeners.add(listener)
+        // exported: the lock screen (SystemUI) sends it, not the system itself. No other app can: it is a protected broadcast.
+        ContextCompat.registerReceiver(this, unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -81,13 +95,11 @@ class HostService : Service() {
         try {
             val mpm = getSystemService(MediaProjectionManager::class.java)
             val p = mpm.getMediaProjection(code, data)
-            // always mode: a user-initiated projection stop ends hosting; connect mode keeps listening
+            // the phone was locked, or its user stopped the capture: keep listening, the notification offers to resume
             AppCore.capturer.onStopped = {
-                if (AppCore.captureMode == AppCore.MODE_ALWAYS) stopHosting()
-                else {
-                    goForeground(withProjection = false)
-                    AppCore.fire("changed")
-                }
+                AppCore.captureDeclined = false
+                goForeground(withProjection = false)
+                AppCore.fire("changed")
             }
             AppCore.capturer.start(p)
         } catch (e: Exception) {
@@ -130,6 +142,7 @@ class HostService : Service() {
     override fun onDestroy() {
         synchronized(notifLock) { stopping = true }
         running = false
+        unregisterReceiver(unlocked)
         AppCore.listeners.remove(listener)
         AppCore.capturer.onStopped = null
         AppCore.capturer.stop()
@@ -196,8 +209,8 @@ class HostService : Service() {
             .putExtra(MainActivity.EXTRA_RESUME_CAPTURE, resumeCapture)
             .putExtra(MainActivity.EXTRA_RESUME_TOKEN, AppCore.resumeToken)
 
-    /** Connect mode: someone just connected and nothing is captured; get the user to grant the projection. */
-    private fun askForCapture(who: String) {
+    /** Nothing is captured but it is needed; get the user to grant the projection. */
+    private fun askForCapture(text: String) {
         if (AppCore.activityResumed) {
             AppCore.fire("needCapture")
             return
@@ -208,7 +221,8 @@ class HostService : Service() {
         val n = NotificationCompat.Builder(this, AppCore.CH_REQUESTS)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("MyDesk")
-            .setContentText("$who connected — tap to share your screen")
+            .setContentText(text)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setContentIntent(pi)
@@ -250,21 +264,21 @@ class HostService : Service() {
                 curId = id; curSessions = n; curWho = who; curResumeWho = resumeWho
                 var capturing = AppCore.capturer.active
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                if (AppCore.captureMode == AppCore.MODE_CONNECT) {
-                    // a dropped session that may still resume keeps the projection alive (core calls changed() on expiry)
-                    if (n == 0 && capturing && resuming == 0) {
-                        stopIdleCapture()
-                        capturing = false
-                    } else if (n > 0 && prevSessions == 0 && capturing && prevResuming > 0 && !allResumed) {
-                        // the projection was kept alive for a resume only; a fresh connect needs consent again
-                        stopIdleCapture()
-                        capturing = false
-                        askForCapture(who)
-                    } else if (n > 0 && prevSessions == 0 && !capturing) {
-                        askForCapture(who)
-                    }
+                val connect = AppCore.captureMode == AppCore.MODE_CONNECT
+                // a dropped session that may still resume keeps the projection alive (core calls changed() on expiry)
+                if (connect && n == 0 && capturing && resuming == 0) {
+                    stopIdleCapture()
+                    capturing = false
+                } else if (connect && n > 0 && prevSessions == 0 && capturing && prevResuming > 0 && !allResumed) {
+                    // the projection was kept alive for a resume only; a fresh connect needs consent again
+                    stopIdleCapture()
+                    capturing = false
                 }
-                if (n == 0 || capturing) nm.cancel(TAP_NOTIF_ID)
+                if (n > 0 && prevSessions == 0 && !capturing) {
+                    nm.cancel(TAP_NOTIF_ID) // one that is still there would be updated without a sound
+                    askForCapture("$who connected — tap to share your screen")
+                }
+                if (capturing || (n == 0 && (connect || prevSessions > 0))) nm.cancel(TAP_NOTIF_ID)
                 prevSessions = n
                 prevResuming = resuming
                 val key = "$id|$capturing|$n|$who|${AppCore.captureMode}|$resuming|$resumeWho"

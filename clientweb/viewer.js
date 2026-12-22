@@ -1,7 +1,7 @@
 // Remote screen viewer: frame decode queue + ack, zoom/pan, touch gestures, desktop mouse/keyboard,
 // soft keyboard, special keys, quality presets, monitor picker. Adapted from the v1 web client; the
 // transport is abstracted behind setSender() (JSON goes over the MDP channel).
-import { $, el, LS, clamp } from './util.js';
+import { $, el, LS, clamp, toast } from './util.js';
 
 const clamp01 = (v) => clamp(v, 0, 1);
 const now = () => performance.now();
@@ -10,9 +10,9 @@ const stage = $('stage'), wrap = $('wrap'), canvas = $('screen'), kbd = $('kbd')
 const ctx = canvas.getContext('2d', { alpha: false });
 export { canvas };
 
-let sender = () => false;
-const hooks = { renderTools() {}, onStatus() {}, keyCapture() {}, async beforePaste() {}, copied() {} };
-export function setSender(fn) { sender = fn; }
+let sender = () => false, buffered = () => 0;
+const hooks = { renderTools() {}, onStatus() {}, keyCapture() {}, async beforePaste() {}, copied() {}, waiting() {}, recording: () => false };
+export function setSender(fn, waiting) { sender = fn; buffered = waiting; }   // waiting(): bytes not sent yet
 export function setHooks(h) { Object.assign(hooks, h); }
 
 // ---------------------------------------------------------------- state
@@ -22,50 +22,114 @@ let pumping = false;
 let streamW = 16, streamH = 9;
 let monitors = [], curMonitor = 0;
 let cfgState = { quality: 0, fps: 0, scale: 0 };
-let appliedPreset = false;
+let presetFor = null;              // videoOn when the quality preset was last sent, null = not yet
 let permInput = true, userViewOnly = false;
 let inputMode = LS.get('mode', 'touch') === 'trackpad' ? 'trackpad' : 'touch';
-let qualityName = LS.get('quality', '');
+let qualityName = LS.get('quality', 'balanced');
 const cursor = { x: 0.5, y: 0.5 };
 const view = { z: 1, ox: 0, oy: 0 };
 let base = { w: 0, h: 0, sw: 0, sh: 0 };
 const stats = { frames: 0, bytes: 0, fps: 0, kbs: 0 };
 
 // fps is for JPEG frames; vfps when the screen comes as a video track (cheap per frame, so smoother).
+// quality + scale must differ between presets: presetOf() tells them apart by it.
 export const QUALITY = {
-  saver: { label: 'Data saver', quality: 35, fps: 8, vfps: 15, scale: 0.5 },
-  balanced: { label: 'Balanced', quality: 55, fps: 15, vfps: 30, scale: 0.75 },
-  high: { label: 'High', quality: 80, fps: 24, vfps: 30, scale: 1.0 },
+  smooth: { label: 'Smooth', desc: 'Best for motion, a little softer', quality: 50, fps: 20, vfps: 60, scale: 0.75 },
+  balanced: { label: 'Balanced', desc: 'Fluid and clear', quality: 60, fps: 15, vfps: 60, scale: 1 },
+  high: { label: 'Sharp', desc: 'Best for small text, less fluid', quality: 85, fps: 15, vfps: 30, scale: 1 },
+  saver: { label: 'Data saver', desc: 'For slow connections', quality: 35, fps: 8, vfps: 15, scale: 0.5 },
 };
+/** The preset the host says it uses, or ''. Not by fps: older hosts allow 30 at most. */
+export const presetOf = (c) => Object.keys(QUALITY).find((k) => QUALITY[k].quality === c.quality && QUALITY[k].scale === c.scale) || '';
+const preset = () => QUALITY[qualityName] || QUALITY.balanced;
+export const qualityLabel = () => (ease ? preset().label + ', reduced' : (QUALITY[presetOf(cfgState)] || { label: 'Custom' }).label);
+
+// A device too weak to decode the picture asks for less: first fewer frames, then a smaller picture. It stays that way
+// until the user picks a quality or the connection is new.
+// shortcut: the limits in fellBehind() are reasoned, not measured; tune them if a phone is reduced for no reason or too late.
+const EASE = [{ fps: 60, scale: 1 }, { fps: 30, scale: 1 }, { fps: 30, scale: 0.75 }, { fps: 30, scale: 0.5 }];
+const LAG_SECONDS = 3, SETTLE_SECONDS = 5;
+let ease = 0, lag = 0;             // lag: bad seconds in a row; below 0 while the last change settles
+let paused = false;                // nobody sees the picture: one frame a second
+/** What to ask the host for. */
+export const wanted = (p, video, level, idle) => ({
+  quality: p.quality, fps: idle ? 1 : Math.min(video ? p.vfps : p.fps, EASE[level].fps), scale: Math.max(0.25, p.scale * EASE[level].scale),
+});
+/** Did decoding fall behind between two samples { got, decoded, dropped }? */
+export function fellBehind(a, b) {
+  const got = b.got - a.got, waiting = (s) => s.got - s.decoded - s.dropped;
+  return got >= 5 && (b.dropped - a.dropped >= got * 0.2 || (waiting(b) > 15 && waiting(b) > waiting(a)));
+}
+export function checkLag(a, b) {
+  if (lag < 0) { lag++; return; }
+  lag = fellBehind(a, b) ? lag + 1 : 0;
+  if (lag < LAG_SECONDS || ease === EASE.length - 1) return;
+  if (!ease) toast('This device can’t keep up, so the picture is reduced. Pick a quality to undo it.', true);
+  ease += !ease && preset().vfps <= 30 ? 2 : 1;          // already at 30: only a smaller picture helps
+  lag = -SETTLE_SECONDS;
+  sendQuality();
+}
 
 // ---------------------------------------------------------------- video track
 // A P2P connection may carry the screen as an H.264 WebRTC track (docs/PROTOCOL_P2P.md); the host
-// says so in hello.video. Each decoded frame is drawn onto the same canvas, so zoom, input mapping
+// says so in hello.video. It has the canvas's place and size, so zoom, input mapping
 // and recording work unchanged.
 const videoEl = document.createElement('video');
 videoEl.muted = true; videoEl.playsInline = true; videoEl.autoplay = true;
-// In the page (not detached) so every browser keeps decoding it; invisible, the canvas shows it.
-videoEl.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
-document.body.appendChild(videoEl);
-const VIDEO_WATCHDOG_MS = 5000;     // no decoded picture by then: ask the host for JPEG frames
-let videoOn = false, videoRx = null, videoBytes = -1, videoWatch = 0;
-const fpsFor = (p) => (videoOn ? p.vfps : p.fps);
+// It lies over the canvas and is shown as it is: copying every frame to the canvas cost half of them. The canvas
+// keeps the input, the size and the JPEG frames, and gets the video only while a recording reads it.
+videoEl.className = 'remote-video';
+wrap.appendChild(videoEl);
+const PAUSE_MS = 10000;             // the page hidden for longer: save data and battery
+const VIDEO_NUDGE_MS = 5000;        // no decoded picture by then: ask for a key frame and go on waiting
+const VIDEO_GIVE_UP_MS = 20000;     // still none: JPEG frames, for the rest of the session
+let videoOn = false, videoRx = null, videoBytes = -1, videoWatch = 0, decode = null;
+
+/** Wait for the first picture. A slow phone or a lost key frame needs time; some browsers can't decode the stream at all. */
+function watchVideo() {
+  if (videoWatch || videoEl.videoWidth) return;          // a hello that comes again doesn't start the wait anew
+  videoWatch = setTimeout(() => {
+    if (videoEl.videoWidth) { stopWatch(); return; }
+    hooks.waiting(true);
+    requestRefresh();
+    videoWatch = setTimeout(() => {
+      stopWatch();
+      if (!videoEl.videoWidth) { videoOn = false; send({ t: 'novideo' }); }
+    }, VIDEO_GIVE_UP_MS - VIDEO_NUDGE_MS);
+  }, VIDEO_NUDGE_MS);
+}
+function stopWatch() { clearTimeout(videoWatch); videoWatch = 0; hooks.waiting(false); }
 
 /** The connection's incoming video track (or null). Called on every connect and resume. */
 export function setVideo(track, receiver) {
+  showVideo(false);
   videoRx = track ? receiver || null : null;
-  videoBytes = -1;
+  videoBytes = -1; decode = null;
   videoEl.srcObject = track ? new MediaStream([track]) : null;
   if (track) videoEl.play().catch(() => { /* autoplay of muted video is allowed; retried on the next frame */ });
 }
 
-function drawVideo() {
+let videoShown = false;
+function showVideo(on) {
+  if (on === videoShown) return;
+  if (!on) paintVideo();                             // the last picture stays while the next one is on its way
+  videoShown = on;
+  videoEl.classList.toggle('on', on);
+}
+/** Copies the picture to the canvas, for a recording. */
+export function paintVideo() { if (videoShown) ctx.drawImage(videoEl, 0, 0); }   // a padded (even) size is cropped by the canvas
+let presented = 0;                   // the browser shows more frames than it calls us for
+function drawVideo(now, meta) {
+  const shown = meta?.presentedFrames ? Math.max(1, meta.presentedFrames - presented) : 1;
+  presented = meta?.presentedFrames || 0;
   // Skip frames of another size (monitor or scale change) until the matching hello resized the canvas;
   // the encoder pads odd sizes by one pixel.
   if (videoOn && videoEl.videoWidth && Math.abs(videoEl.videoWidth - streamW) <= 1 && Math.abs(videoEl.videoHeight - streamH) <= 1) {
-    ctx.drawImage(videoEl, 0, 0);   // a padded (even) size is cropped by the canvas
-    stats.frames++;
-  }
+    showVideo(true);
+    if (hooks.recording()) paintVideo();
+    stats.frames += Math.min(shown, 120);   // a new stream starts its own count
+    if (videoWatch) stopWatch();
+  } else showVideo(false);
   if (videoEl.requestVideoFrameCallback) videoEl.requestVideoFrameCallback(drawVideo);
   else requestAnimationFrame(drawVideo);
 }
@@ -74,8 +138,13 @@ else requestAnimationFrame(drawVideo);
 
 async function videoKbs() {
   if (!videoRx) return 0;
-  let total = 0;
-  try { (await videoRx.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') total = r.bytesReceived || 0; }); } catch { return 0; }
+  let total = 0, s = null;
+  const g = gen;
+  try { (await videoRx.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') { total = r.bytesReceived || 0; s = { got: r.framesReceived, decoded: r.framesDecoded, dropped: r.framesDropped }; } }); } catch { return 0; }
+  if (g !== gen) return 0;
+  if (document.hidden || paused || !videoEl.videoWidth) s = null;   // a page in the background drops frames on purpose
+  if (s && decode) checkLag(decode, s);
+  decode = s;
   const d = videoBytes < 0 ? 0 : total - videoBytes;   // the first sample only sets the baseline
   videoBytes = total;
   return d > 0 ? d : 0;
@@ -98,14 +167,10 @@ export function setPermInput(b) {
 }
 export function setUserViewOnly(b) {
   userViewOnly = !!b;
-  if (userViewOnly) { releaseHeld(); clearMods(); }
+  if (userViewOnly) { releaseHeld(); clearMods(); rightNext = false; }
   syncKeyCapture();
 }
-export function toggleMode() {
-  inputMode = inputMode === 'touch' ? 'trackpad' : 'touch';
-  LS.set('mode', inputMode);
-  return inputMode;
-}
+export function setMode(m) { inputMode = m; LS.set('mode', m); }
 
 /** Start of a new session (or after it ended). */
 export function reset() {
@@ -113,10 +178,10 @@ export function reset() {
   frameQ.length = 0;
   releaseAll();
   monitors = []; curMonitor = 0;
-  setDrawing(false); rightNext = false;
-  videoOn = false; clearTimeout(videoWatch);
+  setDrawing(false);
+  videoOn = false; stopWatch();
   cfgState = { quality: 0, fps: 0, scale: 0 };
-  appliedPreset = false;
+  presetFor = null; ease = 0; lag = 0;
   wantMonitor = null;
   userViewOnly = false; permInput = true;
   view.z = 1;
@@ -139,7 +204,8 @@ export function resumed() {
   gen++;
   frameQ.length = 0;
   releaseAll();
-  appliedPreset = false;
+  stopWatch();
+  presetFor = null; ease = 0; lag = 0;
   wantMonitor = curMonitor;
 }
 
@@ -154,27 +220,32 @@ export function handleHello(m) {
   }
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
   videoOn = !!m.video && !!videoEl.srcObject;
-  clearTimeout(videoWatch);
   if (m.video && !videoOn) send({ t: 'novideo' });   // the host sends video we never received
-  if (videoOn) {
-    videoEl.play().catch(() => {});
-    const g = gen;
-    videoWatch = setTimeout(() => {    // e.g. a browser that can't decode this stream
-      if (g === gen && videoOn && !videoEl.videoWidth) { videoOn = false; send({ t: 'novideo' }); }
-    }, VIDEO_WATCHDOG_MS);
-  }
+  if (videoOn) { videoEl.play().catch(() => {}); watchVideo(); } else stopWatch();
   if (m.w > 0 && m.h > 0) resizeCanvas(m.w, m.h);
+  if (presetFor !== videoOn) {         // first hello, or the picture switched between video and JPEG frames
+    presetFor = videoOn;
+    const p = wanted(preset(), videoOn, ease, paused);
+    if (p.quality !== m.quality || p.fps !== m.fps || p.scale !== m.scale) sendQuality();
+  }
   renderMonitors();
   renderQuality();
   hooks.renderTools();
-  if (!appliedPreset) {
-    appliedPreset = true;
-    const p = QUALITY[qualityName];
-    if (p && (p.quality !== m.quality || fpsFor(p) !== m.fps || p.scale !== m.scale)) {
-      send({ t: 'cfg', quality: p.quality, fps: fpsFor(p), scale: p.scale });
-    }
-  }
 }
+function sendQuality() {
+  cfgState = wanted(preset(), videoOn, ease, paused);   // shown at once; the next hello confirms it
+  send({ t: 'cfg', ...cfgState });
+}
+let pauseTimer = 0;
+function setPaused(p) {
+  if (p === paused || (p && hooks.recording())) return;
+  paused = p;
+  if (presetFor !== null) sendQuality();
+}
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(pauseTimer);
+  if (document.hidden) pauseTimer = setTimeout(setPaused, PAUSE_MS, true); else setPaused(false);
+});
 
 // ---------------------------------------------------------------- frames
 // Frame (all little endian): u8 type=1, u8 flags, u32 seq, u16 w, u16 h, u16 count (12 bytes),
@@ -250,7 +321,30 @@ function resizeCanvas(w, h) {
 }
 
 // ---------------------------------------------------------------- view (zoom / pan)
+const app = $('app'), sheet = $('sheet');
+/** Keep the session inside what is really visible (a browser's on-screen keyboard covers the page without
+ *  resizing it) and pick the toolbar's shape for that size: style.css .side, .short, .strip. */
+function fit() {
+  const vv = window.visualViewport;
+  if (vv && vv.scale < 1.01) { app.style.top = vv.offsetTop + 'px'; app.style.height = vv.height + 'px'; }
+  const w = app.clientWidth, h = app.clientHeight, short = h < 500;
+  app.classList.toggle('short', short);
+  app.classList.toggle('side', w >= 900 || (short && w >= 600));
+  app.classList.toggle('strip', (short || w < 600) && !sheet.hidden && !$('p-keys').hidden);   // else the keys would hide the picture
+  watchKeyboard(w, h);
+}
+// Android's Back and the keyboard's own hide button close the on-screen keyboard but leave the focus in our field, so
+// it would still count as open: the height that comes back says it is closed.
+const room = { w: 0, h: 0, low: 0 };   // at this width: the most height seen, and the least while the keyboard has the focus
+function watchKeyboard(w, h) {
+  if (w !== room.w) { room.w = w; room.h = h; room.low = h; }
+  room.h = Math.max(room.h, h);
+  if (!kbdFocused()) room.low = h;
+  else if (h > room.low + 100 && h > room.h - 40) kbd.blur();
+  else room.low = Math.min(room.low, h);
+}
 export function layout() {
+  if (!app.hidden) fit();
   const sw = stage.clientWidth, sh = stage.clientHeight;
   if (!sw || !sh) return;
   const ar = streamW / streamH;
@@ -282,6 +376,7 @@ function zoomAt(cx, cy, factor) {
 }
 function panBy(dx, dy) { view.ox += dx; view.oy += dy; clampView(); applyView(); }
 export function resetView() { view.z = 1; clampView(); applyView(); }
+export const zoomPercent = () => Math.round(view.z * 100);
 
 function toNorm(cx, cy) {
   const r = canvas.getBoundingClientRect();
@@ -290,7 +385,7 @@ function toNorm(cx, cy) {
 }
 
 window.addEventListener('resize', layout);
-if (window.visualViewport) window.visualViewport.addEventListener('resize', layout);
+for (const ev of ['resize', 'scroll']) window.visualViewport?.addEventListener(ev, layout);
 document.addEventListener('fullscreenchange', () => setTimeout(layout, 50));
 document.addEventListener('webkitfullscreenchange', () => setTimeout(layout, 50));
 document.addEventListener('gesturestart', (e) => e.preventDefault());
@@ -302,9 +397,19 @@ const wheelAcc = { dx: 0, dy: 0 };
 const heldButtons = new Set();
 const heldKeys = new Set();
 
-function scheduleFlush() { if (!rafId) rafId = requestAnimationFrame(flush); }
+// While this much is still waiting to be sent, positions go out only every SLOW_MS: a queue of old ones makes the
+// pointer trail behind. Never held back for good: a file upload keeps the buffer full all the time.
+const SLOW_BYTES = 4096, SLOW_MS = 100;
+let lastFlush = 0;
+function scheduleFlush() {
+  if (rafId) return;
+  rafId = requestAnimationFrame(() => {
+    rafId = 0;
+    if (buffered() > SLOW_BYTES && now() - lastFlush < SLOW_MS) scheduleFlush(); else flush();
+  });
+}
 function flush() {
-  rafId = 0;
+  lastFlush = now();
   if (pendingMove) { sendInput({ t: 'mm', x: pendingMove.x, y: pendingMove.y }); pendingMove = null; }
   if (Math.abs(wheelAcc.dx) >= 1 || Math.abs(wheelAcc.dy) >= 1) {
     const dx = Math.trunc(wheelAcc.dx), dy = Math.trunc(wheelAcc.dy);
@@ -329,6 +434,7 @@ function buttonDown(b) { heldButtons.add(b); sendInput({ t: 'md', b }); }
 function buttonUp(b) { heldButtons.delete(b); sendInput({ t: 'mu', b }); }
 
 function releaseAll() {
+  clearGestureTimers(); g = null; rightNext = false;
   heldButtons.clear(); heldKeys.clear();
   pendingMove = null; wheelAcc.dx = 0; wheelAcc.dy = 0;
 }
@@ -344,18 +450,30 @@ const mods = new Set();
 const modButtons = {};
 const activeMods = () => MOD_ORDER.filter((m) => mods.has(m));
 function clearMods() {
+  if (!mods.size) return;
   mods.clear();
-  for (const k of Object.keys(modButtons)) modButtons[k].classList.remove('on');
+  renderMods();
 }
+function renderMods() {
+  for (const k of Object.keys(modButtons)) modButtons[k].setAttribute('aria-pressed', String(mods.has(k)));
+  hooks.renderTools();
+}
+export const heldMods = () => activeMods().map((k) => modButtons[k].textContent).join(' + ');
 function pressKey(k) {
   if (isViewOnly()) return;
-  if (mods.size) { sendInput({ t: 'combo', k: activeMods().concat([k]) }); clearMods(); }
+  if (mods.size) { combo(activeMods().concat([k])); clearMods(); }
   else sendInput({ t: 'key', k });
+}
+/** A key combination made here: Ctrl+V takes this device's clipboard along, Ctrl+C and Ctrl+X bring theirs back. */
+function combo(keys) {
+  const k = keys.length === 2 && keys[0] === 'Control' ? keys[1] : '';
+  if (k === 'v' && !isViewOnly()) paste();
+  else if (sendInput({ t: 'combo', k: keys }) && (k === 'c' || k === 'x')) hooks.copied();
 }
 function typeText(s) {
   if (!s || isViewOnly()) return;
   if (mods.size && s.length === 1) {
-    sendInput({ t: 'combo', k: activeMods().concat([/[A-Za-z]/.test(s) ? s.toLowerCase() : s]) });
+    combo(activeMods().concat([/[A-Za-z]/.test(s) ? s.toLowerCase() : s]));
     clearMods();
   } else sendInput({ t: 'text', s });
 }
@@ -374,44 +492,38 @@ function clickAt(b, x, y) {
 function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch { /* ignore */ } }
 
 // ---------------------------------------------------------------- touch gestures
-const SLOP = 10;
-const HOLD_MS = 250, LONG_MS = 500, TAP_MAX_MS = 500, DBL_MS = 320;
+// Touch mode, one finger: a tap clicks; held for LONG_MS and lifted is a right-click; held for HOLD_MS and moved
+// drags. The right-click waits for the lift, so a finger that slips while lifting can't press the left button too.
+// Durations come from the events' own times: a busy page delays handlers and timers.
+const SLOP = { touch: 14, trackpad: 10 };     // px a finger may move and still be a tap
+const HOLD_MS = 300, LONG_MS = 500, TAP_MAX_MS = 500, DBL_MS = 320;
 let g = null;
 let lastTap = { t: 0, x: 0, y: 0 };
 let lastTouchAt = 0;
+let longHeld = false;
 
-function clearGestureTimers() { if (g) { clearTimeout(g.hold); clearTimeout(g.lp); } }
+function setLongHeld(on) { if (on !== longHeld) { longHeld = on; hooks.renderTools(); } }
+function clearGestureTimers() { if (g) clearTimeout(g.lp); setLongHeld(false); }
 function endDrag() { if (g && g.dragging) { g.dragging = false; flush(); buttonUp(0); } }
 
-function startOne(t) {
-  const tm = now();
+function startOne(t, tm) {
   if (drawing) {
-    g = { kind: 'one', id: t.identifier, stroke: true, hold: 0, lp: 0 };
+    g = { kind: 'one', id: t.identifier, stroke: true, lp: 0 };
     startStroke(toNorm(t.clientX, t.clientY));
     return;
   }
   g = {
     kind: 'one', id: t.identifier, sx: t.clientX, sy: t.clientY, lx: t.clientX, ly: t.clientY,
-    lt: tm, t0: tm, moved: false, holdReady: false, dragging: false, pan: false, fired: false,
-    second: tm - lastTap.t < DBL_MS && Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y) < 40,
-    hold: 0, lp: 0,
+    lt: tm, t0: tm, moved: false, dragging: false, pan: false,
+    second: tm - lastTap.t < DBL_MS && Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y) < (inputMode === 'touch' ? 24 : 40),
+    lp: 0,
   };
-  if (inputMode === 'touch') {
-    g.hold = setTimeout(() => { if (g && g.kind === 'one' && !g.moved) g.holdReady = true; }, HOLD_MS);
-    g.lp = setTimeout(() => {
-      if (g && g.kind === 'one' && !g.moved && !g.dragging) {
-        g.fired = true;
-        const p = toNorm(g.sx, g.sy);
-        clickAt(2, p.x, p.y);
-        buzz(15);
-      }
-    }, LONG_MS);
-  }
+  if (inputMode === 'touch' && !isViewOnly()) g.lp = setTimeout(() => { buzz(15); setLongHeld(true); }, LONG_MS);
 }
-function startTwo(a, b) {
+function startTwo(a, b, tm) {
   const mx = (a.clientX + b.clientX) / 2, my = (a.clientY + b.clientY) / 2;
   const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-  g = { kind: 'two', ids: [a.identifier, b.identifier], t0: now(), d0: d, ld: d, mx0: mx, my0: my, lmx: mx, lmy: my, moved: false, mode: null };
+  g = { kind: 'two', ids: [a.identifier, b.identifier], t0: tm, d0: d, ld: d, mx0: mx, my0: my, lmx: mx, lmy: my, moved: false, mode: null };
 }
 function findTouch(list, id) {
   for (let i = 0; i < list.length; i++) if (list[i].identifier === id) return list[i];
@@ -424,14 +536,14 @@ stage.addEventListener('touchstart', (e) => {
   const n = e.touches.length;
   if (n === 1) {
     if (g) { clearGestureTimers(); endDrag(); }
-    startOne(e.touches[0]);
+    startOne(e.touches[0], e.timeStamp);
   } else if (n === 2) {
-    if (g && g.kind === 'one') { clearGestureTimers(); endDrag(); if (g.stroke) endStroke(); startTwo(e.touches[0], e.touches[1]); }
+    if (g && g.kind === 'one') { clearGestureTimers(); endDrag(); if (g.stroke) endStroke(); startTwo(e.touches[0], e.touches[1], e.timeStamp); }
     else if (g && g.kind === 'two') g = { kind: 'ignore' };
-    else if (!g) startTwo(e.touches[0], e.touches[1]);
+    else if (!g) startTwo(e.touches[0], e.touches[1], e.timeStamp);
   } else {
     if (g) { clearGestureTimers(); endDrag(); if (g.stroke) endStroke(); }
-    g = n === 3 && !drawing ? { kind: 'three', t0: now(), at: spot(e.touches), moved: false } : { kind: 'ignore' };
+    g = n === 3 && !drawing ? { kind: 'three', t0: e.timeStamp, at: spot(e.touches), moved: false } : { kind: 'ignore' };
   }
 }, { passive: false });
 const spot = (l) => ({ x: (l[0].clientX + l[1].clientX + l[2].clientX) / 3, y: (l[0].clientY + l[1].clientY + l[2].clientY) / 3 });
@@ -444,7 +556,7 @@ stage.addEventListener('touchmove', (e) => {
   else if (g.kind === 'two') moveTwo(e);
   else if (g.kind === 'three' && e.touches.length === 3) {
     const p = spot(e.touches);
-    if (Math.hypot(p.x - g.at.x, p.y - g.at.y) > SLOP * 2) g.moved = true;
+    if (Math.hypot(p.x - g.at.x, p.y - g.at.y) > SLOP.touch * 2) g.moved = true;
   }
 }, { passive: false });
 
@@ -452,17 +564,16 @@ function moveOne(e) {
   const t = findTouch(e.touches, g.id);
   if (!t) return;
   if (g.stroke) { addPoint(toNorm(t.clientX, t.clientY)); return; }
-  const tm = now();
+  const tm = e.timeStamp;
   const dx = t.clientX - g.lx, dy = t.clientY - g.ly;
   const dt = Math.max(1, tm - g.lt);
   g.lx = t.clientX; g.ly = t.clientY; g.lt = tm;
 
-  if (!g.moved && Math.hypot(t.clientX - g.sx, t.clientY - g.sy) > SLOP) {
+  if (!g.moved && Math.hypot(t.clientX - g.sx, t.clientY - g.sy) > SLOP[inputMode]) {
     g.moved = true;
-    clearTimeout(g.lp);
-    clearTimeout(g.hold);
+    clearGestureTimers();
     if (inputMode === 'touch') {
-      if (g.holdReady) {
+      if (tm - g.t0 >= HOLD_MS) {
         const p = toNorm(g.sx, g.sy);
         moveNow(p.x, p.y);
         buttonDown(0);
@@ -496,7 +607,7 @@ function moveTwo(e) {
   const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
   if (!g.mode) {
     const tm = Math.hypot(mx - g.mx0, my - g.my0), dd = Math.abs(d - g.d0);
-    if (tm > SLOP || dd > SLOP) {
+    if (tm > SLOP.touch || dd > SLOP.touch) {
       g.moved = true;
       g.mode = dd >= tm ? 'pinch' : 'scroll';
       if (g.mode === 'scroll' && view.z <= 1.02 && inputMode === 'touch') {
@@ -522,25 +633,26 @@ function onTouchEnd(e) {
   const remaining = e.touches.length;
   if (g.kind === 'one') {
     clearGestureTimers();
-    const cur = g;
+    const cur = g, touch = inputMode === 'touch', long = e.timeStamp - cur.t0 >= TAP_MAX_MS;
     if (cur.stroke) endStroke();
     else if (cur.dragging) endDrag();
-    else if (e.type === 'touchend' && !cur.moved && !cur.fired && now() - cur.t0 < TAP_MAX_MS) {
-      const p = inputMode === 'touch' ? toNorm(cur.sx, cur.sy) : { x: cursor.x, y: cursor.y };
-      clickAt(rightNext ? 2 : 0, p.x, p.y);
-      if (rightNext) setRightNext(false);
-      lastTap = cur.second ? { t: 0, x: 0, y: 0 } : { t: now(), x: cur.sx, y: cur.sy };
+    else if (e.type === 'touchend' && !cur.moved && (touch || !long || rightNext)) {
+      const right = rightNext || long;
+      // the second tap of a double-click lands where the first did: Windows wants both within a few pixels
+      const at = cur.second && !right ? lastTap : { x: cur.sx, y: cur.sy };
+      const p = touch ? toNorm(at.x, at.y) : { x: cursor.x, y: cursor.y };
+      if (right) rightClick(p); else clickAt(0, p.x, p.y);
+      lastTap = cur.second || right ? { t: 0, x: 0, y: 0 } : { t: e.timeStamp, x: cur.sx, y: cur.sy };
     }
     g = remaining ? { kind: 'ignore' } : null;
   } else if (g.kind === 'two') {
-    if (e.type === 'touchend' && !g.moved && now() - g.t0 < 300) {
-      const p = inputMode === 'trackpad' ? { x: cursor.x, y: cursor.y } : toNorm(g.lmx, g.lmy);
-      clickAt(2, p.x, p.y);
+    if (e.type === 'touchend' && !g.moved && e.timeStamp - g.t0 < TAP_MAX_MS) {
+      rightClick(inputMode === 'trackpad' ? { x: cursor.x, y: cursor.y } : toNorm(g.lmx, g.lmy));
     }
     g = remaining ? { kind: 'ignore' } : null;
   } else if (g.kind === 'three') {
     if (!remaining) {
-      if (e.type === 'touchend' && !g.moved && now() - g.t0 < TAP_MAX_MS && !isViewOnly()) toggleKeyboard();
+      if (e.type === 'touchend' && !g.moved && e.timeStamp - g.t0 < TAP_MAX_MS && !isViewOnly()) toggleKeyboard();
       g = null;
     }
   } else if (!remaining) g = null;
@@ -579,10 +691,19 @@ function addPoint(p) {
 }
 function endStroke() { clearTimeout(strokeTimer); sendStroke(); stroke = null; }
 
-// The next tap is a right click (toolbar button, for people who don't know the gestures).
+// The next tap is a right click (toolbar button, for people who don't know the gestures). Good for one right-click,
+// however it is made, and shown on the picture as long as it waits.
 let rightNext = false;
 export const isRightNext = () => rightNext;
-export function setRightNext(on) { rightNext = !!on; hooks.renderTools(); }
+export const isLongHeld = () => longHeld;
+export function setRightNext(on) {
+  if (on) setDrawing(false);
+  rightNext = !!on;
+  hooks.renderTools();
+}
+function rightClick(p) { clickAt(2, p.x, p.y); if (rightNext) setRightNext(false); }
+/** The Cancel button of the notice on the picture. */
+export function cancelPending() { clearMods(); setRightNext(false); }
 
 const recentTouch = () => now() - lastTouchAt < 800;
 const inCanvas = (e) => {
@@ -650,14 +771,13 @@ stage.addEventListener('keydown', (e) => {
   sendInput([...e.key].length === 1 && e.key !== k ? { t: 'kd', k, ch: e.key } : { t: 'kd', k });
 });
 // Ctrl+V: first bring the remote clipboard up to date, then paste there. Sent as one combination,
-// because Ctrl may be up again by the time a file has arrived.
+// because Ctrl may be up again by the time a file has arrived. data: the paste event's; a Ctrl+V button has none.
 let pasteTimer = 0;
 async function paste(data) {
   clearTimeout(pasteTimer);
   pasteTimer = 0;
   const my = gen;
-  await hooks.beforePaste(data);
-  if (my !== gen) return;
+  if (await hooks.beforePaste(data) === false || my !== gen) return;
   sendInput({ t: 'combo', k: ['Control', 'v'] });
   for (const m of ['Control', 'Meta']) if (heldKeys.has(m)) sendInput({ t: 'kd', k: m });   // still held here
 }
@@ -726,44 +846,36 @@ kbd.addEventListener('keydown', (e) => {
     if (e.ctrlKey) list.push('Control');
     if (e.altKey) list.push('Alt');
     if (e.metaKey) list.push('Meta');
-    sendInput({ t: 'combo', k: list.concat([norm(e.key)]) });
+    combo(list.concat([norm(e.key)]));
   }
 });
 kbd.addEventListener('blur', () => { composing = false; hooks.renderTools(); });
 kbd.addEventListener('focus', () => hooks.renderTools());
 
 // ---------------------------------------------------------------- quality / monitors
-export function renderQuality() {
-  const row = $('qualityRow');
-  row.textContent = '';
-  let active = qualityName;
-  if (!active) {
-    for (const k of Object.keys(QUALITY)) {
-      const p = QUALITY[k];
-      if (p.quality === cfgState.quality && fpsFor(p) === cfgState.fps && p.scale === cfgState.scale) active = k;
-    }
-  }
-  for (const k of Object.keys(QUALITY)) {
-    const p = QUALITY[k];
-    const b = el('button', { type: 'button', class: 'btn' + (active === k ? ' on' : ''), text: p.label });
-    b.addEventListener('click', () => {
-      qualityName = k;
-      LS.set('quality', k);
-      send({ t: 'cfg', quality: p.quality, fps: fpsFor(p), scale: p.scale });
-      renderQuality();
-    });
-    row.appendChild(b);
+/** A list to pick one from; the current one is marked. items: [key, label, description]. */
+export function choiceList(box, items, cur, pick) {
+  box.textContent = '';
+  for (const [key, label, desc] of items) {
+    const text = el('span', { text: label });
+    if (desc) text.appendChild(el('small', { text: desc }));
+    const b = el('button', { type: 'button', class: 'choice', 'aria-pressed': String(key === cur) }, [text]);
+    b.addEventListener('click', () => pick(key));
+    box.appendChild(b);
   }
 }
+export function renderQuality() {
+  choiceList($('qualityRow'), Object.keys(QUALITY).map((k) => [k, QUALITY[k].label, QUALITY[k].desc]), ease ? qualityName : presetOf(cfgState), (k) => {
+    qualityName = k;
+    ease = 0; lag = 0;
+    LS.set('quality', k);
+    sendQuality();
+    renderQuality();
+  });
+}
 export function renderMonitors() {
-  const row = $('monitorRow');
-  row.textContent = '';
-  for (const m of monitors) {
-    const label = 'Monitor ' + (m.i + 1) + (m.primary ? ' (primary)' : '') + ' ' + m.w + '×' + m.h;
-    const b = el('button', { type: 'button', class: 'btn' + (m.i === curMonitor ? ' on' : ''), text: label });
-    b.addEventListener('click', () => { send({ t: 'mon', i: m.i }); resetView(); });
-    row.appendChild(b);
-  }
+  choiceList($('monitorRow'), monitors.map((m) => [m.i, 'Monitor ' + (m.i + 1), m.w + ' × ' + m.h + (m.primary ? ', main screen' : '')]), curMonitor,
+    (i) => { send({ t: 'mon', i }); resetView(); });
 }
 export function requestRefresh() { send({ t: 'refresh' }); }
 
@@ -777,30 +889,28 @@ setInterval(async () => {
 
 // ---------------------------------------------------------------- keys panel
 function repeatBtn(label, key) {
-  const b = el('button', { type: 'button', class: 'btn small', text: label });
-  let delay = 0, iv = 0;
-  const stop = () => { clearTimeout(delay); clearInterval(iv); delay = 0; iv = 0; };
-  b.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
+  const b = keyBtn(label, key, () => !repeated);        // a tap presses on release: a finger that scrolls the keys must not
+  let delay = 0, iv = 0, repeated = false;
+  const stop = () => { clearTimeout(delay); clearInterval(iv); };
+  b.addEventListener('pointerdown', () => {
     stop();
-    pressKey(key);
-    delay = setTimeout(() => { iv = setInterval(() => pressKey(key), 70); }, 400);
+    repeated = false;
+    delay = setTimeout(() => { repeated = true; pressKey(key); iv = setInterval(() => pressKey(key), 70); }, 400);
   });
   for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, stop);
   b.addEventListener('contextmenu', (e) => e.preventDefault());
   return b;
 }
-function keyBtn(label, key) {
+function keyBtn(label, key, when = () => true) {
   const b = el('button', { type: 'button', class: 'btn small', text: label });
-  b.addEventListener('click', () => pressKey(key));
+  b.addEventListener('click', () => { if (when()) pressKey(key); });
   return b;
 }
 function comboBtn(label, keys) {
   const b = el('button', { type: 'button', class: 'btn small', text: label });
   b.addEventListener('click', () => {
     clearMods();
-    sendInput({ t: 'combo', k: keys });
-    if (keys[0] === 'Control' && (keys[1] === 'c' || keys[1] === 'x')) hooks.copied();
+    combo(keys);
   });
   return b;
 }
@@ -813,17 +923,15 @@ function actionBtn(label, a) {
 export function buildKeys() {
   const modRow = $('modRow');
   for (const [label, key] of [['Ctrl', 'Control'], ['Alt', 'Alt'], ['Shift', 'Shift'], ['Win', 'Meta']]) {
-    const b = el('button', { type: 'button', class: 'btn small', text: label });
-    b.addEventListener('click', () => {
-      if (mods.has(key)) { mods.delete(key); b.classList.remove('on'); } else { mods.add(key); b.classList.add('on'); }
-    });
+    const b = el('button', { type: 'button', class: 'btn small', 'aria-pressed': 'false', text: label });
+    b.addEventListener('click', () => { if (!mods.delete(key)) mods.add(key); renderMods(); });
     modButtons[key] = b;
     modRow.appendChild(b);
   }
   const r1 = $('keyRow1');
   r1.appendChild(keyBtn('Esc', 'Escape'));
   r1.appendChild(keyBtn('Tab', 'Tab'));
-  r1.appendChild(keyBtn('Win', 'Meta'));
+  r1.appendChild(keyBtn('Start', 'Meta'));      // the Win key pressed and let go; "Win" above is held for the next key
   r1.appendChild(keyBtn('Enter', 'Enter'));
   r1.appendChild(repeatBtn('Bksp', 'Backspace'));
   r1.appendChild(repeatBtn('Del', 'Delete'));
@@ -832,7 +940,7 @@ export function buildKeys() {
   for (const [l, k] of [['Home', 'Home'], ['End', 'End'], ['PgUp', 'PageUp'], ['PgDn', 'PageDown']]) r2.appendChild(keyBtn(l, k));
   const fn = $('fnRow');
   for (let i = 1; i <= 12; i++) fn.appendChild(keyBtn('F' + i, 'F' + i));
-  $('fnToggle').addEventListener('click', () => { fn.hidden = !fn.hidden; });
+  $('fnToggle').addEventListener('click', () => { fn.hidden = !fn.hidden; $('fnToggle').setAttribute('aria-expanded', String(!fn.hidden)); });
   const sr = $('shortRow');
   sr.appendChild(comboBtn('Ctrl+C', ['Control', 'c']));
   sr.appendChild(comboBtn('Ctrl+V', ['Control', 'v']));

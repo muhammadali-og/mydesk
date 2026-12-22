@@ -59,7 +59,7 @@ type server struct {
 	userFS         func() (fsWorker, error)                                             // helper: file access as the signed-in user
 
 	opMu      sync.Mutex
-	serviceOp func(op, key string) (found bool, err error) // helper: config changes go to the service (svclink.go)
+	serviceOp func(op, key string, days int) (found bool, err error) // helper: config changes go to the service (svclink.go)
 
 	resume  *resumeStore    // session-resume tickets (resume.go)
 	devFail *failLogLimiter // failed device auths are logged once a minute per address (trust.go)
@@ -113,13 +113,13 @@ func (s *server) helloAuth(cfg Config) authInfo {
 // setServiceOp makes config changes of the control window go through the
 // service (desktop helper; the service is the only writer of the machine
 // config).
-func (s *server) setServiceOp(op func(op, key string) (bool, error)) {
+func (s *server) setServiceOp(op func(op, key string, days int) (bool, error)) {
 	s.opMu.Lock()
 	s.serviceOp = op
 	s.opMu.Unlock()
 }
 
-func (s *server) getServiceOp() func(op, key string) (bool, error) {
+func (s *server) getServiceOp() func(op, key string, days int) (bool, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	return s.serviceOp

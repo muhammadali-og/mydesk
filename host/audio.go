@@ -102,6 +102,9 @@ func (f *audioFramer) push(pcm []byte, now time.Time) error {
 	if f.t0.IsZero() {
 		f.t0, f.last = now, now
 	}
+	if f.last.IsZero() { // sound switched on again: the clock went on meanwhile
+		f.last = f.t0
+	}
 	if now.Sub(f.last) > 100*time.Millisecond {
 		f.buf = f.buf[:0]
 		if at := uint32(now.Sub(f.t0).Milliseconds() * audioRate / 1000); int32(at-f.ts) > 0 {
@@ -172,14 +175,21 @@ func (ss *session) sendAudio(ctx context.Context) error {
 		return err
 	}
 	pkt := make([]byte, 1276) // the largest Opus packet
-	f := &audioFramer{emit: func(ts uint32, frame []byte) error {
+	// One clock for the whole session: timestamps that start over look ages old
+	// to the viewer, which then drops the sound.
+	f := &audioFramer{t0: ss.since, emit: func(ts uint32, frame []byte) error {
 		n, err := enc.Encode(frame, pkt)
 		if err != nil {
 			return err
 		}
 		return ss.tr.SendAudio(ctx, ts, pkt[:n])
 	}}
+	heard := false
 	return ss.srv.captureAudio(ctx, func(pcm []byte) error {
+		if !heard && !silent(pcm) {
+			heard = true
+			ss.srv.logf("sound: sending what this PC plays")
+		}
 		if ss.srv.auth.config().NoAudio { // switched off in Settings meanwhile
 			return context.Canceled
 		}

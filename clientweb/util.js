@@ -52,11 +52,21 @@ export function timeAgo(ts) {
   return Math.floor(s / 86400) + ' d ago';
 }
 
+let saver = null;
+/** The Android app writes into the phone's Downloads itself: a WebView can't download what the page holds. */
+export function setSaver(fn) { saver = fn || null; }
+
+/** Save a file on this device. Returns true when a message about it follows by itself. */
 export function saveBlob(blob, name) {
+  if (saver) {
+    saver(blob, name).then((where) => toast('Saved in ' + where, true), (e) => toast('Couldn’t save ' + name + ': ' + (e.message || 'failed')));
+    return true;
+  }
   const url = URL.createObjectURL(blob);
   const a = el('a', { href: url, download: name });
   a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
   setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 4000);
+  return false;
 }

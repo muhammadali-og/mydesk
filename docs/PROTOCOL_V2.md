@@ -338,6 +338,12 @@ clipboard  hello "clipfiles":true  images and files on the clipboard; needs `cli
                as a picture, anything else as a file. "more":true on every file but the last of a group.
            H→C {"t":"clip","text":"","files":[{"name":"a.png","size":123}]} as the answer to clipget when the clipboard holds
                a picture or files; the client fetches them with fs_get "path":"@clipboard/0", "@clipboard/1", ...
+           hello "clipfolders":true   folders: each file has "sub":"Photos/2026" (its folder, "/" between names), in fs_put and
+               in "files", which also has "mod" (Unix ms). "tooMany":true instead of "files": over 2000 files
+           hello "clipnews":true      H→C {"t":"clipnew"} when something was copied on the host; the client may then send clipget.
+               Not sent for what MyDesk itself put on the clipboard, so two devices that view each other don't pass it back and forth
+           hidden content (a password manager's "ExcludeClipboardContentFromMonitorProcessing"): clipnew and clip carry
+               "hidden":true and no text; the client then keeps its own clipboard from replacing it
 ```
 `rid` is chosen by the client and is unique per session (u32).
 

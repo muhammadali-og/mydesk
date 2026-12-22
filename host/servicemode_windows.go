@@ -158,7 +158,6 @@ func serviceModeOn(owner uintptr, release func()) error {
 	if err != nil {
 		return err
 	}
-	started := time.Now()
 	if err := runElevated(owner, self, "-service", "install", "-import-from", dir); err != nil {
 		if serviceRunning() {
 			return nil // e.g. a warning exit after the service started
@@ -182,20 +181,6 @@ func serviceModeOn(owner uintptr, release func()) error {
 		messageBox("MyDesk", "Service mode is on, but the desktop app's password and trusted devices could not be removed: "+err.Error())
 	}
 	release()
-	// The helper publishes a fresh control window address; an older file
-	// may point to a previous run.
-	p, perr := uiURLPath()
-	fresh := perr == nil && waitFor(30*time.Second, func() bool {
-		st, err := os.Stat(p)
-		return err == nil && st.ModTime().After(started)
-	})
-	if !fresh {
-		messageBox("MyDesk", "Service mode is on. Its window is not ready yet: open MyDesk from the Start menu in a moment.")
-		return nil
-	}
-	if err := openServiceUI(); err != nil {
-		messageBox("MyDesk", "Service mode is on, but its window did not open: "+err.Error())
-	}
 	return nil
 }
 
@@ -215,7 +200,8 @@ func serviceModeOff() error {
 		if !waitFor(30*time.Second, func() bool { return !serviceRunning() }) {
 			return errors.New("the MyDesk service is still running")
 		}
-		return exec.Command(exe).Start() // the desktop app (plain mydesk.exe)
+		waitFor(15*time.Second, func() bool { return !appInstanceRunning() }) // the service's window closes itself
+		return startApp()                                                     // now as the desktop app, which hosts this PC
 	}()
 	if err != nil {
 		messageBox("MyDesk", "Service mode could not be turned off.\n\n"+err.Error())
@@ -223,12 +209,19 @@ func serviceModeOff() error {
 	return err
 }
 
-func uiURLPath() (string, error) {
-	base, err := os.UserCacheDir() // %LOCALAPPDATA%
+// startApp starts the desktop app, or shows its window if it runs already.
+func startApp() error {
+	exe, err := os.Executable()
 	if err != nil {
-		return "", err
+		return err
 	}
-	return filepath.Join(base, "MyDesk", uiURLFile), nil
+	return exec.Command(exe).Start()
+}
+
+// signingOut reports whether Windows is ending this desktop session.
+func signingOut() bool {
+	r, _, _ := pGetSystemMetrics.Call(0x2000) // SM_SHUTTINGDOWN
+	return r != 0
 }
 
 func waitFor(d time.Duration, ok func() bool) bool {
