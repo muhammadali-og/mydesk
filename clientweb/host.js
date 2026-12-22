@@ -183,7 +183,9 @@ export function initHost(bridge, hooks) {
         : 'Off: the screen is captured only while someone is connected, and you confirm it each time.';
       if (always) stat('stCapture', p.capture, 'Ready', 'Needed', typeof bridge.requestCapture === 'function');
       else stat('stCapture', p.capture, 'Sharing now', vm.sessions.length ? 'Waiting for you' : 'When someone connects', vm.sessions.length > 0 && typeof bridge.requestCapture === 'function');
-      stat('stAccess', p.accessibility, 'On', 'Off (view only)', typeof bridge.openAccessibilitySettings === 'function');
+      stat('stAccess', p.accessibility, 'On', p.controllable ? 'Off (view only)' : 'Not in this version (view only)', typeof bridge.openAccessibilitySettings === 'function');
+      $('stAccessBtn').textContent = p.controllable ? 'Enable' : 'Get it';
+      $('hostSwitchNote').textContent = 'Approved devices can connect to see ' + (p.controllable ? 'and control ' : '') + 'this screen.';
       stat('stBattery', p.batteryExempt, 'Unrestricted', 'Restricted', typeof bridge.requestBatteryExemption === 'function');
     }
   }
