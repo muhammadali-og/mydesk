@@ -100,8 +100,9 @@ class WebRtcFactory(private val ctx: Context, private val screenCapture: ScreenC
         var sound: Pair<SoundTrack, RtpTransceiver>? = null
         try {
             await("setRemoteDescription") { o -> pc.setRemoteDescription(o, SessionDescription(SessionDescription.Type.OFFER, offerSdp)) }
-            video = try { attachVideo(pc) } catch (_: Exception) { null }
-            sound = try { attachSound(pc) } catch (_: Exception) { null }
+            val ts = pc.transceivers // read once: every read disposes the objects the last one returned
+            video = try { attachVideo(ts) } catch (_: Exception) { null }
+            sound = try { attachSound(ts) } catch (_: Exception) { null }
             val created = await("createAnswer") { o -> pc.createAnswer(o, MediaConstraints()) }
                 ?: throw IllegalStateException("no answer")
             val ans = if (sound == null) created else SessionDescription(created.type, opusStereo(created.description))
@@ -123,8 +124,8 @@ class WebRtcFactory(private val ctx: Context, private val screenCapture: ScreenC
     }
 
     /** Sends the screen on the viewer's recvonly video transceiver, H.264 first (docs/PROTOCOL_P2P.md). */
-    private fun attachVideo(pc: PeerConnection): Pair<ScreenVideo, RtpTransceiver>? {
-        val t = pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO } ?: return null
+    private fun attachVideo(ts: List<RtpTransceiver>): Pair<ScreenVideo, RtpTransceiver>? {
+        val t = ts.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO } ?: return null
         val codecs = factory.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs
         val (h264, rest) = codecs.partition { it.name.equals("H264", ignoreCase = true) }
         try { t.setCodecPreferences(h264 + rest) } catch (_: Exception) {} // else the offer's order
@@ -139,9 +140,9 @@ class WebRtcFactory(private val ctx: Context, private val screenCapture: ScreenC
     }
 
     /** The phone's sound on the viewer's recvonly audio transceiver, unprocessed (no echo/noise/gain control). */
-    private fun attachSound(pc: PeerConnection): Pair<SoundTrack, RtpTransceiver>? {
+    private fun attachSound(ts: List<RtpTransceiver>): Pair<SoundTrack, RtpTransceiver>? {
         if (!playback.supported) return null
-        val t = pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO } ?: return null
+        val t = ts.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO } ?: return null
         val raw = MediaConstraints()
         for (k in listOf("googEchoCancellation", "googAutoGainControl", "googNoiseSuppression", "googHighpassFilter")) {
             raw.mandatory.add(MediaConstraints.KeyValuePair(k, "false"))

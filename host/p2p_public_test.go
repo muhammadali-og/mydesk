@@ -14,6 +14,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,5 +187,122 @@ func TestP2PDialDevice(t *testing.T) {
 		if m.T == "error" || m.T == "perm" {
 			t.Logf("host: %s", data)
 		}
+	}
+}
+
+// TestP2PDialSupport connects like a real viewer (it offers a video and a sound
+// track) with a support code made on the device, then moves a file both ways in
+// the first shared folder:
+//
+//	MYDESK_DIAL_ID=1234567890 MYDESK_DIAL_CODE=K7QM-3XPD go test -tags public -run DialSupport -v .
+func TestP2PDialSupport(t *testing.T) {
+	id := strings.ReplaceAll(os.Getenv("MYDESK_DIAL_ID"), " ", "")
+	code := strings.ReplaceAll(os.Getenv("MYDESK_DIAL_CODE"), "-", "")
+	if id == "" || code == "" {
+		t.Skip("set MYDESK_DIAL_ID and MYDESK_DIAL_CODE")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
+	defer cancel()
+	var video, sound atomic.Int64
+	ice := webrtc.Configuration{ICEServers: []webrtc.ICEServer{{URLs: defaultICEServers}}}
+	r, err := p2pDial(ctx, id, defaultBrokers, ice, "go-dial-test", func(pc *webrtc.PeerConnection) {
+		for _, k := range []webrtc.RTPCodecType{webrtc.RTPCodecTypeVideo, webrtc.RTPCodecTypeAudio} {
+			pc.AddTransceiverFromKind(k, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
+		}
+		pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+			t.Logf("track: %s %s", tr.Kind(), tr.Codec().MimeType)
+			n := &video
+			if tr.Kind() == webrtc.RTPCodecTypeAudio {
+				n = &sound
+			}
+			for {
+				if _, _, err := tr.ReadRTP(); err != nil {
+					return
+				}
+				n.Add(1)
+			}
+		})
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer r.Close()
+	sup := r.hello.Auth.Support
+	if sup == nil {
+		t.Fatal("the device offers no support code")
+	}
+	key, _ := pbkdf2.Key(sha256.New, code, mustB64p(sup.Salt), sup.Iter, 32)
+	send := func(m map[string]any) {
+		if err := r.ch.SendJSON(ctx, m); err != nil {
+			t.Fatalf("send %v: %v", m["t"], err)
+		}
+	}
+	var chunks []byte
+	next := func(want string) map[string]any {
+		t.Helper()
+		for {
+			inner, data, err := r.ch.Recv(ctx)
+			if err != nil {
+				t.Fatalf("waiting for %s: %v (video packets %d)", want, err, video.Load())
+			}
+			switch inner {
+			case innerFrame:
+				send(map[string]any{"t": "ack", "seq": binary.LittleEndian.Uint32(data[2:])})
+			case innerChunk:
+				chunks = append(chunks, data[4:]...)
+			case innerJSON:
+				m := map[string]any{}
+				json.Unmarshal(data, &m)
+				if m["t"] == want {
+					return m
+				}
+				t.Logf("(%s) %s", want, data)
+				if m["t"] == "auth_fail" || m["t"] == "fs_err" {
+					t.FailNow()
+				}
+			}
+		}
+	}
+	send(map[string]any{"t": "auth", "mode": "support", "proof": b64.EncodeToString(passwordProof(key, r.th))})
+	next("auth_ok")
+	h := next("hello")
+	for h["video"] != true {
+		h = next("hello")
+	}
+	t.Logf("hello: %v", h)
+	if h["audio"] == true {
+		send(map[string]any{"t": "audio", "on": true})
+	}
+	if h["sysinfo"] == true {
+		send(map[string]any{"t": "sysinfo"})
+		t.Logf("system: %v", next("sysinfo")["items"])
+	}
+
+	send(map[string]any{"t": "fs_list", "rid": 1, "path": ""})
+	top := next("fs_list_r")["entries"].([]any)
+	if len(top) == 0 {
+		t.Fatal("no shared folder")
+	}
+	dir := top[0].(map[string]any)["name"].(string)
+	body := "from the PC " + time.Now().Format(time.TimeOnly)
+	send(map[string]any{"t": "fs_put", "rid": 2, "dir": dir, "name": "from-pc.txt", "size": len(body)})
+	next("fs_put_r")
+	if err := r.ch.Send(ctx, innerChunk, append([]byte{2, 0, 0, 0}, body...)); err != nil {
+		t.Fatal(err)
+	}
+	send(map[string]any{"t": "fs_end", "rid": 2})
+	path := next("fs_done")["path"]
+	send(map[string]any{"t": "fs_get", "rid": 3, "path": path})
+	next("fs_get_r")
+	next("fs_end")
+	if string(chunks) != body {
+		t.Fatalf("file came back as %q, want %q", chunks, body)
+	}
+	t.Logf("file there and back: %v", path)
+	send(map[string]any{"t": "draw", "p": [][]float64{{.2, .2}, {.8, .8}}, "c": 1, "new": true})
+	time.Sleep(4 * time.Second)
+	t.Logf("video packets %d, sound packets %d", video.Load(), sound.Load())
+	if video.Load() == 0 {
+		t.Fatal("no picture arrived")
 	}
 }

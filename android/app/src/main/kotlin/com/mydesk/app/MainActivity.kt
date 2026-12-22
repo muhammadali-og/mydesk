@@ -180,6 +180,8 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+        // opened from its icon with sharing already on, e.g. after an update from a version without sound
+        else if (savedInstanceState == null && intent.hasCategory(Intent.CATEGORY_LAUNCHER) && AppCore.hostingEnabled) askSound()
 
         handleIntent(intent)
     }
