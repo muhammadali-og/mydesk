@@ -31,6 +31,14 @@ android {
         }
     }
 
+    // standard: what almost everyone needs. control: lets others control this phone; Play Protect
+    // blocks that one in many countries. Same app and key: one installs over the other.
+    flavorDimensions += "control"
+    productFlavors {
+        create("standard") { isDefault = true }
+        create("control")
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false

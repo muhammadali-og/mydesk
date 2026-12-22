@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -331,7 +332,8 @@ class MainActivity : AppCompatActivity() {
                 "platform",
                 JSONObject()
                     .put("capture", AppCore.capturer.active)
-                    .put("accessibility", MyDeskAccessibilityService.instance != null)
+                    .put("accessibility", AppCore.input.available())
+                    .put("controllable", CONTROLLABLE)
                     .put("hosting", AppCore.hostingEnabled && HostService.running)
                     .put("batteryExempt", batteryExempt())
                     .put("captureMode", AppCore.captureMode),
@@ -442,7 +444,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 "requestCapture" -> { runOnUiThread { if (askSound()) captureAfterSound = true else requestCapture() }; ok() }
                 "openAccessibilitySettings" -> {
-                    runOnUiThread { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    val to = if (CONTROLLABLE) Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS) else Intent(Intent.ACTION_VIEW, Uri.parse(CONTROL_HELP))
+                    runOnUiThread { try { startActivity(to) } catch (_: ActivityNotFoundException) {} }
                     ok()
                 }
                 "setHosting" -> {
@@ -527,6 +530,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val CONTROL_HELP = "https://github.com/muhammadali-og/mydesk#control-this-phone"
         const val EXTRA_RESUME_CAPTURE = "resume_capture"
         const val EXTRA_RESUME_TOKEN = "resume_token"
     }

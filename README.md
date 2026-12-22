@@ -4,7 +4,7 @@ Install MyDesk on two devices and connect by **ID** over the internet, **free**:
 
 **Download:** [latest release](https://github.com/muhammadali-og/mydesk/releases/latest)
 * **Windows:** `MyDesk-Setup-x.y.z.exe` (installer), or `mydesk.exe` (portable, no install).
-* **Android:** `MyDesk-x.y.z.apk` (sideload; see [2b](#2b-install-on-android-sideload-no-play-store)).
+* **Android:** `MyDesk-x.y.z.apk` (sideload; see [2b](#2b-install-on-android-sideload-no-play-store)). To let others *control* the phone, not only see it: [`MyDesk-x.y.z-phone-control.apk`](#control-this-phone).
 * **Any browser:** the web app at **https://muhammadali-og.github.io/mydesk/**. Nothing to install.
 * **Advanced:** `mydesk-console.exe` (headless host), `mydesk-server*` (the optional self-hosted relay for Windows and Linux).
 
@@ -67,7 +67,7 @@ How AnyDesk was reverse-engineered: [docs/ANYDESK_RE.md](docs/ANYDESK_RE.md). Pr
   ```powershell
   $env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.21.103-hotspot'; android\gradlew.bat -p android :app:assembleDebug
   ```
-  Produces `android\app\build\outputs\apk\debug\app-debug.apk`. If your user folder name has a space and the JDK fails with "Unable to establish loopback connection", also set `$env:JAVA_TOOL_OPTIONS='-Djdk.net.unixdomain.tmpdir=C:\Android\tmp'`.
+  Produces `android\app\build\outputs\apk\standard\debug\app-standard-debug.apk` (and `control`). If your user folder name has a space and the JDK fails with "Unable to establish loopback connection", also set `$env:JAVA_TOOL_OPTIONS='-Djdk.net.unixdomain.tmpdir=C:\Android\tmp'`.
   A signed release APK: set `MYDESK_KEYSTORE` (path to the release key) and `MYDESK_KEYSTORE_PASSWORD`, then run `:app:assembleRelease`.
 
 ## 2. Install on Windows
@@ -91,7 +91,7 @@ Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy
    * **Coming from a self-built `app-debug.apk`?** Release APKs are signed with the project's release key, so Android refuses to install one over a debug build ("App not installed" / "package conflicts"). Uninstall the old app first. The phone then gets a **new ID**, and PCs must trust it again. Later releases update in place.
 2. Open **MyDesk** → **Allow** notifications. The app shows the phone's own 10-digit ID.
 3. **To control other devices:** type their ID on Home → **Connect**. This is the same viewer as the web app.
-4. **To let your PC control this phone:**
+4. **To let your PC control this phone** (needs the [phone-control APK](#control-this-phone); with the normal one your PC sees the screen):
    1. Turn on **Share this phone**, then tap **Start now** on Android's screen-recording prompt (one consent; sharing stays on until you stop it or reboot).
    2. In the **Remote control** row tap **Enable** → *Installed apps* → **MyDesk** → On → **Allow**. Without this, the phone is view-only.
    3. Optional: in the **Battery** row, tap **Allow** so Android doesn't kill MyDesk in the background.
@@ -99,6 +99,23 @@ Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy
 
 6. **Files:** Settings → *Shared folders* → **Share a folder**. Connected devices reach only the folders you pick; until you add one, file transfer is off.
 7. **Sound** (Android 10+): Android asks for the *microphone* permission, because it covers playback capture too. MyDesk sends only what the phone plays, never the microphone. Apps may refuse to be captured.
+
+If Android says *App scan recommended* or *unknown app*, choose **Scan app**. That is normal for an app that isn't in the Play Store.
+
+### Control this phone
+There are two APKs of the same app:
+
+| | `MyDesk-x.y.z.apk` | `MyDesk-x.y.z-phone-control.apk` |
+|---|---|---|
+| Control PCs and other devices from this phone | yes | yes |
+| Show this phone's screen to others | yes | yes |
+| Others can tap and type on this phone | no | yes |
+
+**"App blocked to protect your device":** in many countries Google Play Protect refuses every *downloaded* app that contains an accessibility service, whoever made it. Android has no other way to let an app tap and type for you, so only the phone-control APK contains one. If you see this message, install `MyDesk-x.y.z.apk` instead.
+
+To install the phone-control APK where it is blocked, use a PC and a USB cable: turn on *USB debugging* on the phone (Settings → About phone → tap *Build number* 7 times → Developer options), then run `adb install -r MyDesk-x.y.z-phone-control.apk`. Google's block is meant for apps opened from browsers, chat apps and file managers, so this way usually works. Either APK installs over the other and keeps the ID and settings.
+
+Android 13 and newer may also grey out the *Remote control* switch: open Settings → Apps → MyDesk → ⋮ → **Allow restricted settings** first.
 
 Android limits: after a reboot you must tap **Tap to resume sharing** (Android requires a new screen-capture consent). iPhones can't be controlled; Apple doesn't allow it.
 
