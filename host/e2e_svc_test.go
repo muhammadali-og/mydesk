@@ -55,7 +55,7 @@ func TestNetServiceMode(t *testing.T) {
 	var sasCalls atomic.Int32
 	link := newSvcLink(svcSrv, func() error { sasCalls.Add(1); return nil })
 	var restarts atomic.Int32
-	link.restart = func() error { restarts.Add(1); return nil }
+	link.power = func(string) error { restarts.Add(1); return nil }
 	svcSrv.forwardSession = link.forward
 	svcSrv.askHook = link.ask
 	svcSrv.rv = newRendezvous(svcSrv)

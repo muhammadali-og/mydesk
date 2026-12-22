@@ -6,7 +6,9 @@ import com.mydesk.core.IceServer
 import com.mydesk.core.RtcEvents
 import com.mydesk.core.RtcFactory
 import com.mydesk.core.RtcSession
+import com.mydesk.core.SoundOut
 import com.mydesk.core.VideoOut
+import com.mydesk.core.opusStereo
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -27,14 +29,17 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-class WebRtcFactory(private val ctx: Context) : RtcFactory {
+class WebRtcFactory(private val ctx: Context, private val screenCapture: ScreenCapturer) : RtcFactory {
+    private lateinit var playback: PlaybackSound // set with [factory]
     private val factory: PeerConnectionFactory by lazy {
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(ctx.applicationContext).createInitializationOptions(),
         )
         // No EGL context: the hardware encoders take byte-buffer frames. The decoders are only there so that
         // codec preferences (which are checked against them) can be set; nothing is received.
+        playback = PlaybackSound(ctx, screenCapture)
         PeerConnectionFactory.builder()
+            .setAudioDeviceModule(playback.module) // instead of the default one, which records the microphone
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(null, true, false))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(null))
             .createPeerConnectionFactory()
@@ -92,19 +97,27 @@ class WebRtcFactory(private val ctx: Context) : RtcFactory {
         val pc = factory.createPeerConnection(cfg, observer) ?: throw IllegalStateException("PeerConnection creation failed")
         pcRef[0] = pc
         var video: Pair<ScreenVideo, RtpTransceiver>? = null
+        var sound: Pair<SoundTrack, RtpTransceiver>? = null
         try {
             await("setRemoteDescription") { o -> pc.setRemoteDescription(o, SessionDescription(SessionDescription.Type.OFFER, offerSdp)) }
             video = try { attachVideo(pc) } catch (_: Exception) { null }
-            val ans = await("createAnswer") { o -> pc.createAnswer(o, MediaConstraints()) }
+            sound = try { attachSound(pc) } catch (_: Exception) { null }
+            val created = await("createAnswer") { o -> pc.createAnswer(o, MediaConstraints()) }
                 ?: throw IllegalStateException("no answer")
+            val ans = if (sound == null) created else SessionDescription(created.type, opusStereo(created.description))
+            sound?.first?.setOn(false) // before and after: nothing may record until the viewer asks
             await("setLocalDescription") { o -> pc.setLocalDescription(o, ans) }
+            sound?.first?.setOn(false)
             gathered.await(4, TimeUnit.SECONDS) // non-trickle: whatever was gathered by then goes into the SDP
             val sdp = pc.localDescription?.description ?: ans.description
-            return Session(pc, holder, sdp, video?.takeIf { it.second.currentDirection == RtpTransceiver.RtpTransceiverDirection.SEND_ONLY }?.first, video?.first)
+            fun <T> kept(t: Pair<T, RtpTransceiver>?) = t?.takeIf { it.second.currentDirection == RtpTransceiver.RtpTransceiverDirection.SEND_ONLY }?.first
+            return Session(pc, holder, sdp, kept(video), video?.first, kept(sound), sound?.first)
         } catch (e: Exception) {
             video?.first?.close()
+            sound?.first?.close()
             try { pc.close(); pc.dispose() } catch (_: Exception) {}
             video?.first?.dispose()
+            sound?.first?.dispose()
             throw e
         }
     }
@@ -123,6 +136,24 @@ class WebRtcFactory(private val ctx: Context) : RtcFactory {
             return null
         }
         return ScreenVideo(source, t.sender) to t
+    }
+
+    /** The phone's sound on the viewer's recvonly audio transceiver, unprocessed (no echo/noise/gain control). */
+    private fun attachSound(pc: PeerConnection): Pair<SoundTrack, RtpTransceiver>? {
+        if (!playback.supported) return null
+        val t = pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO } ?: return null
+        val raw = MediaConstraints()
+        for (k in listOf("googEchoCancellation", "googAutoGainControl", "googNoiseSuppression", "googHighpassFilter")) {
+            raw.mandatory.add(MediaConstraints.KeyValuePair(k, "false"))
+        }
+        val source = factory.createAudioSource(raw)
+        val track = factory.createAudioTrack("sound", source)
+        if (!t.sender.setTrack(track, true) || !t.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)) {
+            track.dispose()
+            source.dispose()
+            return null
+        }
+        return SoundTrack(playback, source, track, t.sender) to t
     }
 
     private fun await(what: String, call: (SdpObserver) -> Unit): SessionDescription? {
@@ -146,15 +177,19 @@ class WebRtcFactory(private val ctx: Context) : RtcFactory {
         override val answerSdp: String,
         override val video: VideoOut?, // only when the answer kept the track
         private val screen: ScreenVideo?,
+        override val sound: SoundOut?, // likewise
+        private val soundTrack: SoundTrack?,
     ) : RtcSession {
         private val closed = AtomicBoolean(false)
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
             screen?.close() // no frame after this point
+            soundTrack?.close()
             try { holder[0]?.dispose() } catch (_: Exception) {}
             try { pc.close() } catch (_: Exception) {}
             try { pc.dispose() } catch (_: Exception) {} // also disposes the track the sender owns
             screen?.dispose()
+            soundTrack?.dispose()
         }
     }
 

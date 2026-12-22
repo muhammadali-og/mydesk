@@ -8,6 +8,7 @@ import (
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
+	"regexp"
 	"runtime"
 	"sync"
 	"time"
@@ -151,3 +152,11 @@ func (s *server) cancelSupportCode() error {
 	}
 	return nil
 }
+
+// switchOffer: the viewer lets this side see and control the viewer's screen.
+type switchOffer struct {
+	ID   string `json:"id"`
+	Code string `json:"code"`
+}
+
+var supportCodeRe = regexp.MustCompile(`^[` + supportAlphabet + `]{8}$`)

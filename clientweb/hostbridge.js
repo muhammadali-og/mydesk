@@ -174,6 +174,7 @@ export function viewModel(raw) {
       perm: permOf(x.perm),
       deviceId: deviceIdOf(x.device_id),
       trustedUntil: unixOrNull(x.trusted_until),          // null = not trusted, 0 = no expiry
+      offer: x.offer && deviceIdOf(x.offer.id) && supportCodeOf(x.offer.code) ? { id: String(x.offer.id), code: supportCodeOf(x.offer.code) } : null,
     }));
   const tr = s.trust && typeof s.trust === 'object' ? s.trust : null;
   const rd = Number(tr && tr.remember_days);
@@ -218,6 +219,7 @@ export function viewModel(raw) {
     interactive: s.interactive !== false,
     // null = this host doesn't know the setting
     idleMinutes: typeof s.idle_minutes === 'number' ? s.idle_minutes : null,
+    folders: Array.isArray(s.folders) ? s.folders.filter((x) => typeof x === 'string') : null,   // null = this host has no such setting
     audio: typeof s.audio === 'boolean' ? s.audio : null,
     lockOnEnd: typeof s.lock_on_end === 'boolean' ? s.lock_on_end : null,
     totp: totp && { enabled: !!totp.enabled, backupLeft: Number(totp.backup_left) || 0 },
@@ -280,6 +282,8 @@ export function desktopBridge(fetchFn) {
     clearHistory: () => api('POST', '/history/clear', {}),
     setKeyCapture: (on) => api('POST', '/keycapture', { on: !!on }),
     openUpdate: () => api('POST', '/update/open', {}),   // the host opens the release page itself; the window never navigates
+    installUpdate: () => api('POST', '/update/install', {}),
+    wake: (mac) => api('POST', '/wake', { mac }),
   };
 }
 
@@ -311,6 +315,9 @@ export function androidBridge(native) {
     setHosting: (on) => call('setHosting', { on: !!on }),
     requestBatteryExemption: () => call('requestBatteryExemption', {}),
     setCaptureMode: (mode) => call('setCaptureMode', { mode: mode === 'always' ? 'always' : 'connect' }),
+    wake: (mac) => call('wake', { mac }),
+    pickFolder: () => call('pickFolder', {}),
+    removeFolder: (name) => call('removeFolder', { name }),
     setImmersive: (on) => call('setImmersive', { on: !!on }),
     clearHistory: () => call('clearHistory', {}),
     /** Subscribe to push events from the native side. Returns an unsubscribe function. */

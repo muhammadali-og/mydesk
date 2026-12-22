@@ -256,7 +256,7 @@ func hostService(ctx context.Context, dir string, logger *log.Logger) error {
 	srv.p2pID = deriveID(ident.spki)
 	srv.managed = true
 	link := newSvcLink(srv, sendSAS)
-	link.restart = restartPC
+	link.power = powerPC
 	srv.forwardSession = link.forward
 	srv.askHook = link.ask
 	srv.noticeHook = link.notice
@@ -424,13 +424,20 @@ func spawnHelper(session uint32, pipeName string) (windows.Handle, uint32, error
 	return pi.Process, pi.ProcessId, nil
 }
 
-// ---------- restart ----------
+// ---------- restart, shut down, sign out ----------
 
-// restartPC restarts Windows after a short notice. Open apps are closed even
+// powerPC restarts or shuts down Windows after a short notice, or signs the
+// user out. Open apps are closed even
 // with unsaved work: the point is to recover a stuck PC from far away. The
 // service starts again at boot, before anyone signs in, so the viewer can
 // reconnect.
-func restartPC() error {
+func powerPC(kind string) error {
+	if kind == "signout" {
+		if r, _, err := pWTSLogoffSession.Call(0, uintptr(windows.WTSGetActiveConsoleSessionId()), 0); r == 0 {
+			return err
+		}
+		return nil
+	}
 	var tok windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &tok); err != nil {
 		return err
@@ -446,11 +453,17 @@ func restartPC() error {
 		return err
 	}
 	const reasonPlanned = 0x80000000 // SHTDN_REASON_FLAG_PLANNED | MAJOR_OTHER | MINOR_OTHER
-	msg := windows.StringToUTF16Ptr("MyDesk: a remote session is restarting this PC.")
-	return windows.InitiateSystemShutdownEx(nil, msg, 5, true, true, reasonPlanned)
+	doing := "restarting"
+	if kind == "shutdown" {
+		doing = "shutting down"
+	}
+	msg := windows.StringToUTF16Ptr("MyDesk: a remote session is " + doing + " this PC.")
+	return windows.InitiateSystemShutdownEx(nil, msg, 5, true, kind == "restart", reasonPlanned)
 }
 
 // ---------- Ctrl+Alt+Del ----------
+
+var pWTSLogoffSession = windows.NewLazySystemDLL("wtsapi32.dll").NewProc("WTSLogoffSession")
 
 var pSendSAS = windows.NewLazySystemDLL("sas.dll").NewProc("SendSAS")
 

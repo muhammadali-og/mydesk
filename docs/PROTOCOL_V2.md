@@ -313,6 +313,11 @@ cancel    either {"t":"fs_cancel","rid":n}   (the host deletes a partial upload)
 Each is offered by a field in `hello`; a client must not send a message the host did not offer. Unless noted they need the `input` permission.
 
 ```
+upload     hello "downloads":true  C→H fs_put with "dir":"@downloads": into the user's Downloads folder; needs `files`
+
+switch     hello "switch":true     C→H {"t":"switch","id":"<viewer's own ID>","code":"<support code>"}
+                                   the host's window offers to open a session the other way round with it
+
 sound      hello "audio":true      C→H {"t":"audio","on":true|false}            (PROTOCOL_P2P "Audio track"; no permission needed)
 
 pointer    hello "draw":true       C→H {"t":"draw","p":[[x,y],...],"c":0..3,"new":true}

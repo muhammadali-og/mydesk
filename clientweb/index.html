@@ -61,7 +61,7 @@
         <span id="updTxt" class="live-txt"></span>
         <span class="live-actions">
           <button id="updNotesBtn" type="button" class="btn small" aria-expanded="false" aria-controls="updNotes">What's new</button>
-          <button id="updGet" type="button" class="btn small primary">Download</button>
+          <button id="updGet" type="button" class="btn small primary">Update now</button>
         </span>
         <pre id="updNotes" class="upd-notes" hidden></pre>
       </div>
@@ -151,6 +151,11 @@
         <section class="card">
           <div id="bookList" class="booklist"></div>
           <p id="bookEmpty" class="empty">Devices you connect to are saved here.</p>
+          <div class="row">
+            <button id="bookImport" type="button" class="btn small">Import</button>
+            <button id="bookExport" type="button" class="btn small">Export</button>
+            <input id="bookFile" type="file" accept=".json,application/json" hidden>
+          </div>
         </section>
         <section id="inSec" class="card" hidden aria-labelledby="inTitle">
           <div class="card-top"><h2 id="inTitle">Connected to this device</h2><button id="inClear" type="button" class="btn small">Clear</button></div>
@@ -178,7 +183,7 @@
             <span class="switch" aria-hidden="true"></span>
           </label>
           <label id="hsUpdRow" class="switch-row" hidden>
-            <span class="switch-text"><b>Check for updates</b><small>Once a day MyDesk asks GitHub if a newer version exists. Nothing is downloaded or installed for you.</small></span>
+            <span class="switch-text"><b>Check for updates</b><small>Once a day MyDesk asks GitHub if a newer version exists. It installs only when you choose Update now.</small></span>
             <input id="hsUpdate" type="checkbox" role="switch">
             <span class="switch" aria-hidden="true"></span>
           </label>
@@ -271,6 +276,14 @@
           <p id="tdEmpty" class="empty">No trusted devices. You can trust a device when you accept its request, or from its card under Sessions.</p>
         </section>
 
+        <section id="folderCard" class="card" hidden aria-labelledby="fdTitle">
+          <h2 id="fdTitle">Shared folders</h2>
+          <p class="note">Connected devices with file access can open, download and add files in these folders, and nowhere else.</p>
+          <div id="fdList" class="booklist"></div>
+          <p id="fdEmpty" class="empty">No folder is shared, so nobody can reach files on this phone.</p>
+          <div class="row"><button id="fdAdd" type="button" class="btn">Share a folder</button></div>
+        </section>
+
         <section class="card" aria-labelledby="netTitle">
           <h2 id="netTitle">This app</h2>
           <label class="lbl" for="setName">Your display name</label>
@@ -292,6 +305,21 @@
     </div>
   </main>
 </div>
+
+<dialog id="devEdit" class="modal" aria-labelledby="devEditTitle">
+  <form id="devEditForm" class="field" autocomplete="off">
+    <h2 id="devEditTitle">Edit device</h2>
+    <label class="lbl" for="devName">Name</label>
+    <input id="devName" type="text" maxlength="64">
+    <label class="lbl" for="devGroup">Group, for example Office or Family</label>
+    <input id="devGroup" type="text" maxlength="40" list="devGroups">
+    <datalist id="devGroups"></datalist>
+    <div class="row">
+      <button id="devEditCancel" type="button" class="btn">Cancel</button>
+      <button type="submit" class="btn primary">Save</button>
+    </div>
+  </form>
+</dialog>
 
 <!-- ============ Incoming request (host only, above everything) ============ -->
 <div id="reqModal" class="overlay" role="dialog" aria-modal="true" aria-labelledby="reqTitle" aria-describedby="reqSub" hidden>
@@ -383,6 +411,7 @@
     <div id="wrap"><canvas id="screen" width="16" height="9"></canvas></div>
   </div>
 
+  <div id="dropZone" class="dropzone" hidden><p id="dropTxt"></p></div>
   <audio id="remoteSound" hidden></audio>
   <div id="viewBadge" class="badge" hidden>View only</div>
   <div id="recBadge" class="badge rec" hidden>REC</div>
@@ -417,10 +446,31 @@
       <div class="row" id="shortRow"></div>
     </section>
 
+    <section id="p-draw" class="panel" hidden>
+      <div class="row" id="drawRow" role="group" aria-label="Pen colour"></div>
+      <p class="note">Drag on the picture to point something out. Everyone at the other screen sees it, and it disappears after a few seconds.</p>
+      <div class="row"><button type="button" id="drawClear" class="btn">Clear</button><button type="button" id="drawDone" class="btn primary">Stop drawing</button></div>
+    </section>
+
+    <section id="p-power" class="panel" hidden>
+      <div class="row" id="powerRow"></div>
+      <p id="powerNote" class="note">Restart, sign out and shut down need service mode on that PC.</p>
+    </section>
+
+    <section id="p-system" class="panel" hidden>
+      <dl id="sysList" class="facts"></dl>
+    </section>
+
     <section id="p-clip" class="panel" hidden>
+      <label class="switch-row">
+        <span class="switch-text"><b>Copy and paste between devices</b><small>Ctrl+C there also copies here, and Ctrl+V pastes what you copied here, pictures and files included.</small></span>
+        <input id="clipAuto" type="checkbox" role="switch">
+        <span class="switch" aria-hidden="true"></span>
+      </label>
       <div class="row"><button type="button" id="clipGet" class="btn">Get PC clipboard</button><button type="button" id="clipCopy" class="btn">Copy to this device</button></div>
-      <textarea id="clipOut" rows="3" placeholder="PC clipboard appears here" spellcheck="false"></textarea>
-      <textarea id="clipIn" rows="3" placeholder="Text to send to the PC" spellcheck="false"></textarea>
+      <textarea id="clipOut" rows="3" placeholder="PC clipboard appears here" aria-label="Clipboard of the remote device" spellcheck="false"></textarea>
+      <div id="clipFiles" class="filelist"></div>
+      <textarea id="clipIn" rows="3" placeholder="Text to send to the PC" aria-label="Text to send" spellcheck="false"></textarea>
       <div class="row"><button type="button" id="clipPaste" class="btn">Paste from this device</button><button type="button" id="clipSend" class="btn primary">Send to PC</button></div>
     </section>
 

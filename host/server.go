@@ -55,7 +55,7 @@ type server struct {
 	onConnect      atomic.Pointer[func(title, text string)]                             // desktop app / helper: tell the person at the PC (notify.go)
 	askHook        func(ctx context.Context, name, ip string, dev *deviceKey) askAnswer // service: the helper asks the PC user
 	sas            func() error                                                         // helper: Ctrl+Alt+Del through the service
-	restart        func() error                                                         // helper: restart the PC through the service (nil: not offered)
+	power          func(kind string) error                                              // helper: powerKinds through the service (nil: not offered)
 	userFS         func() (fsWorker, error)                                             // helper: file access as the signed-in user
 
 	opMu      sync.Mutex
@@ -65,6 +65,8 @@ type server struct {
 	devFail *failLogLimiter // failed device auths are logged once a minute per address (trust.go)
 
 	captureAudio func(ctx context.Context, push func(pcm []byte) error) error // this PC's sound (tests replace it)
+
+	wakeDevice func(mac string) error // tests replace it
 
 	lockPC   func()        // locks Windows (tests replace it)
 	idleTick time.Duration // how often sessions check the idle timeout
@@ -85,7 +87,7 @@ func newServer(auth *authManager, opts options, logger *log.Logger) *server {
 	}
 	s := &server{auth: auth, opts: opts, hostname: h, logger: logger, ident: id, sessions: map[string]*session{},
 		resume: newResumeStore(), devFail: newFailLogLimiter(deviceLogGap), guessLog: newFailLogLimiter(guessNoticeGap)}
-	s.captureAudio = captureAudio
+	s.captureAudio, s.wakeDevice = captureAudio, wakeDevice
 	s.idleTick, s.lockPC = 5*time.Second, func() { onInputDesktop(lockWorkstation) }
 	auth.onSecurityChange = s.resume.clear
 	auth.onTrustChange = s.trustChangedHook

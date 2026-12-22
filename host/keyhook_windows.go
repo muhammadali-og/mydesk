@@ -6,7 +6,7 @@ package main
 // like before any window sees them, so in a session they hit this PC instead
 // of the remote one. While the viewer says its session has the keyboard
 // (POST /ui/api/keycapture) and a MyDesk window is in front, a low-level
-// keyboard hook swallows those keys and re-sends them as F22-F24, which
+// keyboard hook swallows those keys and re-sends them as F21-F24, which
 // Windows ignores; the viewer turns them back into Esc, Tab and Win.
 // Any other window in front, and every key works locally as usual.
 
@@ -27,7 +27,8 @@ var (
 
 const (
 	vkTab, vkCtrl, vkEsc, vkLWin, vkRWin = 0x09, 0x11, 0x1B, 0x5B, 0x5C
-	vkF22, vkF23, vkF24                  = 0x85, 0x86, 0x87
+	vkF4                                 = 0x73
+	vkF21, vkF22, vkF23, vkF24           = 0x84, 0x85, 0x86, 0x87
 	keyUpFlag                            = 0x2 // KEYEVENTF_KEYUP
 )
 
@@ -55,6 +56,8 @@ func keyStandIn(vk uint32, alt, ctrl bool) uint16 {
 		return vkF23
 	case vk == vkEsc && (alt || ctrl):
 		return vkF22
+	case vk == vkF4 && alt:
+		return vkF21 // would close this MyDesk window
 	}
 	return 0
 }

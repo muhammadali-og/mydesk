@@ -9,7 +9,7 @@ let io = null;                  // { sendJSON(obj), sendChunk(Uint8Array), buffe
 let ridCounter = 0;             // u32, unique per session
 const nextRid = () => { ridCounter = (ridCounter + 1) >>> 0; return ridCounter; };
 
-const state = { path: '', parent: null, loaded: false, listRid: 0 };
+const state = { path: '', parent: null, loaded: false, listRid: 0, sep: '\\' };
 const downloads = new Map();    // rid -> download
 const uploads = new Map();      // rid -> upload
 let uploadQueue = Promise.resolve();
@@ -31,9 +31,11 @@ export function reset() {
 
 export const isLoaded = () => state.loaded;
 
+export const openFolder = () => state.path;
+
 function joinPath(dir, name) {
   if (!dir) return name;
-  return dir.endsWith('\\') ? dir + name : dir + '\\' + name;
+  return dir.endsWith(state.sep) ? dir + name : dir + state.sep + name;
 }
 
 // ---------------------------------------------------------------- listing
@@ -55,13 +57,14 @@ function showListError(msg) {
 function onList(m) {
   if (m.rid !== state.listRid) return;
   state.path = typeof m.path === 'string' ? m.path : '';
+  state.sep = m.sep === '/' ? '/' : '\\';              // '/': an Android device and its shared folders
   state.parent = typeof m.parent === 'string' ? m.parent : null;
   state.loaded = true;
   renderCrumbs();
   const list = $('fileList');
   list.textContent = '';
   const entries = Array.isArray(m.entries) ? m.entries : [];
-  if (!entries.length) list.appendChild(el('div', { class: 'empty', text: 'Empty folder' }));
+  if (!entries.length) list.appendChild(el('div', { class: 'empty', text: state.path ? 'Empty folder' : 'No folder is shared on that device.' }));
   for (const en of entries) {
     if (!en || typeof en.name !== 'string') continue;
     const name = en.name;
@@ -84,12 +87,12 @@ function renderCrumbs() {
     b.addEventListener('click', () => load(path));
     c.appendChild(b);
   };
-  mk('Drives', '');
-  const parts = state.path.split('\\').filter(Boolean);
+  mk(state.sep === '/' ? 'Folders' : 'Drives', '');
+  const parts = state.path.split(state.sep).filter(Boolean);
   let acc = '';
   parts.forEach((p, i) => {
     c.appendChild(el('span', { class: 'sep', text: '\u203a' }));
-    acc = i === 0 ? p + '\\' : joinPath(acc, p);
+    acc = i === 0 ? (state.sep === '/' ? p : p + '\\') : joinPath(acc, p);
     mk(p, acc);
   });
 }
@@ -116,10 +119,17 @@ function makeXfer(label, onCancel) {
 }
 
 // ---------------------------------------------------------------- download
-function download(path, name) {
+function download(path, name) { fetchBlob(path, name).then((b) => saveBlob(b, name)).catch(() => { /* shown in the row */ }); }
+
+/** Fetch a remote file into memory. Rejects when it fails or is cancelled. */
+export function fetchBlob(path, name) {
+  return new Promise((resolve, reject) => startDownload(path, name, resolve, reject));
+}
+
+function startDownload(path, name, resolve, reject) {
   const rid = nextRid();
   const d = {
-    rid, name, size: 0, chunks: [], n: 0, got: 0, started: false, done: false,
+    rid, name, size: 0, chunks: [], n: 0, got: 0, started: false, done: false, resolve,
     ui: null,
     fail(msg, notify) {
       if (d.done) return;
@@ -127,6 +137,7 @@ function download(path, name) {
       downloads.delete(rid);
       d.chunks = [];
       d.ui.finish(msg, false);
+      reject(new Error(msg));
       if (notify) io.sendJSON({ t: 'fs_cancel', rid });
     },
   };
@@ -153,11 +164,7 @@ export function onChunk(p) {
   if (!d || d.done) return;
   const data = p.subarray(4);
   if (!d.started || d.got + data.length > d.size) {   // never buffer more than announced
-    d.done = true;
-    downloads.delete(rid);
-    d.chunks = [];
-    io.sendJSON({ t: 'fs_cancel', rid });
-    d.ui.finish('Download aborted: the device sent more data than announced', false);
+    d.fail('Download aborted: the device sent more data than announced', true);
     return;
   }
   d.chunks.push(data);          // payload buffer is private to this record: safe to retain
@@ -172,7 +179,7 @@ function onEnd(m) {
   if (!d) return;
   d.done = true;
   downloads.delete(d.rid);
-  saveBlob(new Blob(d.chunks, { type: 'application/octet-stream' }), d.name);
+  d.resolve(new Blob(d.chunks, { type: 'application/octet-stream' }));
   d.chunks = [];
   d.ui.finish('Downloaded ' + d.name + ' (' + fmtSize(d.got) + ')', true);
 }
@@ -181,10 +188,21 @@ function onEnd(m) {
 function enqueueUploads(files) {
   const dir = state.path;
   if (!dir) { toast('Open a folder first'); return; }
-  for (const f of files) uploadQueue = uploadQueue.then(() => uploadOne(dir, f)).catch(() => { /* reported in UI */ });
+  uploadAll(dir, files);
 }
 
-function uploadOne(dir, file) {
+/** Send files one after another. Resolves to true when all of them arrived. */
+export function uploadAll(dir, files) {
+  const run = uploadQueue.then(async () => {
+    let ok = true;
+    for (let i = 0; i < files.length && (ok || dir !== '@clipboard'); i++) ok = await uploadOne(dir, files[i], i < files.length - 1) && ok;
+    return ok;
+  });
+  uploadQueue = run.catch(() => { /* reported in the row */ });
+  return run;
+}
+
+function uploadOne(dir, file, more) {
   const rid = nextRid();
   return new Promise((resolve) => {
     const u = {
@@ -198,7 +216,7 @@ function uploadOne(dir, file) {
         u.ui.finish(msg, false);
         if (notify) io.sendJSON({ t: 'fs_cancel', rid });     // host deletes the partial file
         u.signal();
-        resolve();
+        resolve(false);
       },
       complete() {
         if (u.done) return;
@@ -206,13 +224,13 @@ function uploadOne(dir, file) {
         uploads.delete(rid);
         u.ui.finish('Uploaded ' + file.name, true);
         u.signal();
-        resolve();
+        resolve(true);
         if (state.path === dir) load(dir);
       },
     };
     u.ui = makeXfer('Uploading ' + file.name + '\u2026', () => u.fail('Cancelled', true));
     uploads.set(rid, u);
-    io.sendJSON({ t: 'fs_put', rid, dir, name: file.name, size: file.size });
+    io.sendJSON(Object.assign({ t: 'fs_put', rid, dir, name: file.name, size: file.size }, more && dir === '@clipboard' ? { more: true } : {}));
     run(u).catch((e) => u.fail(e && e.message ? e.message : 'Upload failed', true));
   });
 }

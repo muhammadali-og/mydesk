@@ -55,6 +55,7 @@ object AppCore {
     val store: Store by lazy { PrefsStore(app.getSharedPreferences("mydesk", Context.MODE_PRIVATE)) }
     val capturer: ScreenCapturer by lazy { ScreenCapturer(app) }
     val input: AccessibilityInput by lazy { AccessibilityInput(capturer) }
+    val folders: SafStore by lazy { SafStore(app) }
 
     /** Event listeners: type is "changed" or "request". Called from arbitrary threads. */
     val listeners = CopyOnWriteArrayList<(String) -> Unit>()
@@ -85,14 +86,18 @@ object AppCore {
         MyDeskHost(
             store = store,
             identity = KeystoreIdentity(),
-            rtc = WebRtcFactory(app),
+            rtc = WebRtcFactory(app, capturer),
             screen = capturer,
             jpeg = capturer,
             input = input,
             clipboard = ClipSink(app),
             ui = ui,
             deviceName = { deviceName() },
-        )
+        ).also {
+            it.files = folders
+            it.sysinfo = { deviceFacts(app, capturer) }
+            it.soundSupported = Build.VERSION.SDK_INT >= 29
+        }
     }
 
     fun init(ctx: Application) {

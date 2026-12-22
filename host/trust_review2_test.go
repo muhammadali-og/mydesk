@@ -53,7 +53,7 @@ func TestPromptDesktopDropsRemoteInput(t *testing.T) {
 func TestRestartNeedsControlAndService(t *testing.T) {
 	srv := testServer()
 	var n atomic.Int32
-	srv.restart = func() error { n.Add(1); return nil }
+	srv.power = func(string) error { n.Add(1); return nil }
 	ss := &session{srv: srv}
 	if inputMsgs["action"] != true {
 		t.Fatal("actions must be gated by the input permission")

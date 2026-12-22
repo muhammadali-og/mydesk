@@ -26,6 +26,17 @@ type fsUpload struct {
 	written  int64
 	chunks   int
 	finished bool
+	clip     bool // goes on the clipboard when complete (clipfiles.go)
+	more     bool // ... together with the files that follow
+}
+
+// abort drops an unfinished upload and its partial file.
+func (ss *session) abort(u *fsUpload) {
+	u.f.Close()
+	os.Remove(u.path)
+	if u.clip {
+		ss.clipDone("", false, false)
+	}
 }
 
 type fsDownload struct {
@@ -93,8 +104,7 @@ func (ss *session) handleFS(m *clientMsg) {
 	case "fs_cancel":
 		ss.fs.mu.Lock()
 		if u := ss.fs.uploads[m.Rid]; u != nil {
-			u.f.Close()
-			os.Remove(u.path)
+			ss.abort(u)
 			delete(ss.fs.uploads, m.Rid)
 		}
 		if d := ss.fs.downloads[m.Rid]; d != nil {
@@ -105,20 +115,9 @@ func (ss *session) handleFS(m *clientMsg) {
 }
 
 func (ss *session) startDownload(rid uint32, path string) {
-	p, err := cleanAbs(path)
+	f, name, size, err := ss.openDownload(path)
 	if err != nil {
 		ss.fsErr(rid, err.Error())
-		return
-	}
-	f, err := os.Open(p)
-	if err != nil {
-		ss.fsErr(rid, "cannot open file")
-		return
-	}
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
-		f.Close()
-		ss.fsErr(rid, "not a regular file")
 		return
 	}
 	ctx, cancel := context.WithCancel(ss.ctx)
@@ -137,8 +136,7 @@ func (ss *session) startDownload(rid uint32, path string) {
 	ss.fs.downloads[rid] = d
 	ss.fs.mu.Unlock()
 
-	ss.srv.logf("download %s by %s", p, ss.info.Name)
-	ss.sendJSON(map[string]any{"t": "fs_get_r", "rid": rid, "name": st.Name(), "size": st.Size()})
+	ss.sendJSON(map[string]any{"t": "fs_get_r", "rid": rid, "name": name, "size": size})
 	go func() {
 		defer f.Close()
 		defer cancel()
@@ -197,7 +195,17 @@ func (d *fsDownload) waitWindow(ctx context.Context, sent int) bool {
 }
 
 func (ss *session) startUpload(m *clientMsg) {
-	dir, err := cleanAbs(m.Dir)
+	clip := m.Dir == clipPath
+	var dir string
+	var err error
+	switch {
+	case clip:
+		dir, err = ss.clipFolder()
+	case m.Dir == "@downloads":
+		dir, err = userDownloadsDir()
+	default:
+		dir, err = cleanAbs(m.Dir)
+	}
 	if err != nil {
 		ss.fsErr(m.Rid, err.Error())
 		return
@@ -229,7 +237,7 @@ func (ss *session) startUpload(m *clientMsg) {
 		ss.fsErr(m.Rid, "cannot create file: "+err.Error())
 		return
 	}
-	ss.fs.uploads[m.Rid] = &fsUpload{f: f, path: p, size: m.Size}
+	ss.fs.uploads[m.Rid] = &fsUpload{f: f, path: p, size: m.Size, clip: clip, more: m.More}
 	ss.srv.logf("upload %s by %s", p, ss.info.Name)
 	ss.sendJSON(map[string]any{"t": "fs_put_r", "rid": m.Rid, "path": p})
 }
@@ -247,8 +255,7 @@ func (ss *session) handleUploadChunk(data []byte) {
 		return
 	}
 	if u.written+int64(len(data)) > u.size {
-		u.f.Close()
-		os.Remove(u.path)
+		ss.abort(u)
 		delete(ss.fs.uploads, rid)
 		ss.fs.mu.Unlock()
 		ss.fsErr(rid, "more data than announced")
@@ -256,8 +263,7 @@ func (ss *session) handleUploadChunk(data []byte) {
 	}
 	_, err := u.f.Write(data)
 	if err != nil {
-		u.f.Close()
-		os.Remove(u.path)
+		ss.abort(u)
 		delete(ss.fs.uploads, rid)
 		ss.fs.mu.Unlock()
 		ss.fsErr(rid, "write failed: "+err.Error())
@@ -281,9 +287,15 @@ func (ss *session) finishUpload(rid uint32) {
 	ss.fs.mu.Unlock()
 	err := u.f.Close()
 	if err != nil || u.written != u.size {
-		os.Remove(u.path)
+		ss.abort(u)
 		ss.fsErr(rid, "upload incomplete")
 		return
+	}
+	if u.clip {
+		if err := ss.clipDone(u.path, u.more, true); err != nil {
+			ss.fsErr(rid, err.Error())
+			return
+		}
 	}
 	u.finished = true
 	ss.sendJSON(map[string]any{"t": "fs_done", "rid": rid, "path": u.path, "name": filepath.Base(u.path)})

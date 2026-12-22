@@ -18,6 +18,9 @@ func TestKeyStandIn(t *testing.T) {
 		{vkLWin, false, false, vkF24}, {vkRWin, false, false, vkF24},
 		{vkTab, true, false, vkF23}, {vkTab, false, false, 0}, {vkTab, false, true, 0}, // Ctrl+Tab stays a browser key
 		{vkEsc, true, false, vkF22}, {vkEsc, false, true, vkF22}, {vkEsc, false, false, 0},
+		{vkF4, true, false, vkF21},
+		{vkF4, false, true, 0},                             // Ctrl+F4 stays with the browser page
+		{vkF4, true, false, vkF21}, {vkF4, false, true, 0}, // Ctrl+F4 too
 		{'V', false, false, 0}, {'V', true, true, 0},
 	} {
 		if got := keyStandIn(c.vk, c.alt, c.ctrl); got != c.want {

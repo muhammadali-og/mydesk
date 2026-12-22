@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 )
@@ -64,9 +65,9 @@ const sasMinGap = 2 * time.Second
 
 // svcLink is the service's connection to the current desktop helper.
 type svcLink struct {
-	srv     *server
-	sas     func() error // Ctrl+Alt+Del (SendSAS); nil in tests
-	restart func() error // restarts the PC (restartPC); nil in tests
+	srv   *server
+	sas   func() error            // Ctrl+Alt+Del (SendSAS); nil in tests
+	power func(kind string) error // powerPC; nil in tests
 
 	mu      sync.Mutex
 	pc      *pipeConn
@@ -121,11 +122,11 @@ func (l *svcLink) handleCtrl(pc *pipeConn, b []byte) {
 		if m.Rid != "" {
 			go l.configOp(pc, m)
 		}
-	case "restart": // a remote session with control asked; the helper pipe is SYSTEM-only
-		if l.restart != nil {
+	case "power": // a remote session with control asked; the helper pipe is SYSTEM-only
+		if l.power != nil && slices.Contains(powerKinds, m.Action) {
 			go func() {
-				if err := l.restart(); err != nil {
-					l.srv.logf("restart: %v", err)
+				if err := l.power(m.Action); err != nil {
+					l.srv.logf("%s: %v", m.Action, err)
 				}
 			}()
 		}
@@ -498,7 +499,7 @@ func serveHelperConn(ctx context.Context, srv *server, pc *pipeConn) error {
 		}
 	}
 	srv.sas = func() error { return pc.sendCtrl(ctrlMsg{T: "sas"}) }
-	srv.restart = func() error { return pc.sendCtrl(ctrlMsg{T: "restart"}) }
+	srv.power = func(kind string) error { return pc.sendCtrl(ctrlMsg{T: "power", Action: kind}) }
 	srv.setServiceOp(ops.do)
 	return pc.run()
 }
