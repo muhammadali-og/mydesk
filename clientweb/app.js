@@ -658,9 +658,11 @@ function renderStatus() {
   statusEl.textContent = [conn.host, fmtId(conn.id), s.fps + ' fps', s.kbs + ' kB/s', s.w + '×' + s.h + (s.video ? ' H.264' : ''), '\u{1F512} End-to-end encrypted · direct (P2P)'].join(' · ');
   statusEl.className = 'status ok';
 }
+let keyBridge = null, keyCap = Promise.resolve();   // in order: a late "on" must not win over "off"
 viewer.setHooks({
   renderTools: () => { if (conn && conn.phase === 'session') renderTools(); },
   onStatus: () => { if (!stageSheet.hidden) renderStatus(); },
+  keyCapture: (on) => { keyCap = keyCap.then(() => keyBridge?.setKeyCapture?.(on)).catch(() => {}); },
   onRestart: () => {   // the drop that follows is expected: wait for the PC to come back
     if (!conn || conn.phase !== 'session') return;
     conn.restarting = true;
@@ -697,7 +699,7 @@ function toggleFullscreen() {
   const isFs = document.fullscreenElement || document.webkitFullscreenElement;
   try {
     if (isFs) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-    else (d.requestFullscreen || d.webkitRequestFullscreen).call(d);
+    else { (d.requestFullscreen || d.webkitRequestFullscreen).call(d); navigator.keyboard?.lock?.().catch(() => {}); }   // browsers: Win, Alt+Tab go to the remote PC in fullscreen
   } catch { toast('Fullscreen not available'); }
 }
 
@@ -1053,6 +1055,7 @@ window.addEventListener('hashchange', handleHash);
 // Host panels only exist when the page runs inside the Windows/Android app (HostBridge present).
 detectBridge().then((bridge) => {
   if (!bridge) { $('v-home').classList.add('solo'); return; }
+  keyBridge = bridge;
   const sessionsTab = document.querySelector('.tab[data-tab="sessions"]');
   host = initHost(bridge, {
     onUnread: () => {},

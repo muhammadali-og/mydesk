@@ -290,7 +290,7 @@ func TestSafeFileName(t *testing.T) {
 }
 
 func TestCleanAbsRejectsRelative(t *testing.T) {
-	for _, p := range []string{"", "relative\\x", "..\\x", "a\x00b"} {
+	for _, p := range []string{"", "relative\\x", "..\\x", "a\x00b", `\\attacker\share\x`, `//attacker/share`, `\\?\C:\x`, `\\.\PhysicalDrive0`, `\??\C:\x`} {
 		if _, err := cleanAbs(p); err == nil {
 			t.Errorf("cleanAbs(%q) should fail", p)
 		}
@@ -338,5 +338,28 @@ func TestToScreenAndScale(t *testing.T) {
 	}
 	if w, h := scaledSize(1920, 1080, 5); w != 1920 || h != 1080 {
 		t.Fatalf("scale clamp: %dx%d", w, h)
+	}
+}
+
+func TestCleanAbsAllowsDrivePaths(t *testing.T) {
+	for _, p := range []string{`C:\`, `C:\Users\x`, `d:/a/../b`} {
+		if _, err := cleanAbs(p); err != nil {
+			t.Errorf("cleanAbs(%q): %v", p, err)
+		}
+	}
+}
+
+func TestReleaseHeldLiftsOnlyWhatIsStillDown(t *testing.T) {
+	ss := &session{}
+	f15, f16 := keyCode{vk: 0x7E}, keyCode{vk: 0x7F} // keys nothing reacts to
+	ss.trackHeld(f15, true)
+	ss.trackHeld(f16, true)
+	ss.trackHeld(f16, false)
+	if len(ss.held) != 1 || !ss.held[f15] {
+		t.Fatalf("held = %v, want only F15", ss.held)
+	}
+	ss.releaseHeld()
+	if ss.held != nil {
+		t.Fatalf("held after release = %v", ss.held)
 	}
 }

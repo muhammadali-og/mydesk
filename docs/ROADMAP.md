@@ -57,6 +57,15 @@ Trusted devices (now being built) remove the Accept click. But **the desktop app
 * **Dedicated web origin** for the hosted client (its own GitHub account or domain). Until then, no other Pages site may be published on `muhammadali-og.github.io` (any script there can use the device keys).
 * **Longer device fingerprint** next to the 10-digit device ID in the Accept dialog and the Trusted list (the ID is about 33 bits and can be ground).
 
+## Security follow-ups (from the full review, 2026-12-21)
+Fixed the same day: remote Files refused network and device paths (an NTLM hash leak); keys and mouse buttons a viewer left held are released when the session ends or loses Input; the password hash is DPAPI-encrypted at rest like the device key; the Android signing secrets reach only the APK build step. Still open, most important first:
+* **Password spraying across every online host.** Online IDs are public (retained presence on the brokers), and the per-host and per-IP limits still allow thousands of guesses a day from many IPs. Reject common and low-variety passwords (Windows, Android, web), notify the PC user after repeated failures, and ship TOTP (#12).
+* **Anyone watching the brokers can abort a connection attempt** with a junk record (the client gives up after 6 bad HELLO_H; the host's first record must be the offer), and 30 hellos a minute plus 8 idle pre-auth slots block new connections. While signalling, drop records that fail to decrypt instead of aborting; check the signature before PBKDF2 and count only valid candidates; shorten the pre-auth wait.
+* **HELLO_H's name, salt and auth flags aren't signed** (a broker can change the shown name, hide device sign-in, or swap the salt to lock the user out). Sign them with the transcript in a protocol v2 (Go, JS, Kotlin).
+* **Names in clear on the brokers:** the viewer's device name is in HELLO_C. Send it only inside the sealed `auth`.
+* **`mydesk-console.exe` serves the LAN web app over plain HTTP by default** (`-lan=true -tls=false`). Default to `-lan=false` or TLS.
+* Pin the release workflow's actions by SHA.
+
 ## Considered and rejected
 * **A MyDesk account, cloud address book or relay service:** each one breaks "free and serverless".
 * **Silent Android hosting after a reboot:** Android requires a consent tap for screen capture (MediaProjection) each time capture starts. No app can bypass it, AnyDesk included. Document it instead.

@@ -36,6 +36,11 @@ func cleanAbs(p string) (string, error) {
 	if !filepath.IsAbs(p) {
 		return "", errors.New("path must be absolute")
 	}
+	// Local drives only: a network (\\server\share) or device (\\?\) path would make
+	// Windows sign in to that server as the PC's user and hand it the login hash.
+	if v := filepath.VolumeName(p); len(v) != 2 || v[1] != ':' {
+		return "", errors.New("only paths on this PC's drives are allowed")
+	}
 	return p, nil
 }
 
