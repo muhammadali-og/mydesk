@@ -36,7 +36,7 @@ export function onlineStatus(state) {
   const srv = s.server || {};
   const p2p = s.p2p || {};
   const on = Number(p2p.brokers) || 0, total = Number(p2p.total) || 0;
-  if (on > 0) return { kind: 'ok', text: 'Online · ' + on + '/' + total + ' brokers' };
+  if (on > 0) return { kind: 'ok', text: 'Online, ' + on + '/' + total + ' brokers' };
   if (srv.connected) return { kind: 'ok', text: 'Online' };
   if (total > 0 && !srv.error) return { kind: 'warn', text: 'Connecting…' };
   return { kind: 'bad', text: 'Offline' };

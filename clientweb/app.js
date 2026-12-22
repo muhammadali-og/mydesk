@@ -13,6 +13,7 @@ import * as viewer from './viewer.js';
 import * as files from './files.js';
 import * as clip from './clipsync.js';
 import { wake } from './wake.js';
+import { icon } from './icons.js';
 import { detectBridge, visibleTabs, supportCodeOf } from './hostbridge.js';
 import { initHost } from './host.js';
 
@@ -220,8 +221,7 @@ function authView(state, text) {
   $('authForm').hidden = !form;
   $('pwBox').hidden = !(form && (au.password || au.support));
   const pwName = !au.support ? 'Password' : au.password ? 'Password or support code' : 'Support code';
-  $('authPw').placeholder = pwName;
-  $('authPw').setAttribute('aria-label', pwName);
+  $('authPwLbl').textContent = pwName;
   showCodeField();
   $('authReq').hidden = !(form && au.interactive);
   $('orSep').hidden = !(form && (au.password || au.support) && au.interactive);
@@ -242,7 +242,7 @@ function authView(state, text) {
 /** The two-step code goes with a password; a support code needs none. */
 function showCodeField() {
   const au = conn && conn.hello && conn.hello.auth || {};
-  $('authCode').hidden = !(au.password && au.totp === true) || !!(au.support && supportCodeOf($('authPw').value));
+  $('authCodeLbl').hidden = $('authCode').hidden = !(au.password && au.totp === true) || !!(au.support && supportCodeOf($('authPw').value));
 }
 $('authPw').addEventListener('input', showCodeField);
 
@@ -606,8 +606,7 @@ function startSession() {
   bindFiles(c);
   $('chatLog').textContent = '';
   unread = 0;
-  openPanel = '';
-  for (const p of panelIds) $('p-' + p).hidden = true;
+  showPanel('');
   $('clipOut').value = ''; $('clipIn').value = '';
   setBanner('');
   show('app');
@@ -693,8 +692,10 @@ function setBanner(msg) {
 function renderStatus() {
   if (!conn || conn.phase !== 'session') return;
   const s = viewer.getStats();
-  statusEl.textContent = [conn.host, fmtId(conn.id), s.fps + ' fps', s.kbs + ' kB/s', s.w + '×' + s.h + (s.video ? ' H.264' : ''), '\u{1F512} End-to-end encrypted · direct (P2P)'].join(' · ');
-  statusEl.className = 'status ok';
+  if (!openPanel) $('sheetTitle').textContent = conn.host;
+  statusEl.textContent = '';
+  for (const t of ['ID ' + fmtId(conn.id), s.w + ' × ' + s.h, s.fps + ' fps', s.kbs + ' kB/s', s.video ? 'H.264 video' : 'JPEG frames']) statusEl.appendChild(el('span', { text: t }));
+  statusEl.appendChild(el('span', { class: 'enc', text: 'Encrypted end to end, connected directly' }));
 }
 let keyBridge = null, keyCap = Promise.resolve();   // in order: a late "on" must not win over "off"
 viewer.setHooks({
@@ -714,15 +715,28 @@ $('clipAuto').addEventListener('change', () => clip.setEnabled($('clipAuto').che
 function openSheet() { stageSheet.hidden = false; fab.hidden = true; renderStatus(); renderTools(); }
 function closeSheet() { stageSheet.hidden = true; fab.hidden = false; }
 $('sheetClose').addEventListener('click', closeSheet);
+$('sheetClose').appendChild(icon('close'));
+$('panelBack').addEventListener('click', () => { if (openPanel) togglePanel(openPanel); });
+$('panelBack').appendChild(icon('back'));
+$('disconnectBtn').addEventListener('click', () => { if (conn && confirm('Disconnect from ' + conn.host + '?')) disconnect(''); });
 stageSheet.addEventListener('mousedown', (e) => {
   const t = e.target;
   if (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.tagName === 'SELECT') return;
   e.preventDefault();               // keep focus (and the soft keyboard) where it is
 });
 
-function togglePanel(name) {
-  openPanel = openPanel === name ? '' : name;
+const PANEL_TITLES = {
+  quality: 'Quality', monitor: 'Monitors', keys: 'Keys', clip: 'Clipboard', chat: 'Chat', files: 'Files', draw: 'Draw on their screen', power: 'Power', system: 'System',
+};
+function showPanel(name) {
+  openPanel = name;
   for (const p of panelIds) $('p-' + p).hidden = p !== openPanel;
+  stageSheet.classList.toggle('has-panel', !!openPanel);
+  stageSheet.scrollTop = 0;
+  $('sheetTitle').textContent = PANEL_TITLES[openPanel] || (conn && conn.host) || '';
+}
+function togglePanel(name) {
+  showPanel(openPanel === name ? '' : name);
   if (openPanel === 'files' && !files.isLoaded()) files.load('');
   if (openPanel === 'chat') { unread = 0; updateUnread(); scrollChat(); }
   if (openPanel === 'power') renderPower();
@@ -747,45 +761,61 @@ function toggleFullscreen() {
 function renderTools() {
   if (!conn || conn.phase !== 'session') return;
   const toolsEl = $('tools');
+  const had = toolsEl.contains(document.activeElement) ? document.activeElement.dataset.tool : '';   // rebuilt below: keep the keyboard's place
   toolsEl.textContent = '';
   const perm = conn.perm, caps = conn.caps || {};
-  const add = (label, on, fn, cls, sub, badge) => {
-    const b = el('button', { type: 'button', class: 'btn' + (on ? ' on' : '') + (cls ? ' ' + cls : '') });
-    b.appendChild(document.createTextNode(label));
-    if (sub) b.appendChild(el('small', { text: sub }));
+  let box = null;
+  const group = (title) => { box = el('div', { class: 'tgroup', role: 'group', 'aria-label': title }, [el('h3', { text: title })]); toolsEl.appendChild(box); };
+  // on: true/false for something that is switched on or off, null for a button that just does something
+  const add = (pic, label, on, fn, { sub = '', badge = 0, warn = false } = {}) => {
+    const text = el('span', { text: label });
+    if (sub) text.appendChild(el('small', { text: sub }));
+    const b = el('button', { type: 'button', class: 'tool' + (warn ? ' warn' : ''), 'data-tool': pic }, [icon(pic), text]);
+    if (on !== null) b.setAttribute('aria-pressed', String(!!on));
     if (badge) b.appendChild(el('span', { class: 'bdg', text: String(badge) }));
     b.addEventListener('click', fn);
-    toolsEl.appendChild(b);
+    box.appendChild(b);
   };
+  const panel = (pic, label, name, opts) => add(pic, label, null, () => togglePanel(name), opts);
+
   if (perm.input) {
-    add('Keyboard', viewer.kbdFocused(), () => { if (viewer.toggleKeyboard()) closeSheet(); else renderTools(); });
-    add('Keys', openPanel === 'keys', () => togglePanel('keys'));
-    add(viewer.getMode() === 'touch' ? 'Touch' : 'Trackpad', false, () => {
-      const m = viewer.toggleMode();
-      toast('Mode: ' + (m === 'touch' ? 'Touch' : 'Trackpad'), true);
+    group('Control');
+    add('keyboard', 'Keyboard', viewer.kbdFocused(), () => { if (viewer.toggleKeyboard()) closeSheet(); else renderTools(); });
+    panel('keys', 'Keys', 'keys');
+    const touch = viewer.getMode() === 'touch';
+    add(touch ? 'touch' : 'trackpad', touch ? 'Touch' : 'Trackpad', null, () => {
+      toast(viewer.toggleMode() === 'touch' ? 'Touch: tap where you want to click' : 'Trackpad: slide to move the pointer, tap to click', true);
       renderTools();
-    }, '', 'mode');
-    if (navigator.maxTouchPoints > 0) add('Right-click', viewer.isRightNext(), () => { viewer.setRightNext(!viewer.isRightNext()); if (viewer.isRightNext()) closeSheet(); }, '', 'next tap');
-    if (caps.draw) add('Draw', viewer.isDrawing(), toggleDrawing);
+    });
+    if (navigator.maxTouchPoints > 0) add('rightclick', 'Right-click', viewer.isRightNext(), () => { viewer.setRightNext(!viewer.isRightNext()); if (viewer.isRightNext()) { closeSheet(); toast('Your next tap is a right-click', true); } });
+    if (caps.draw) add('draw', 'Draw', viewer.isDrawing(), toggleDrawing);
   }
-  if (viewer.getMonitors().list.length > 1) add('Monitor', openPanel === 'monitor', () => togglePanel('monitor'), '', String(viewer.getMonitors().cur + 1));
-  add('Quality', openPanel === 'quality', () => togglePanel('quality'));
-  add('Refresh', false, () => { viewer.requestRefresh(); toast('Refreshing', true); });
-  if (perm.input) add('View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, 'warn');
-  if (perm.input && caps.privacy) add('Privacy', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }), 'warn', conn.privacy ? 'on' : 'black screen');
-  if (conn.audioCap) add('Sound', soundOn, () => { soundOn = !soundOn; LS.set('sound', soundOn ? 1 : 0); applySound(); renderTools(); }, '', soundOn ? 'on' : 'off');
-  if (perm.clipboard) add('Clipboard', openPanel === 'clip', () => togglePanel('clip'));
-  if (perm.files) add('Files', openPanel === 'files', () => togglePanel('files'));
-  add('Chat', openPanel === 'chat', () => togglePanel('chat'), '', '', unread);
-  if (recSupported()) add(recorder ? 'Stop rec' : 'Record', !!recorder, toggleRecording, 'warn');
-  add('Reset zoom', false, () => viewer.resetView());
-  if (caps.sysinfo) add('System', openPanel === 'system', () => togglePanel('system'));
-  if (perm.input) add('Power', openPanel === 'power', () => togglePanel('power'));
-  if (caps.switch && host) add('Switch sides', false, switchSides);
-  if (host && host.hasImmersive()) add('Fullscreen', immersive, () => { immersive = !immersive; host.setImmersive(immersive); renderTools(); });
-  else if (fullscreenSupported()) add('Fullscreen', false, toggleFullscreen);
-  add('Disconnect', false, () => { if (confirm('Disconnect from ' + conn.host + '?')) disconnect(''); });
+
+  group('Picture');
+  if (viewer.getMonitors().list.length > 1) panel('monitor', 'Monitor ' + (viewer.getMonitors().cur + 1), 'monitor');
+  panel('quality', 'Quality', 'quality');
+  add('zoom', 'Reset zoom', null, () => viewer.resetView());
+  add('refresh', 'Refresh', null, () => { viewer.requestRefresh(); toast('Refreshing', true); });
+  if (host && host.hasImmersive()) add('fullscreen', 'Fullscreen', immersive, () => { immersive = !immersive; host.setImmersive(immersive); renderTools(); });
+  else if (fullscreenSupported()) add('fullscreen', 'Fullscreen', !!(document.fullscreenElement || document.webkitFullscreenElement), toggleFullscreen);
+  if (perm.input) add('eye', 'View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, { warn: true });
+
+  group('Share');
+  if (perm.clipboard) panel('clip', 'Clipboard', 'clip');
+  if (perm.files) panel('files', 'Files', 'files');
+  panel('chat', 'Chat', 'chat', { badge: unread });
+  if (conn.audioCap) add('sound', 'Sound', soundOn, () => { soundOn = !soundOn; LS.set('sound', soundOn ? 1 : 0); applySound(); renderTools(); });
+  if (recSupported()) add('record', recorder ? 'Stop recording' : 'Record', !!recorder, toggleRecording, { warn: true });
+
+  if (caps.sysinfo || perm.input) group('That device');
+  if (caps.sysinfo) panel('system', 'System', 'system');
+  if (perm.input) panel('power', 'Power', 'power');
+  if (perm.input && caps.privacy) add('privacy', 'Privacy', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }), { warn: true, sub: 'black screen' });
+  if (caps.switch && host) add('swap', 'Switch sides', null, switchSides);
+
+  if (had) toolsEl.querySelector('[data-tool="' + had + '"]')?.focus();
 }
+document.addEventListener('fullscreenchange', renderTools);
 
 // ---------------------------------------------------------------- drawing, power, system, switching sides
 function toggleDrawing() {
@@ -1026,17 +1056,7 @@ function renderHome() {
   $('bookEmpty').hidden = entries.length > 0;
   for (const e of entries) {
     if (grouped && e.group !== group) { group = e.group; list.appendChild(el('h3', { class: 'bgroup', text: group || 'No group' })); }
-    const dot = el('span', { class: 'dot' + (online[e.id] ? ' on' : ''), title: online[e.id] ? 'Online' : 'Offline' });
-    dot.dataset.id = e.id;
-    const trusted = book.trustActive(e.trustedUntil);
-    const nameLine = el('span', { class: 'bline' }, [el('span', { class: 'bname', text: e.alias || fmtId(e.id) })]);
-    if (trusted) nameLine.appendChild(el('span', { class: 'tbadge', text: 'Trusted', title: 'Connects without approval ' + fmtTrust(e.trustedUntil) }));
-    const meta = el('span', { class: 'bmeta' }, [
-      nameLine,
-      el('span', { class: 'bsub', text: fmtId(e.id) + ' · ' + (e.lastConnected ? timeAgo(e.lastConnected) : 'never connected') + (trusted ? ' · trusted ' + fmtTrust(e.trustedUntil) : '') }),
-    ]);
-    const main = el('button', { type: 'button', class: 'bmain' }, [dot, meta]);
-    main.addEventListener('click', () => connectTo(e.id));
+    const main = deviceButton(e);
     const ren = el('button', { type: 'button', class: 'bact', text: 'Edit', 'aria-label': 'Edit ' + (e.alias || fmtId(e.id)) });
     ren.addEventListener('click', () => editDevice(e));
     const del = el('button', { type: 'button', class: 'bact del', text: 'Remove' });
@@ -1047,27 +1067,37 @@ function renderHome() {
         renderHome();
       }
     });
-    const row = [main, ren, del];
-    if (!online[e.id] && e.macs.length) {
-      const w = el('button', { type: 'button', class: 'bact', text: waking.has(e.id) ? 'Waking…' : 'Wake', 'aria-label': 'Wake ' + (e.alias || fmtId(e.id)) });
-      w.disabled = waking.has(e.id);
-      w.addEventListener('click', () => wakeDevice(e));
-      row.splice(1, 0, w);
-    }
+    const row = [main, ...wakeButton(e), ren, del];
     list.appendChild(el('div', { class: 'brow' }, row));
   }
-  const rec = book.recent(5);
-  $('recentSec').hidden = rec.length === 0;
+  // home: what is online first, then the last used
+  const rec = book.recent(100).sort((a, b) => !!online[b.id] - !!online[a.id]).slice(0, 8);
+  $('recentEmpty').hidden = rec.length > 0;
   const row = $('recentRow');
   row.textContent = '';
-  for (const e of rec) {
-    const chip = el('button', { type: 'button', class: 'chip' }, [
-      el('span', { class: 'dot' + (online[e.id] ? ' on' : '') }),
-      el('span', { class: 't', text: e.alias || fmtId(e.id) }),
-    ]);
-    chip.addEventListener('click', () => connectTo(e.id));
-    row.appendChild(chip);
-  }
+  for (const e of rec) row.appendChild(el('div', { class: 'brow' }, [deviceButton(e), ...wakeButton(e)]));
+}
+
+/** One line of the device register: name, ID, last use, and whether it answers now. */
+function deviceButton(e) {
+  const trusted = book.trustActive(e.trustedUntil);
+  const nameLine = el('span', { class: 'bline' }, [el('span', { class: 'bname', text: e.alias || fmtId(e.id) })]);
+  if (trusted) nameLine.appendChild(el('span', { class: 'tbadge', text: 'Trusted', title: 'Connects without approval ' + fmtTrust(e.trustedUntil) }));
+  const sub = el('span', { class: 'bsub' }, [el('span', { text: fmtId(e.id) }), el('span', { text: e.lastConnected ? 'Used ' + timeAgo(e.lastConnected) : 'Never connected' })]);
+  const on = online[e.id];
+  const state = el('span', { class: 'bstate' + (on ? ' on' : ''), text: on ? 'Online' : on === false ? 'Offline' : '' });
+  const main = el('button', { type: 'button', class: 'bmain' }, [el('span', { class: 'bmeta' }, [nameLine, sub]), state]);
+  main.addEventListener('click', () => connectTo(e.id));
+  return main;
+}
+
+/** The Wake button of an offline device whose network address is known, else nothing. */
+function wakeButton(e) {
+  if (online[e.id] || !e.macs.length) return [];
+  const w = el('button', { type: 'button', class: 'bact', text: waking.has(e.id) ? 'Waking…' : 'Wake', 'aria-label': 'Wake ' + (e.alias || fmtId(e.id)) });
+  w.disabled = waking.has(e.id);
+  w.addEventListener('click', () => wakeDevice(e));
+  return [w];
 }
 
 const waking = new Set();
@@ -1120,8 +1150,8 @@ function renderIncoming() {
   const list = $('inList');
   list.textContent = '';
   for (const h of hist) {
-    const sub = (h.id ? fmtId(h.id) + ' · ' : 'web browser · ') + (h.ts ? timeAgo(h.ts * 1000) : '') + (h.viewOnly ? ' · view only' : '') + (h.mode === 'trusted' ? ' · trusted device' : '');
-    const meta = el('span', { class: 'bmeta' }, [el('span', { class: 'bname', text: h.name }), el('span', { class: 'bsub', text: sub })]);
+    const sub = [h.id ? fmtId(h.id) : 'Web browser', h.ts ? timeAgo(h.ts * 1000) : '', h.viewOnly ? 'View only' : '', h.mode === 'trusted' ? 'Trusted device' : ''].filter(Boolean);
+    const meta = el('span', { class: 'bmeta' }, [el('span', { class: 'bname', text: h.name }), el('span', { class: 'bsub' }, sub.map((t) => el('span', { text: t })))]);
     const main = el('button', { type: 'button', class: 'bmain', title: h.id ? 'Connect to ' + h.name : 'Browsers have no ID to connect back to' }, [meta]);
     if (h.id) main.addEventListener('click', () => { setTab('home'); connectTo(h.id); });
     else main.disabled = true;
