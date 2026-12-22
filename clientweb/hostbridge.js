@@ -237,7 +237,7 @@ export function viewModel(raw) {
     // Windows: turn service mode on (desktop app) or off (service control window)
     serviceSwitch: { available: !!sw.available, busy: !!sw.busy, error: str(sw.error).slice(0, 300) },
     platform: {
-      capture: !!plat.capture, accessibility: !!plat.accessibility, hosting: !!plat.hosting,
+      capture: !!plat.capture, accessibility: !!plat.accessibility, controllable: plat.controllable !== false, hosting: !!plat.hosting,
       batteryExempt: !!plat.batteryExempt, autostart: !!plat.autostart, service: !!plat.service,
       captureMode: plat.captureMode === 'always' ? 'always' : 'connect',
       // a key being present tells the UI the platform reports it (so "unknown" is not shown as "off")

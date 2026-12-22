@@ -53,13 +53,14 @@ Built 2026-12-21. What is tested and what is not: `docs/CONTEXT.md`, newest log 
 * **Relay through one of your own devices** (a project of its own; until then the TURN field or `server/` covers these networks) for networks where direct P2P fails (strict CGNAT on both ends). A TURN-like role on a PC you trust, end-to-end encrypted.
 * **Remote printing**: high effort, rare need.
 
-## Next (after v3.4.0)
-1. **Test 3.4.0 on the real PC and phone** (the "Not tested" list in `docs/CONTEXT.md`), service mode first.
+## Next (after v3.4.1)
+1. **Test 3.4.1 on the real PC and phone** (the "Not tested" list in `docs/CONTEXT.md`), service mode first.
 2. **#17 code signing:** the owner applies at the SignPath Foundation.
-3. **The look of the app,** once everything works for the owner.
-4. **The open security points below:** the pre-auth slots first.
-5. **Android as a host:** pictures and files on the clipboard (text only today).
-6. **Ideas from the 3.4.0 work**, most useful first: match the remote screen's resolution to my window (no borders and no scaling); show speed, delay and frame rate during a session; "Sharp text" (4:4:4 colour) for reading small coloured text; the whole video path on the graphics chip (today the colour conversion runs on the processor, 4–8 ms a frame at 1080p); start sessions in full screen.
+3. **Android installs without warnings (owner):** file a Play Protect appeal for the phone-control APK (https://support.google.com/googleplay/android-developer/contact/protectappeals), and register for Android developer verification before it becomes worldwide (planned for 2027). The Play Store would end the warnings for the standard app.
+4. **The look of the app,** once everything works for the owner.
+5. **The open security points below:** the pre-auth slots first.
+6. **Android as a host:** pictures and files on the clipboard (text only today).
+7. **Ideas from the 3.4.0 work**, most useful first: match the remote screen's resolution to my window (no borders and no scaling); show speed, delay and frame rate during a session; "Sharp text" (4:4:4 colour) for reading small coloured text; the whole video path on the graphics chip (today the colour conversion runs on the processor, 4–8 ms a frame at 1080p); start sessions in full screen.
 
 ## Security follow-ups (from the trusted-devices review, 2026-12-06)
 * ~~Trusted devices in service mode~~: done 2026-12-07 (SYSTEM prompt on a private desktop, admin CLI; verified at the lock screen).
