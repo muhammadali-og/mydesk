@@ -52,7 +52,7 @@ func addHistory(h []historyEntry, e historyEntry) []historyEntry {
 // helper through the service).
 func (s *server) clearHistory() error {
 	if op := s.getServiceOp(); op != nil {
-		_, err := op("history_clear", "")
+		_, err := op("history_clear", "", 0)
 		s.auth.reloadNow()
 		return err
 	}

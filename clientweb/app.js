@@ -6,7 +6,7 @@ import {
 } from './mdp.js';
 import { connectP2P } from './p2p.js';
 import { createPresence } from './presence.js';
-import { $, el, LS, clamp, toast, fmtId, timeAgo, saveBlob } from './util.js';
+import { $, el, LS, clamp, toast, fmtId, timeAgo, saveBlob, setSaver } from './util.js';
 import * as book from './book.js';
 import * as devicekey from './devicekey.js';
 import * as viewer from './viewer.js';
@@ -58,8 +58,11 @@ function dropConnection() {
 }
 
 function goHome(msg, reconnectId) {
-  if (host && currentScreen === 'app') host.setImmersive(false);
+  if (host) host.setImmersive(false);           // also from the sign-in screen after a session that was lost
+  if (rotation !== 'auto') setRotation('auto');
   stopRecording();
+  viewer.setVideo(null);                        // an ended stream still counts as playing: the phone's screen would stay on
+  attachSound(null);
   dropConnection();
   viewer.reset();
   files.reset();
@@ -547,7 +550,9 @@ function resumeSession(perm) {
   clearTimeout(c.resumeDeadlineTimer);
   showReconnecting('');
   viewer.resumed();
+  clip.resumed();
   bindFiles(c);
+  setBanner('');                                 // the host says it again if it still holds
   applyPerm(perm, false);
   if (c.privacy && perm.input) { c.privacy = false; sendJSON({ t: 'privacy', on: true }); }   // the old session took it down with it
   renderStatus();
@@ -596,13 +601,14 @@ async function disconnect(msg) {
 // ---------------------------------------------------------------- session
 const stageSheet = $('sheet'), fab = $('fab'), statusEl = $('status');
 let openPanel = '';
-const panelIds = ['quality', 'monitor', 'keys', 'clip', 'chat', 'files', 'draw', 'power', 'system'];
+const panelIds = ['input', 'rotate', 'quality', 'monitor', 'keys', 'clip', 'chat', 'files', 'draw', 'power', 'system'];
 let unread = 0;
 
 function startSession() {
   const c = conn;
   c.phase = 'session';
   viewer.reset();
+  clip.reset();
   bindFiles(c);
   $('chatLog').textContent = '';
   unread = 0;
@@ -620,7 +626,6 @@ function startSession() {
 
 function bindFiles(c) {
   files.reset();
-  clip.reset();
   files.bind({
     sendJSON: (o) => sendJSON(o),
     sendChunk: (payload) => { if (c.channel && !c.channel.closed) c.channel.send(INNER_CHUNK, payload).catch(() => {}); },
@@ -646,9 +651,10 @@ function onSessionMessage(m) {
   switch (m.t) {
     case 'hello': onHello(m); break;
     case 'clip': clip.onClip(m); break;
+    case 'clipnew': clip.changedThere(m.hidden === true); break;
     case 'sysinfo': renderSystem(m.items); break;
     case 'status': setBanner(typeof m.msg === 'string' ? m.msg : ''); break;
-    case 'error': toast(typeof m.msg === 'string' ? m.msg : 'Error'); break;
+    case 'error': conn.restarting = false; toast(typeof m.msg === 'string' ? m.msg : 'Error'); break;   // e.g. the restart failed
     case 'chat': if (typeof m.text === 'string') addChat(m.text.slice(0, 4000), false); break;
     case 'perm': if (m.perm && typeof m.perm === 'object') applyPerm(m.perm, false); break;
     case 'privacy':
@@ -683,9 +689,12 @@ function onHello(m) {
   renderStatus();
 }
 
-function setBanner(msg) {
+let hostSays = '', noPicture = false;
+function setBanner(msg) { hostSays = msg; showBanner(); }
+function showBanner() {
   const b = $('banner');
-  if (msg) { b.textContent = msg; b.hidden = false; } else { b.hidden = true; b.textContent = ''; }
+  b.textContent = hostSays || (noPicture ? 'Waiting for the picture…' : '');
+  b.hidden = !b.textContent;
 }
 
 // ---------------------------------------------------------------- status line
@@ -700,20 +709,23 @@ function renderStatus() {
 let keyBridge = null, keyCap = Promise.resolve();   // in order: a late "on" must not win over "off"
 viewer.setHooks({
   renderTools: () => { if (conn && conn.phase === 'session') renderTools(); },
-  onStatus: () => { if (!stageSheet.hidden) renderStatus(); },
+  onStatus: () => { if (!stageSheet.hidden) { renderStatus(); renderTools(); } },   // zoom and sound change on their own
   keyCapture: (on) => { keyCap = keyCap.then(() => keyBridge?.setKeyCapture?.(on)).catch(() => {}); },
   beforePaste: (dt) => clip.beforePaste(dt),
   copied: () => clip.copiedThere(),
+  waiting: (on) => { noPicture = on; showBanner(); },
+  recording: () => !!recorder,
 });
-viewer.setSender((o) => sendJSON(o));
+viewer.setSender((o) => sendJSON(o), () => (conn && conn.channel ? conn.channel.bufferedAmount : 0));
 clip.bind({ send: (o) => sendJSON(o), perm: () => (conn && conn.phase === 'session' ? conn.perm : {}), host: () => (conn && conn.host) || 'the remote device' });
 clip.initDrop($('app'), () => { openSheet(); if (openPanel !== 'files') togglePanel('files'); });
 $('clipAuto').checked = clip.enabled();
-$('clipAuto').addEventListener('change', () => clip.setEnabled($('clipAuto').checked));
+$('clipAuto').addEventListener('change', () => { clip.setEnabled($('clipAuto').checked); renderTools(); });
 
 // ---------------------------------------------------------------- toolbar / sheet
-function openSheet() { stageSheet.hidden = false; fab.hidden = true; renderStatus(); renderTools(); }
-function closeSheet() { stageSheet.hidden = true; fab.hidden = false; }
+function openSheet() { stageSheet.hidden = false; fab.hidden = true; renderStatus(); renderTools(); viewer.layout(); }
+function closeSheet() { stageSheet.hidden = true; fab.hidden = false; viewer.layout(); }
+$('armedOff').addEventListener('click', viewer.cancelPending);
 $('sheetClose').addEventListener('click', closeSheet);
 $('sheetClose').appendChild(icon('close'));
 $('panelBack').addEventListener('click', () => { if (openPanel) togglePanel(openPanel); });
@@ -726,7 +738,7 @@ stageSheet.addEventListener('mousedown', (e) => {
 });
 
 const PANEL_TITLES = {
-  quality: 'Quality', monitor: 'Monitors', keys: 'Keys', clip: 'Clipboard', chat: 'Chat', files: 'Files', draw: 'Draw on their screen', power: 'Power', system: 'System',
+  input: 'Input', rotate: 'Rotation', quality: 'Quality', monitor: 'Monitors', keys: 'Keys', clip: 'Clipboard', chat: 'Chat', files: 'Files', draw: 'Draw on their screen', power: 'Power', system: 'System',
 };
 function showPanel(name) {
   openPanel = name;
@@ -734,11 +746,14 @@ function showPanel(name) {
   stageSheet.classList.toggle('has-panel', !!openPanel);
   stageSheet.scrollTop = 0;
   $('sheetTitle').textContent = PANEL_TITLES[openPanel] || (conn && conn.host) || '';
+  viewer.layout();
 }
 function togglePanel(name) {
   showPanel(openPanel === name ? '' : name);
   if (openPanel === 'files' && !files.isLoaded()) files.load('');
   if (openPanel === 'chat') { unread = 0; updateUnread(); scrollChat(); }
+  if (openPanel === 'input') renderInput();
+  if (openPanel === 'rotate') renderRotation();
   if (openPanel === 'power') renderPower();
   if (openPanel === 'system') { renderSystem(null); sendJSON({ t: 'sysinfo' }); }
   renderTools();
@@ -758,16 +773,61 @@ function toggleFullscreen() {
   } catch { toast('Fullscreen not available'); }
 }
 
+const hasTouch = navigator.maxTouchPoints > 0;
+const INPUT_MODES = [
+  ['touch', 'Touch', 'Tap where you want to click. Hold and lift: right-click. Hold and move: drag.'],
+  ['trackpad', 'Trackpad', 'Slide to move the pointer, tap to click. Tap, then slide at once: drag.'],
+];
+function renderInput() { viewer.choiceList($('inputRow'), INPUT_MODES, viewer.getMode(), (m) => { viewer.setMode(m); renderInput(); renderTools(); }); }
+
+// Rotation of this phone's screen, whatever its own auto-rotate setting says. The Android app does it natively;
+// a mobile browser only in fullscreen, and some not at all.
+const ROTATIONS = [
+  ['auto', 'Automatic', 'As this phone is set up'],
+  ['landscape', 'Landscape', 'Always wide'],
+  ['portrait', 'Portrait', 'Always upright'],
+];
+let rotation = 'auto', browserLock = hasTouch && matchMedia('(pointer: coarse)').matches && typeof screen.orientation?.lock === 'function' && fullscreenSupported();
+const canRotate = () => !!keyBridge?.setOrientation || browserLock;
+async function setRotation(mode) {
+  rotation = mode;
+  try {
+    if (keyBridge?.setOrientation) await keyBridge.setOrientation(mode);
+    else if (mode === 'auto') screen.orientation.unlock();
+    else {
+      const d = document.documentElement;
+      if (!(document.fullscreenElement || document.webkitFullscreenElement)) await (d.requestFullscreen || d.webkitRequestFullscreen).call(d);
+      await screen.orientation.lock(mode);
+    }
+  } catch {
+    rotation = 'auto';
+    browserLock = false;                              // hides the control
+    if (document.fullscreenElement) document.exitFullscreen();
+    toast('This browser can’t turn the picture. Use the phone’s own rotation setting.');
+  }
+  renderTools();
+}
+function renderRotation() { viewer.choiceList($('rotateRow'), ROTATIONS, rotation, (m) => { togglePanel('rotate'); closeSheet(); setRotation(m); }); }
+
+/** What the next tap or key will do, when it isn't the usual thing: shown on the picture. */
+function renderArmed() {
+  const mods = viewer.heldMods(), long = viewer.isLongHeld();
+  const text = long ? 'Lift: right-click. Move: drag' : viewer.isRightNext() ? 'Next tap: right-click' : mods ? mods + ' + your next key or tap' : '';
+  $('armed').hidden = !text;
+  $('armedOff').hidden = long;
+  if ($('armedTxt').textContent !== text) $('armedTxt').textContent = text;
+}
+
 function renderTools() {
-  if (!conn || conn.phase !== 'session') return;
-  const toolsEl = $('tools');
-  const had = toolsEl.contains(document.activeElement) ? document.activeElement.dataset.tool : '';   // rebuilt below: keep the keyboard's place
-  toolsEl.textContent = '';
+  if (!conn || conn.phase !== 'session') { $('armed').hidden = true; return; }
+  renderArmed();
+  const toolsEl = el('div');
   const perm = conn.perm, caps = conn.caps || {};
   let box = null;
   const group = (title) => { box = el('div', { class: 'tgroup', role: 'group', 'aria-label': title }, [el('h3', { text: title })]); toolsEl.appendChild(box); };
-  // on: true/false for something that is switched on or off, null for a button that just does something
-  const add = (pic, label, on, fn, { sub = '', badge = 0, warn = false } = {}) => {
+  // on: true/false for something that is switched on or off, null for a button that just does something.
+  // The second line (sub) is always the current state, never what a tap would change it to.
+  const add = (pic, label, on, fn, { sub = on === null ? '' : on ? 'On' : 'Off', badge = 0, warn = false } = {}) => {
     const text = el('span', { text: label });
     if (sub) text.appendChild(el('small', { text: sub }));
     const b = el('button', { type: 'button', class: 'tool' + (warn ? ' warn' : ''), 'data-tool': pic }, [icon(pic), text]);
@@ -781,41 +841,50 @@ function renderTools() {
   if (perm.input) {
     group('Control');
     add('keyboard', 'Keyboard', viewer.kbdFocused(), () => { if (viewer.toggleKeyboard()) closeSheet(); else renderTools(); });
-    panel('keys', 'Keys', 'keys');
-    const touch = viewer.getMode() === 'touch';
-    add(touch ? 'touch' : 'trackpad', touch ? 'Touch' : 'Trackpad', null, () => {
-      toast(viewer.toggleMode() === 'touch' ? 'Touch: tap where you want to click' : 'Trackpad: slide to move the pointer, tap to click', true);
-      renderTools();
-    });
-    if (navigator.maxTouchPoints > 0) add('rightclick', 'Right-click', viewer.isRightNext(), () => { viewer.setRightNext(!viewer.isRightNext()); if (viewer.isRightNext()) { closeSheet(); toast('Your next tap is a right-click', true); } });
+    panel('keys', 'Keys', 'keys', { sub: viewer.heldMods() && viewer.heldMods() + ' held' });
+    if (hasTouch) {
+      const touch = viewer.getMode() === 'touch', right = viewer.isRightNext();
+      panel(touch ? 'touch' : 'trackpad', 'Input', 'input', { sub: touch ? 'Touch' : 'Trackpad' });
+      add('rightclick', 'Right-click', right, () => { viewer.setRightNext(!viewer.isRightNext()); if (viewer.isRightNext()) closeSheet(); }, { sub: right ? 'Next tap' : 'Off' });
+    }
     if (caps.draw) add('draw', 'Draw', viewer.isDrawing(), toggleDrawing);
   }
 
   group('Picture');
-  if (viewer.getMonitors().list.length > 1) panel('monitor', 'Monitor ' + (viewer.getMonitors().cur + 1), 'monitor');
-  panel('quality', 'Quality', 'quality');
-  add('zoom', 'Reset zoom', null, () => viewer.resetView());
+  if (canRotate()) panel('rotate', 'Rotation', 'rotate', { sub: ROTATIONS.find(([k]) => k === rotation)[1] });
+  const mon = viewer.getMonitors();
+  if (mon.list.length > 1) panel('monitor', 'Monitor', 'monitor', { sub: (mon.list.findIndex((m) => m.i === mon.cur) + 1) + ' of ' + mon.list.length });
+  panel('quality', 'Quality', 'quality', { sub: viewer.qualityLabel() });
+  add('zoom', 'Reset zoom', null, () => { viewer.resetView(); renderTools(); }, { sub: 'Now ' + viewer.zoomPercent() + '%' });
   add('refresh', 'Refresh', null, () => { viewer.requestRefresh(); toast('Refreshing', true); });
   if (host && host.hasImmersive()) add('fullscreen', 'Fullscreen', immersive, () => { immersive = !immersive; host.setImmersive(immersive); renderTools(); });
   else if (fullscreenSupported()) add('fullscreen', 'Fullscreen', !!(document.fullscreenElement || document.webkitFullscreenElement), toggleFullscreen);
   if (perm.input) add('eye', 'View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, { warn: true });
 
   group('Share');
-  if (perm.clipboard) panel('clip', 'Clipboard', 'clip');
+  if (perm.clipboard) panel('clip', 'Clipboard', 'clip', { sub: clip.enabled() ? 'Shared' : 'By hand' });
   if (perm.files) panel('files', 'Files', 'files');
   panel('chat', 'Chat', 'chat', { badge: unread });
-  if (conn.audioCap) add('sound', 'Sound', soundOn, () => { soundOn = !soundOn; LS.set('sound', soundOn ? 1 : 0); applySound(); renderTools(); });
-  if (recSupported()) add('record', recorder ? 'Stop recording' : 'Record', !!recorder, toggleRecording, { warn: true });
+  if (conn.audioCap) add('sound', 'Sound', soundOn, toggleSound, { sub: soundState() });
+  if (recSupported()) add('record', 'Record', !!recorder, toggleRecording, { warn: true });
 
   if (caps.sysinfo || perm.input) group('That device');
   if (caps.sysinfo) panel('system', 'System', 'system');
   if (perm.input) panel('power', 'Power', 'power');
-  if (perm.input && caps.privacy) add('privacy', 'Privacy', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }), { warn: true, sub: 'black screen' });
+  if (perm.input && caps.privacy) add('privacy', 'Black screen', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }), { warn: true });
   if (caps.switch && host) add('swap', 'Switch sides', null, switchSides);
 
-  if (had) toolsEl.querySelector('[data-tool="' + had + '"]')?.focus();
+  // Replaced only when something changed: a button swapped under a finger or a mouse button loses its click.
+  const live = $('tools');
+  if (live.innerHTML === toolsEl.innerHTML) return;
+  const had = live.contains(document.activeElement) ? document.activeElement.dataset.tool : '';   // keep the keyboard's place
+  live.replaceChildren(...toolsEl.childNodes);
+  if (had) live.querySelector('[data-tool="' + had + '"]')?.focus();
 }
-document.addEventListener('fullscreenchange', renderTools);
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && !keyBridge?.setOrientation) rotation = 'auto';   // the browser drops the lock with it
+  renderTools();
+});
 
 // ---------------------------------------------------------------- drawing, power, system, switching sides
 function toggleDrawing() {
@@ -851,7 +920,11 @@ function renderPower() {
       const c = conn;
       if (viewer.isViewOnly()) { toast('You are in view-only mode'); return; }
       if (!confirm(POWER[kind].ask(c.host)) || !sendJSON({ t: 'action', a: kind })) return;
-      if (kind === 'restart') { c.restarting = true; toast('Restarting ' + c.host + '…', true); }   // the drop that follows is expected
+      if (kind === 'restart') {                          // the drop that follows is expected
+        c.restarting = true;
+        setTimeout(() => { if (c.phase === 'session') c.restarting = false; }, 120000);   // it never came
+        toast('Restarting ' + c.host + '…', true);
+      }
     });
     row.appendChild(b);
   }
@@ -884,7 +957,7 @@ async function copyToDevice(text) {
   const ta = $('clipOut');
   try { ta.focus(); ta.select(); ta.setSelectionRange(0, text.length); return document.execCommand('copy'); } catch { return false; }
 }
-$('clipGet').addEventListener('click', () => { if (!conn || !conn.perm.clipboard || !sendJSON({ t: 'clipget' })) toast('Not connected'); });
+$('clipGet').addEventListener('click', () => { if (!conn || !conn.perm.clipboard || !clip.ask(true)) toast('Not connected'); });
 $('clipCopy').addEventListener('click', async () => {
   const ok = await copyToDevice($('clipOut').value);
   toast(ok ? 'Copied' : 'Copy failed - select the text manually', ok);
@@ -894,7 +967,7 @@ $('clipSend').addEventListener('click', () => {
   if (sendJSON({ t: 'clipset', text: $('clipIn').value })) toast('Sent to the other clipboard', true); else toast('Not connected');
 });
 $('clipPaste').addEventListener('click', async () => {
-  try { $('clipIn').value = await navigator.clipboard.readText(); } catch { toast('Paste blocked - long-press the box to paste'); }
+  try { $('clipIn').value = await clip.localText(); } catch { toast('Paste blocked - long-press the box to paste'); }
 });
 
 // ---------------------------------------------------------------- chat
@@ -909,7 +982,7 @@ function addChat(text, mine) {
     toast((conn ? conn.host : 'PC') + ': ' + (text.length > 120 ? text.slice(0, 120) + '…' : text), true);
   }
 }
-function scrollChat() { const l = $('chatLog'); l.scrollTop = l.scrollHeight; }
+function scrollChat() { const l = $('chatLog'); l.scrollTop = l.scrollHeight; if (openPanel === 'chat') stageSheet.scrollTop = stageSheet.scrollHeight; }
 function updateUnread() { $('fabDot').hidden = unread === 0; renderTools(); }
 $('chatForm').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -933,25 +1006,43 @@ function onSoundCap(can) {                           // hello comes again after 
 }
 function applySound() {
   sendJSON({ t: 'audio', on: soundOn });
-  if (!soundOn) { soundEl.pause(); return; }
-  soundEl.play().catch(() => {                       // browsers want a tap first, e.g. after an automatic reconnect
-    document.addEventListener('pointerup', () => { if (soundOn) soundEl.play().catch(() => { /* stays silent */ }); }, { once: true });
-  });
+  if (soundOn) playSound(); else soundEl.pause();
 }
+function playSound() { soundEl.play().then(renderTools, renderTools); }   // refused: soundState() says so
+const soundStuck = () => !!(conn && conn.audioCap) && soundOn && soundEl.paused;
+/** What is really heard, not just what is switched on. */
+function soundState() {
+  if (!soundOn) return 'Off';
+  if (soundEl.paused) return 'Tap to start';
+  return soundEl.srcObject.getAudioTracks()[0].muted ? 'On, silent' : 'On';   // muted: nothing has arrived yet
+}
+function toggleSound() {
+  if (soundStuck()) { playSound(); return; }
+  soundOn = !soundOn;
+  LS.set('sound', soundOn ? 1 : 0);
+  applySound();
+  renderTools();
+}
+// Browsers want a tap before they play, and a phone call or another app can pause the sound: any tap on the
+// picture, or coming back to the app, starts it again.
+document.addEventListener('pointerup', (e) => { if (soundStuck() && !stageSheet.contains(e.target)) playSound(); }, true);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && soundStuck()) playSound(); });
+soundEl.addEventListener('pause', renderTools);
 
 // ---------------------------------------------------------------- recording
 let recorder = null, recChunks = [], recMime = '';
 function recSupported() { return typeof MediaRecorder !== 'undefined' && typeof viewer.canvas.captureStream === 'function'; }
-function pickMime(sound) {
-  for (const m of sound ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'] : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4']) {
+function pickMime(sound) {   // VP8 first: a phone encodes VP9 so slowly that a recording with sound came out empty
+  for (const m of sound ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm', 'video/mp4'] : ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm', 'video/mp4']) {
     try { if (MediaRecorder.isTypeSupported(m)) return m; } catch { /* ignore */ }
   }
   return '';
 }
-function toggleRecording() { if (recorder) { stopRecording(); toast('Recording saved', true); } else startRecording(); }
+function toggleRecording() { if (recorder) stopRecording(); else startRecording(); }
 function startRecording() {
   if (!conn) return;
   try {
+    viewer.paintVideo();
     const stream = viewer.canvas.captureStream(15);
     const sound = conn.audioCap && soundOn ? soundEl.srcObject.getAudioTracks()[0] : null;
     if (sound) stream.addTrack(sound.clone());
@@ -962,12 +1053,12 @@ function startRecording() {
     rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
     rec.onstop = () => {
       stream.getTracks().forEach((t) => t.stop());
-      if (!chunks.length) return;
+      if (!chunks.length) { toast('Nothing was recorded'); return; }
       const type = rec.mimeType || recMime || 'video/webm';
       const ext = type.startsWith('video/mp4') ? 'mp4' : 'webm';
       const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
       const ts = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
-      saveBlob(new Blob(chunks, { type }), 'MyDesk-' + id + '-' + ts + '.' + ext);
+      if (!saveBlob(new Blob(chunks, { type }), 'MyDesk-' + id + '-' + ts + '.' + ext)) toast('Recording saved', true);
     };
     rec.start(1000);
     recorder = rec;
@@ -988,46 +1079,45 @@ function stopRecording() {
 }
 
 // ---------------------------------------------------------------- draggable floating button
-let fabPos = null;
-function loadFabPos() {
-  try { const p = JSON.parse(LS.get('fab', 'null')); if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) return p; } catch { /* ignore */ }
-  return null;
+let fabPos = { x: 1, y: 0.45 };   // 0..1 of the room it can move in, so it keeps its place when the phone turns or the keyboard opens
+try { const p = JSON.parse(LS.get('fab', 'null')); if (p && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) fabPos = p; } catch { /* ignore */ }
+function fabRoom() {
+  // m keeps the button out of the system edge-swipe (back gesture) zone on phones
+  const m = 28, s = 48, a = $('app');
+  return { m, w: Math.max(1, (a.clientWidth || window.innerWidth) - s - 2 * m), h: Math.max(1, (a.clientHeight || window.innerHeight) - s - 2 * m) };
 }
 function placeFab() {
-  // m keeps the button out of the system edge-swipe (back gesture) zone on phones
-  const w = window.innerWidth, h = window.innerHeight, s = 48, m = 28;
-  if (!fabPos) fabPos = { x: w - s - 40, y: Math.round(h * 0.45) };
-  fabPos.x = clamp(fabPos.x, m, Math.max(m, w - s - m));
-  fabPos.y = clamp(fabPos.y, m, Math.max(m, h - s - m));
-  fab.style.left = fabPos.x + 'px';
-  fab.style.top = fabPos.y + 'px';
+  const r = fabRoom();
+  fab.style.left = r.m + fabPos.x * r.w + 'px';
+  fab.style.top = r.m + fabPos.y * r.h + 'px';
 }
 window.addEventListener('resize', placeFab);
-fabPos = loadFabPos();
+window.visualViewport?.addEventListener('resize', placeFab);
 placeFab();
 (() => {
-  let sx = 0, sy = 0, ox = 0, oy = 0, dragging = false, pid = -1;
+  let sx = 0, sy = 0, from = fabPos, dragging = false, pid = -1;
   fab.addEventListener('pointerdown', (e) => {
     pid = e.pointerId; dragging = false;
-    sx = e.clientX; sy = e.clientY; ox = fabPos.x; oy = fabPos.y;
+    sx = e.clientX; sy = e.clientY; from = fabPos;
     try { fab.setPointerCapture(pid); } catch { /* ignore */ }
     e.preventDefault();
   });
   fab.addEventListener('pointermove', (e) => {
     if (e.pointerId !== pid) return;
-    const dx = e.clientX - sx, dy = e.clientY - sy;
+    const dx = e.clientX - sx, dy = e.clientY - sy, r = fabRoom();
     if (!dragging && Math.hypot(dx, dy) > 6) dragging = true;
-    if (dragging) { fabPos.x = ox + dx; fabPos.y = oy + dy; placeFab(); }
+    if (dragging) { fabPos = { x: clamp(from.x + dx / r.w, 0, 1), y: clamp(from.y + dy / r.h, 0, 1) }; placeFab(); }
   });
   const up = (e) => {
     if (e.pointerId !== pid) return;
     pid = -1;
     if (dragging) LS.set('fab', JSON.stringify(fabPos));
-    else if (e.type === 'pointerup') openSheet();
-    dragging = false;
   };
   fab.addEventListener('pointerup', up);
   fab.addEventListener('pointercancel', up);
+  // On click, not on pointerup: the click that follows would land on whatever tool the opened toolbar puts under
+  // the finger, and switch it (right-click, view only, sound...) without the user knowing.
+  fab.addEventListener('click', () => { if (!dragging) openSheet(); dragging = false; });
 })();
 
 // ---------------------------------------------------------------- home screen
@@ -1267,6 +1357,8 @@ window.addEventListener('hashchange', handleHash);
 detectBridge().then((bridge) => {
   if (!bridge) { $('v-home').classList.add('solo'); return; }
   keyBridge = bridge;
+  clip.setNative(bridge.clip);
+  setSaver(bridge.saveFile);
   const sessionsTab = document.querySelector('.tab[data-tab="sessions"]');
   host = initHost(bridge, {
     onUnread: () => {},

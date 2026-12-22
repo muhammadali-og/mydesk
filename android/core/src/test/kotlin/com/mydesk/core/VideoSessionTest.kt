@@ -99,6 +99,17 @@ class VideoSessionTest {
         assertTrue(c.nextJson("hello").optBoolean("video"))
     }
 
+    @Test fun saysWhyThereIsNoPicture() {
+        val screen = LateScreen().apply { ready = true }
+        val c = connect(FakeVideo(), screen)
+        c.nextJson("hello")
+        screen.ready = false // the phone was locked: Android ended the capture
+        assertTrue(c.nextJson("status").getString("msg").contains("locked"))
+        assertThrows(AssertionError::class.java) { c.nextJson("status", 1000) } // said once
+        screen.ready = true
+        assertEquals("", c.nextJson("status").getString("msg"))
+    }
+
     @Test fun bitrateFollowsQuality() {
         val lo = Session.maxBitrate(1280, 720, 30, 10)
         val hi = Session.maxBitrate(1280, 720, 30, 95)

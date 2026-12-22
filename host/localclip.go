@@ -1,0 +1,192 @@
+package main
+
+// This PC's own clipboard for the MyDesk window, so that copy and paste in a
+// session work with files, folders and the right mouse button too, which a
+// web page alone can't do. Only the process of the signed-in user serves it
+// (the desktop app or service mode's front), never the SYSTEM helper: it
+// reads whatever files the clipboard names.
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"sync"
+)
+
+const localClipChunk = 1 << 20 // largest body of one /data request
+
+type localClip struct {
+	mu    sync.Mutex
+	items []clipItem // as last listed
+	id    int        // of the group being received
+	grp   *clipGroup
+	seq   uint32 // the clipboard when the group began
+	f     *os.File
+}
+
+func (c *localClip) routes(mux *http.ServeMux, wrap func(http.HandlerFunc) http.HandlerFunc) {
+	mux.HandleFunc("GET /ui/api/clip", wrap(c.handleRead))
+	mux.HandleFunc("GET /ui/api/clip/file/{n}", wrap(c.handleFile))
+	mux.HandleFunc("POST /ui/api/clip/text", wrap(c.handleText))
+	mux.HandleFunc("POST /ui/api/clip/begin", wrap(c.handleBegin))
+	mux.HandleFunc("POST /ui/api/clip/{id}/file", wrap(c.receive(c.newFile)))
+	mux.HandleFunc("POST /ui/api/clip/{id}/data", wrap(c.receive(c.data)))
+	mux.HandleFunc("POST /ui/api/clip/{id}/commit", wrap(c.receive(c.commit)))
+}
+
+// handleRead: ?brief=1 gives only the number that changes with every copy.
+func (c *localClip) handleRead(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{"seq": clipSeq()}
+	if r.URL.Query().Get("brief") == "" && !clipConcealed() {
+		text, _ := getClipboardText()
+		out["text"] = text
+		if text == "" {
+			items, tooMany := listClip()
+			c.mu.Lock()
+			c.items = items
+			c.mu.Unlock()
+			out["files"], out["tooMany"] = items, tooMany
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (c *localClip) handleFile(w http.ResponseWriter, r *http.Request) {
+	n, err := strconv.Atoi(r.PathValue("n"))
+	c.mu.Lock()
+	items := c.items
+	c.mu.Unlock()
+	if err != nil || n < 0 || n >= len(items) {
+		writeErr(w, http.StatusNotFound, "no longer on the clipboard")
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if items[n].data != nil {
+		_, _ = w.Write(items[n].data)
+		return
+	}
+	f, err := os.Open(items[n].path)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "cannot open file")
+		return
+	}
+	defer f.Close()
+	_, _ = io.Copy(w, f)
+}
+
+func (c *localClip) handleText(w http.ResponseWriter, r *http.Request) {
+	var body struct{ Text string }
+	r.Body = http.MaxBytesReader(w, r.Body, 8*maxClipboardChars)
+	err := decodeBody(r, &body)
+	if err == nil {
+		err = setClipboardText(body.Text)
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"seq": clipSeq()})
+}
+
+func (c *localClip) handleBegin(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.drop()
+	g, err := newClipGroup()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.id++
+	c.grp, c.seq = g, clipSeq()
+	writeJSON(w, http.StatusOK, map[string]any{"id": c.id})
+}
+
+// drop forgets an unfinished group. Call with mu held.
+func (c *localClip) drop() {
+	if c.f != nil {
+		c.f.Close()
+		c.f = nil
+	}
+	if c.grp != nil {
+		c.grp.drop()
+		c.grp = nil
+	}
+}
+
+// receive runs one step of the group named in the path; an error ends it.
+func (c *localClip) receive(step func(r *http.Request) (map[string]any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, localClipChunk)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.grp == nil || r.PathValue("id") != strconv.Itoa(c.id) {
+			writeErr(w, http.StatusConflict, "replaced by a newer copy")
+			return
+		}
+		out, err := step(r)
+		if err != nil {
+			c.drop()
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+func (c *localClip) newFile(r *http.Request) (map[string]any, error) {
+	if err := c.closeFile(); err != nil {
+		return nil, err
+	}
+	name, err := safeFileName(r.URL.Query().Get("name"))
+	if err != nil {
+		return nil, err
+	}
+	dir, err := subFolder(c.grp.dir, r.URL.Query().Get("sub"))
+	if err != nil {
+		return nil, err
+	}
+	f, p, err := createUnique(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	c.f = f
+	return map[string]any{}, c.grp.add(p)
+}
+
+func (c *localClip) data(r *http.Request) (map[string]any, error) {
+	if c.f == nil {
+		return nil, errors.New("no file")
+	}
+	_, err := io.Copy(c.f, r.Body)
+	return map[string]any{}, err
+}
+
+func (c *localClip) closeFile() error {
+	f := c.f
+	c.f = nil
+	if f == nil {
+		return nil
+	}
+	return f.Close()
+}
+
+// commit puts the group on the clipboard, unless the user copied something
+// else here in the meantime ("kept").
+func (c *localClip) commit(*http.Request) (map[string]any, error) {
+	if err := c.closeFile(); err != nil {
+		return nil, err
+	}
+	if clipSeq() != c.seq {
+		c.drop()
+		return map[string]any{"kept": true}, nil
+	}
+	g := c.grp
+	c.grp = nil
+	if err := g.commit(); err != nil {
+		return nil, err
+	}
+	return map[string]any{"seq": clipSeq()}, nil
+}

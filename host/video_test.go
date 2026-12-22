@@ -3,6 +3,7 @@
 package main
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -45,6 +46,7 @@ func negotiate(t *testing.T, viewer *webrtc.PeerConnection, wantVideo bool) (_ *
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { host.Close() })
+	acceptChannel(host)
 	if err := host.SetRemoteDescription(*viewer.LocalDescription()); err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +62,31 @@ func negotiate(t *testing.T, viewer *webrtc.PeerConnection, wantVideo bool) (_ *
 		t.Fatal(err)
 	}
 	return viewer, v, got
+}
+
+// Extra channels need no sign-in and each one buffers: they end the connection.
+func TestSecondChannelEndsConnection(t *testing.T) {
+	viewer, _, _ := rtcPair(t, false)
+	state := make(chan webrtc.PeerConnectionState, 9)
+	viewer.OnConnectionStateChange(func(s webrtc.PeerConnectionState) { state <- s })
+	want := func(ok ...webrtc.PeerConnectionState) {
+		t.Helper()
+		for late := time.After(15 * time.Second); ; {
+			select {
+			case s := <-state:
+				if slices.Contains(ok, s) {
+					return
+				}
+			case <-late:
+				t.Fatalf("never %v", ok)
+			}
+		}
+	}
+	want(webrtc.PeerConnectionStateConnected)
+	if _, err := viewer.CreateDataChannel("mydesk", nil); err != nil {
+		t.Fatal(err)
+	}
+	want(webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateFailed)
 }
 
 func TestVideoTrackNeedsH264(t *testing.T) {

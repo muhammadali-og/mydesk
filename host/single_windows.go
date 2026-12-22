@@ -17,10 +17,25 @@ var (
 	singleEventName = `Local\MyDesk.App.Show`
 )
 
-// acquireSingleInstance returns true if this is the first instance. In a
-// later instance it asks the first one to show its window and returns false.
+// singleRelease lets another process become the first instance. Only for the
+// very end of this one.
+var singleRelease = func() {}
+
+// appInstanceRunning reports whether a desktop app or front is running for this user.
+func appInstanceRunning() bool {
+	name, _ := syscall.UTF16PtrFromString(singleMutexName)
+	h, err := windows.OpenMutex(windows.SYNCHRONIZE, false, name)
+	if err != nil {
+		return false
+	}
+	windows.CloseHandle(h)
+	return true
+}
+
+// acquireSingleInstance returns true if this is the first instance. A later
+// instance gets false; with show it first asks the running one for its window.
 // The returned function waits for such requests until ctx ends.
-func acquireSingleInstance() (first bool, watch func(ctx context.Context, show func())) {
+func acquireSingleInstance(show bool) (first bool, watch func(ctx context.Context, show func())) {
 	muStr, evStr := singleMutexName, singleEventName
 	if profileName != "" {
 		muStr, evStr = muStr+"."+profileName, evStr+"."+profileName
@@ -37,12 +52,15 @@ func acquireSingleInstance() (first bool, watch func(ctx context.Context, show f
 		return true, func(context.Context, func()) {}
 	}
 	if err == windows.ERROR_ALREADY_EXISTS {
-		_ = windows.SetEvent(ev)
+		if show {
+			_ = windows.SetEvent(ev)
+		}
 		windows.CloseHandle(ev)
 		windows.CloseHandle(mu)
 		return false, nil
 	}
-	// handles stay open for the life of the process
+	singleRelease = func() { windows.CloseHandle(mu); windows.CloseHandle(ev) }
+	// handles stay open for the life of the process, or until singleRelease
 	return true, func(ctx context.Context, show func()) {
 		for ctx.Err() == nil {
 			r, _ := windows.WaitForSingleObject(ev, 500)

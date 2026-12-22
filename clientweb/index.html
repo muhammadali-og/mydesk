@@ -5,7 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss: ws:; worker-src 'self'; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'">
 <title>MyDesk</title>
 <meta name="description" content="Reach your own PCs and phones from anywhere, encrypted and directly, without a server in between.">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#091328">
 <meta name="color-scheme" content="dark">
 <link rel="manifest" href="manifest.webmanifest">
@@ -138,6 +138,7 @@
         <h1 class="view-title">Sessions</h1>
         <p id="noSessions" class="empty-big">Nobody is connected to this device.</p>
         <div id="sessList" class="sess-list"></div>
+        <div id="trustLine" class="trust-line" hidden><span id="trustLineTxt"></span><button id="trustManage" type="button" class="btn small">Manage</button></div>
         <section id="chatCard" class="card" aria-labelledby="chatTitle" hidden>
           <h2 id="chatTitle">Chat</h2>
           <div id="hostChatLog" class="chatlog" role="log" aria-live="polite"></div>
@@ -206,7 +207,7 @@
             <label class="lbl" for="hsIdle">End a session when nothing happens for</label>
             <select id="hsIdle"></select>
           </div>
-          <p id="hsService" class="note" hidden>MyDesk runs as a Windows service on this PC. An administrator manages these settings with <code>mydesk -machine</code>: <code>-set-password</code>, <code>-totp on</code>, <code>-idle-minutes 15</code>, <code>-lock-on-end on</code>, <code>-sound off</code>.</p>
+          <p id="hsService" class="note" hidden>MyDesk runs as a Windows service on this PC. <span id="hsServiceAsk" hidden>Windows asks for administrator approval when you change a setting.</span><span id="hsServiceCli">An administrator manages these settings with <code>mydesk -machine</code>: <code>-set-password</code>, <code>-totp on</code>, <code>-idle-minutes 15</code>, <code>-lock-on-end on</code>, <code>-sound off</code>.</span></p>
           <div id="smRow" class="svc-mode" hidden>
             <h3>Service mode</h3>
             <p id="smText" class="note"></p>
@@ -261,7 +262,7 @@
             <button id="tdClear" type="button" class="btn small danger" hidden>Remove all</button>
           </div>
           <p class="note">Trusted devices connect without anyone accepting and without the password. Only trust devices you own.</p>
-          <p id="tdManaged" class="note" hidden>Service mode: an administrator changes these settings with <code>mydesk -machine -trust on|off</code> and <code>-trust-remember on|off</code>. Removing devices always works here.</p>
+          <p id="tdManaged" class="note" hidden>Service mode: an administrator changes these settings with <code>mydesk -machine -trust on|off</code> and <code>-trust-remember on|off</code>. Removing a device or giving it less time always works here.</p>
           <label class="switch-row">
             <span class="switch-text"><b>Allow trusted devices to connect without asking</b><small>Off keeps the list but refuses every trusted device.</small></span>
             <input id="tdEnabled" type="checkbox" role="switch">
@@ -430,6 +431,7 @@
     <span class="spin" aria-hidden="true"></span><span id="reconnTxt">Connection lost. Reconnecting…</span>
     <button id="reconnCancel" type="button" class="btn">Cancel</button>
   </div>
+  <div id="armed" hidden><span id="armedTxt" role="status"></span><button id="armedOff" type="button" class="btn">Cancel</button></div>
   <button id="fab" type="button" aria-label="Open toolbar"><span></span><span></span><span></span><i id="fabDot" hidden></i></button>
 
   <div id="sheet" hidden>
@@ -442,20 +444,29 @@
     <div id="status" class="status">Connecting…</div>
     <div id="tools" class="tools"></div>
 
+    <section id="p-input" class="panel" hidden>
+      <div class="choices" id="inputRow" role="group" aria-label="Input"></div>
+      <p class="note">In both: tap with two fingers for a right-click, slide two fingers to scroll, pinch to zoom, tap with three fingers for the keyboard.</p>
+    </section>
+
+    <section id="p-rotate" class="panel" hidden>
+      <div class="choices" id="rotateRow" role="group" aria-label="Rotation"></div>
+    </section>
+
     <section id="p-quality" class="panel" hidden>
-      <div class="row" id="qualityRow"></div>
-      <p class="note">Until you choose one, the other device’s own setting is used.</p>
+      <div class="choices" id="qualityRow" role="group" aria-label="Quality"></div>
+      <p class="note">Remembered on this device.</p>
     </section>
 
     <section id="p-monitor" class="panel" hidden>
-      <div class="row" id="monitorRow"></div>
+      <div class="choices" id="monitorRow" role="group" aria-label="Monitor"></div>
     </section>
 
     <section id="p-keys" class="panel" hidden>
       <div class="row" id="modRow"></div>
       <div class="row" id="keyRow1"></div>
       <div class="row" id="keyRow2"></div>
-      <div class="row"><button type="button" id="fnToggle" class="btn small">F1 to F12</button></div>
+      <div class="row"><button type="button" id="fnToggle" class="btn small" aria-expanded="false">F1 to F12</button></div>
       <div class="row" id="fnRow" hidden></div>
       <div class="row" id="shortRow"></div>
     </section>
@@ -477,7 +488,7 @@
 
     <section id="p-clip" class="panel" hidden>
       <label class="switch-row">
-        <span class="switch-text"><b>Copy and paste between devices</b><small>Ctrl+C there also copies here, and Ctrl+V pastes what you copied here, pictures and files included.</small></span>
+        <span class="switch-text"><b>Copy and paste between devices</b><small>What you copy there can be pasted here, and the other way round: text, pictures, files and folders.</small></span>
         <input id="clipAuto" type="checkbox" role="switch">
         <span class="switch" aria-hidden="true"></span>
       </label>

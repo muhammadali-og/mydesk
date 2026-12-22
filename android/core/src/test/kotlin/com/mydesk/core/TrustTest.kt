@@ -101,6 +101,15 @@ class TrustStoreTest {
         assertNotNull(ts.byKey(forever.key))
     }
 
+    @Test fun retimeChangesOnlyTheExpiry() {
+        val e = ts.grant(TestDeviceKey().identity(), "a", Perm.VIEW, TrustStore.FOREVER, "interactive")
+        now += 1000
+        assertEquals(e.copy(until = now + 7 * 86_400), ts.retime(e.key, 7))
+        assertEquals(now + 7 * 86_400, TrustStore(kv) { now }.byKey(e.key)!!.until)
+        assertEquals(0L, ts.retime(e.key, TrustStore.FOREVER)!!.until)
+        assertNull(ts.retime("00000000000000aa", 7))
+    }
+
     @Test fun expiredEntriesDroppedOnLoad() {
         ts.grant(TestDeviceKey().identity(), "a", Perm.FULL, 1, "interactive")
         val keep = ts.grant(TestDeviceKey().identity(), "b", Perm.FULL, 30, "interactive")

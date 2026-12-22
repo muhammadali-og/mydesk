@@ -21,3 +21,6 @@ installer/Output/
 
 # Hallmark design records
 .hallmark/
+
+# AnyDesk builds for study only; not ours to publish
+anydesk sources/

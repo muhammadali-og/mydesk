@@ -29,6 +29,7 @@ var (
 	pSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	pSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
 	pOpenClipboard                 = user32.NewProc("OpenClipboard")
+	pGetClipboardSequenceNumber    = user32.NewProc("GetClipboardSequenceNumber")
 	pCloseClipboard                = user32.NewProc("CloseClipboard")
 	pEmptyClipboard                = user32.NewProc("EmptyClipboard")
 	pGetClipboardData              = user32.NewProc("GetClipboardData")

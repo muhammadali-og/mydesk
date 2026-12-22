@@ -3,7 +3,7 @@ package main
 // WebRTC video track for the screen (docs/PROTOCOL_P2P.md, "Video track").
 // A viewer that offers a recvonly video m-line gets the screen as H.264 on
 // that track instead of JPEG tiles on the data channel. Send-side bandwidth
-// estimation (GCC over transport-cc) steers the encoder's bitrate. The track's
+// estimation (netrate.go, over transport-cc) steers the encoder's bitrate. The track's
 // DTLS fingerprints travel in the MDP-encrypted offer/answer, so SRTP is as
 // end-to-end authenticated as the data channel.
 
@@ -15,7 +15,6 @@ import (
 
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/cc"
-	"github.com/pion/interceptor/pkg/gcc"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
@@ -31,8 +30,8 @@ const (
 
 const (
 	videoMinBitrate   = 150_000
-	videoMaxBitrate   = 12_000_000
-	videoStartBitrate = 1_500_000
+	videoMaxBitrate   = 20_000_000
+	videoStartBitrate = 4_000_000
 	videoHeartbeat    = time.Second // resend the (unchanged) screen this often
 	videoMTU          = 1200        // RTP packet size, as pion's own tracks use
 	videoMaxFails     = 5           // encoder errors in a row before falling back to JPEG
@@ -67,15 +66,14 @@ type videoTrack struct {
 
 // newRTCPeer creates a peer connection whose API carries send-side bandwidth
 // estimation; estimate returns the connection's estimator once it exists.
-func newRTCPeer(conf webrtc.Configuration) (*webrtc.PeerConnection, func() cc.BandwidthEstimator, error) {
+func newRTCPeer(conf webrtc.Configuration, opts ...func(*webrtc.API)) (*webrtc.PeerConnection, func() cc.BandwidthEstimator, error) {
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterDefaultCodecs(); err != nil {
 		return nil, nil, err
 	}
 	reg := &interceptor.Registry{}
 	ctrl, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
-		return gcc.NewSendSideBWE(gcc.SendSideBWEInitialBitrate(videoStartBitrate),
-			gcc.SendSideBWEMinBitrate(videoMinBitrate), gcc.SendSideBWEMaxBitrate(videoMaxBitrate))
+		return newLinkRate(), nil
 	})
 	if err != nil {
 		return nil, nil, err
@@ -89,7 +87,7 @@ func newRTCPeer(conf webrtc.Configuration) (*webrtc.PeerConnection, func() cc.Ba
 	if err := webrtc.RegisterDefaultInterceptors(m, reg); err != nil {
 		return nil, nil, err
 	}
-	pc, err := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(reg)).NewPeerConnection(conf)
+	pc, err := webrtc.NewAPI(append(opts, webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(reg))...).NewPeerConnection(conf)
 	if err != nil {
 		return nil, nil, err
 	}
