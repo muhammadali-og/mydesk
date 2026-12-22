@@ -498,6 +498,9 @@ export function initHost(bridge, hooks) {
     $('hsAutoRow').hidden = !(isDesktop && typeof bridge.setAutostart === 'function');
     if (document.activeElement !== auto) auto.checked = vm.platform.autostart;
     auto.disabled = locked && !vm.platform.has.includes('autostart');
+    $('hsAudioRow').hidden = vm.audio === null;
+    if (document.activeElement !== $('hsAudio')) $('hsAudio').checked = !!vm.audio;
+    $('hsAudio').disabled = locked;
     $('hsLockRow').hidden = vm.lockOnEnd === null;
     if (document.activeElement !== $('hsLock')) $('hsLock').checked = !!vm.lockOnEnd;
     $('hsLock').disabled = locked;
@@ -555,6 +558,8 @@ export function initHost(bridge, hooks) {
   fillSelect($('hsIdle'), IDLE_CHOICES, 0);
   $('hsIdle').addEventListener('change', (e) => run(() => bridge.saveSettings({ idle_minutes: Number(e.target.value) }), 'Saved'));
   $('hsLock').addEventListener('change', (e) => run(() => bridge.saveSettings({ lock_on_end: e.target.checked })));
+
+  $('hsAudio').addEventListener('change', (e) => run(() => bridge.saveSettings({ audio: e.target.checked })));
 
   // Two-step codes. The secret and the backup codes only exist in this panel, until it is closed.
   let tfStep = '';                                   // '' | 'setup' | 'backup'

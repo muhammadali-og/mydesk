@@ -64,6 +64,8 @@ type server struct {
 	resume  *resumeStore    // session-resume tickets (resume.go)
 	devFail *failLogLimiter // failed device auths are logged once a minute per address (trust.go)
 
+	captureAudio func(ctx context.Context, push func(pcm []byte) error) error // this PC's sound (tests replace it)
+
 	lockPC   func()        // locks Windows (tests replace it)
 	idleTick time.Duration // how often sessions check the idle timeout
 
@@ -83,6 +85,7 @@ func newServer(auth *authManager, opts options, logger *log.Logger) *server {
 	}
 	s := &server{auth: auth, opts: opts, hostname: h, logger: logger, ident: id, sessions: map[string]*session{},
 		resume: newResumeStore(), devFail: newFailLogLimiter(deviceLogGap), guessLog: newFailLogLimiter(guessNoticeGap)}
+	s.captureAudio = captureAudio
 	s.idleTick, s.lockPC = 5*time.Second, func() { onInputDesktop(lockWorkstation) }
 	auth.onSecurityChange = s.resume.clear
 	auth.onTrustChange = s.trustChangedHook

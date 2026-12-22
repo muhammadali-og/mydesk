@@ -79,6 +79,17 @@ A viewer that can decode video adds a `recvonly` video transceiver to its offer.
 * **Security:** the track is DTLS-SRTP encrypted. Its DTLS fingerprints are in the offer and answer, which travel inside the MDP-encrypted, host-signed channel, so the track is end-to-end authenticated like the data channel.
 * **Service mode:** the desktop helper encodes and sends each access unit to the service over the pipe (inner type `0x7e`: one Annex B access unit). The service writes it to the track and, every 100 ms when something changed, reports the track's feedback (`0x7f`: key-frame flag, 4-byte LE bitrate). Both types exist only on the pipe; the service drops them if a client sends them.
 
+### Audio track (the device's sound as Opus)
+A viewer that can play sound also adds a `recvonly` audio transceiver. A host that can capture its sound answers with a `sendonly` Opus track (48 kHz, stereo) and says so in `hello`: `"audio": true`. The track stays silent until the viewer sends `{"t":"audio","on":true}`; `"on":false` stops the capture again. Every new connection, also a resumed one, starts with sound off.
+* **Off for everyone:** "Share this device's sound" in the host's Settings (default on). Then `hello` has no `audio`, and a running track stops at the next captured block.
+* **Windows:** WASAPI loopback of the default speakers, followed when they change; Opus at 96 kbit/s in 20 ms packets. Nothing is sent while the PC is silent. The RTP timestamp jumps ahead by the pause and the next packet has the marker bit.
+* **Service mode:** the helper captures and encodes, and hands packets to the service as pipe type `0x7d` (4-byte LE timestamp, then the Opus packet), dropped like `0x7e` if a client sends it.
+* **Stereo:** browsers decode received Opus as mono unless their own description says `stereo=1`, so the viewer adds it to its offer.
+* **Security:** as for the video track.
+
+### Records that don't open while signalling
+Anyone can publish to a public broker's topic. While the pipe is still MQTT, a record that fails to decrypt is skipped, on both sides, instead of ending the attempt. On the data channel it still ends the session. The viewer checks the host's signature before the slow ID derivation and skips that derivation for a key it has pinned, so a flood of forged `HELLO_H` costs little; it looks at up to 40 candidates per attempt.
+
 ## 6. What third parties can see
 * **Brokers:** which IDs are online (presence), that someone knocked on an ID, the HELLO messages (ephemeral keys, host public key and device name), and the sizes and timing of the two sealed signaling messages. Never screen content, input, files or passwords.
 * **STUN servers:** the public IP addresses of the two peers.

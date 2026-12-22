@@ -82,6 +82,8 @@ type transport interface {
 	// VideoFeedback: did the receiver ask for a key frame since the last
 	// call, and its estimated bandwidth in bits/s (0 = not known yet).
 	VideoFeedback() (key bool, bitrate int)
+	// SendAudio sends one 20 ms Opus packet on the WebRTC audio track (audio.go).
+	SendAudio(ctx context.Context, ts uint32, pkt []byte) error
 	Close()
 }
 
@@ -113,6 +115,9 @@ func (t wsTransport) SendFrame(ctx context.Context, f []byte) error {
 
 func (t wsTransport) SendVideo(context.Context, []byte) error { return errNoVideo }
 func (t wsTransport) VideoFeedback() (bool, int)              { return false, 0 }
+func (t wsTransport) SendAudio(context.Context, uint32, []byte) error {
+	return errNoAudio
+}
 func (t wsTransport) SendChunk(context.Context, uint32, []byte) error {
 	return errors.New("file chunks are not supported on the LAN transport")
 }
@@ -146,6 +151,12 @@ func (t mdpTransport) VideoFeedback() (bool, int) {
 	}
 	return t.ch.video.feedback()
 }
+func (t mdpTransport) SendAudio(_ context.Context, ts uint32, pkt []byte) error {
+	if t.ch.audio == nil {
+		return errNoAudio
+	}
+	return t.ch.audio.writeAudio(ts, pkt)
+}
 func (t mdpTransport) Close() { t.ch.pipe.Close() }
 
 // ---------- session ----------
@@ -157,6 +168,7 @@ type sessionInfo struct {
 	Perm  perms
 	Mode  string      `json:"mode,omitempty"`  // how it signed in: password, interactive, trusted, resume ("" on the LAN page)
 	Video bool        `json:"video,omitempty"` // the connection carries a WebRTC video track for the screen
+	Audio bool        `json:"audio,omitempty"` // ... and one for its sound
 	link  *resumeLink // resume ticket issued for this session; nil when not offered
 
 	// Service mode: the verified device as the pipe's session-open message
@@ -195,6 +207,10 @@ type session struct {
 	normal   atomic.Bool  // ended on purpose (bye, host user): the resume ticket dies with it
 	byHost   atomic.Bool  // ended by the person at the PC
 	active   atomic.Int64 // unix time of the viewer's last activity (idle timeout)
+
+	audioMu   sync.Mutex
+	audioStop context.CancelFunc // sound is being sent
+	audioDone chan struct{}      // closed when the last sender finished
 
 	trustMu   sync.Mutex // serializes trust updates to the viewer (pushTrust)
 	pvMu      sync.Mutex // orders privacy on/off against permission changes and the session's end
@@ -458,7 +474,7 @@ var inputMsgs = map[string]bool{
 }
 
 func (ss *session) handle(m *clientMsg) {
-	if m.T != "ack" && m.T != "refresh" && m.T != "novideo" { // those come from the viewer app, not its user
+	if m.T != "ack" && m.T != "refresh" && m.T != "novideo" && m.T != "audio" { // those come from the viewer app, not its user
 		ss.touch()
 	}
 	switch m.T {
@@ -497,6 +513,9 @@ func (ss *session) handle(m *clientMsg) {
 		return
 	case "novideo": // the viewer got no picture from the video track
 		ss.videoOff()
+		return
+	case "audio":
+		ss.setAudio(m.On)
 		return
 	case "bye":
 		ss.revokeGrant()
@@ -827,7 +846,7 @@ func (ss *session) captureLoop() {
 		ss.sendJSON(map[string]any{
 			"t": "hello", "host": ss.srv.deviceName(), "monitors": mons, "monitor": st.Monitor,
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
-			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "restart": ss.srv.restart != nil, "privacy": privacySupported(),
+			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.restart != nil, "privacy": privacySupported(),
 		})
 		return nil
 	}
