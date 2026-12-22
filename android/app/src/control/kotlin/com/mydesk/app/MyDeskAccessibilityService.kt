@@ -117,6 +117,9 @@ class MyDeskAccessibilityService : AccessibilityService() {
     }
 }
 
+/** The standard APK has false (src/standard). */
+const val CONTROLLABLE = true
+
 /** InputSink backed by the accessibility service. Coordinates arrive in ScreenSource pixels. */
 class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
     private val main = Handler(Looper.getMainLooper())

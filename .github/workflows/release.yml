@@ -51,7 +51,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'APK build failed' }
           Pop-Location
           Remove-Item $ks
-          Copy-Item android\app\build\outputs\apk\release\app-release.apk "dist\MyDesk-$($env:GITHUB_REF_NAME.TrimStart('v')).apk"
+          $v = $env:GITHUB_REF_NAME.TrimStart('v')
+          $apk = 'android\app\build\outputs\apk'
+          Copy-Item $apk\standard\release\app-standard-release.apk "dist\MyDesk-$v.apk"
+          Copy-Item $apk\control\release\app-control-release.apk "dist\MyDesk-$v-phone-control.apk"
       - name: Publish release
         shell: pwsh
         env:
@@ -60,4 +63,15 @@ jobs:
           $setup = Get-ChildItem installer\Output\MyDesk-Setup-*.exe | Select-Object -First 1
           if (-not $setup) { throw 'installer was not built' }
           $files = @($setup.FullName) + (Get-ChildItem dist -File | Where-Object { $_.Name -match '^(mydesk|MyDesk)' } | ForEach-Object FullName)
-          gh release create $env:GITHUB_REF_NAME @files --generate-notes --title "MyDesk $($env:GITHUB_REF_NAME.TrimStart('v'))"
+          $v = $env:GITHUB_REF_NAME.TrimStart('v')
+          $notes = @"
+          | You have | Download |
+          |---|---|
+          | A Windows PC | **MyDesk-Setup-$v.exe** |
+          | An Android phone | **MyDesk-$v.apk** |
+          | An Android phone that others should be able to *control* (not only see) | MyDesk-$v-phone-control.apk. Google Play Protect blocks it in many countries: [what to do](https://github.com/muhammadali-og/mydesk#control-this-phone) |
+          | An iPhone, or nothing to install | [the web app](https://muhammadali-og.github.io/mydesk/) |
+
+          The other files are for special uses (portable exe, console, relay server).
+          "@
+          gh release create $env:GITHUB_REF_NAME @files --notes $notes --generate-notes --title "MyDesk $v"

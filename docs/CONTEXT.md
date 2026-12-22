@@ -5,7 +5,7 @@ Last updated 2026-12-22. Purpose: let a fresh session (after compaction) continu
 ## What MyDesk is
 The user's own AnyDesk-style remote desktop, **free and serverless**. Devices find each other by a **10-digit ID** through free public MQTT brokers, then connect **directly with WebRTC**. Everything is **end-to-end encrypted** (MDP). Repo: https://github.com/muhammadali-og/mydesk (public, branch `main`). Web app: https://muhammadali-og.github.io/mydesk/ (GitHub Pages; `.github/workflows/pages.yml` publishes `clientweb/` on push).
 
-Status (2026-12-22): **v3.4.0** (Windows installer + exes, signed Android APK, relay servers) at https://github.com/muhammadali-og/mydesk/releases. It fixes the owner's two bug lists of 2026-12-22: see the newest progress-log entry, which also says what still needs a real device. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner to apply at SignPath). Next: the "Not tested" list, the open security follow-ups in `docs/ROADMAP.md`, then the look of the app (the owner wants that after everything works).
+Status (2026-12-22): **v3.4.1** (Windows installer + exes, two signed Android APKs, relay servers) at https://github.com/muhammadali-og/mydesk/releases. It fixes the owner's two bug lists of 2026-12-22: see the newest progress-log entry, which also says what still needs a real device. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner to apply at SignPath). Next: the "Not tested" list, the open security follow-ups in `docs/ROADMAP.md`, then the look of the app (the owner wants that after everything works).
 
 ## Components and key files
 | Area | Path | Notes |
@@ -44,7 +44,7 @@ Status (2026-12-22): **v3.4.0** (Windows installer + exes, signed Android APK, r
   * **Always** set `JAVA_TOOL_OPTIONS=-Djdk.net.unixdomain.tmpdir=C:\Android\tmp`, otherwise the JDK fails with "Unable to establish loopback connection" because the temp path has a space.
   * SDK: `C:\Android\SDK`; adb at `C:\Android\SDK\platform-tools\adb.exe`.
   * Build: from PowerShell `Push-Location D:\REA\mydesk\android; [Environment]::CurrentDirectory='D:\REA\mydesk\android'; & .\gradlew.bat :core:test -PskipLive :app:assembleDebug`. `cmd /c` starts in the wrong folder.
-  * APK: `android\app\build\outputs\apk\debug\app-debug.apk`.
+  * APK: `android\app\build\outputs\apk\standard\debug\app-standard-debug.apk` (and `control`).
   * Install: `adb install -r <apk>`.
 * **JS tests:** `cd clientweb; node p2p.test.mjs; node ui.test.mjs`.
 * **REA:**
@@ -89,6 +89,12 @@ Status (2026-12-22): **v3.4.0** (Windows installer + exes, signed Android APK, r
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-22 (night), v3.4.1: an APK that friends can install:**
+  * **Report:** Play Protect said "App blocked to protect your device" on the phones of the owner and a friend (Android 11 and 12), from every file manager and WhatsApp.
+  * **Cause:** Google's rule, not the signature or the Android version: in selected countries a downloaded app that declares an accessibility service, SMS access or a notification listener is refused (https://developers.google.com/android/play-protect/warning-dev-guidance). The dialog text is word for word the one on that page.
+  * **Fix:** two product flavours of the same app and key. `standard` (`MyDesk-x.y.z.apk`) has no accessibility service, neither in the manifest nor in the code; `control` (`MyDesk-x.y.z-phone-control.apk`) is the app as before. `CONTROLLABLE` tells the page which one it is. Sources in `android/app/src/standard` and `src/control`.
+  * **Build paths:** `outputs/apk/<flavour>/<type>/app-<flavour>-<type>.apk`; lint is `:app:lintStandardDebug`.
+  * **Not tested:** Play Protect itself. It depends on the country and can't be reproduced on the emulator: the friend's phone is the real test.
 * **2026-12-22 (evening), v3.4.0: sharp picture, one pointer, real full screen:**
   * **What the owner reported** (their main PC controls this laptop, installed 3.3.0, service mode), **and what was done:**
     | Report | Cause | Fix |
