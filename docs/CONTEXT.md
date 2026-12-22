@@ -89,6 +89,36 @@ Status (2026-12-21): **v3.1.0 released** (Windows installer + exes, signed Andro
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-21 (later), after v3.1.0: remote shortcuts, security review, feature tour:**
+  * **Win+V opened the viewer PC's own clipboard (user report).** Windows acts on Win, Alt+Tab, Alt/Ctrl+Esc before any window. Fix:
+    * `host/keyhook_windows.go`: a low-level keyboard hook. While the viewer says its session has the keyboard (`POST /ui/api/keycapture`, sent on stage focus and blur, not in view-only) **and** a window whose title starts with "MyDesk" is in front, it swallows those keys and re-sends them as F24/F23/F22. `viewer.js` maps them back to Meta/Tab/Escape.
+    * Works in the Wails window and in the service-mode Edge app window (the helper serves that window's API). In a plain browser, fullscreen now calls `navigator.keyboard.lock()`.
+    * Unit-tested only: injected keys are ignored by design, so it **needs a real-keyboard test**.
+    * Not covered: Alt+F4 still closes the local window.
+  * **Security review (Opus, whole repo).**
+    * Nothing critical. Fixed: network/UNC paths in remote Files, stuck keys after a session ends, the password hash encrypted at rest (`pass_hash_dpapi`, migrated on start), secrets scoped to the APK step.
+    * The rest is listed under ROADMAP "Security follow-ups (2026-12-21)".
+  * **Live tour.**
+    * PC→PC, browser viewer → `-profile pcb` host:
+      * password sign-in after the hash migration;
+      * H.264;
+      * folder browsing;
+      * 3 MB upload and download, byte-identical;
+      * Files permission removed mid-session (the button hides);
+      * viewer Disconnect;
+      * Request access → Reject;
+      * lockout after 5 wrong passwords ("Too many failed attempts. Try again in 5 min.");
+      * keycapture API (401 without the token).
+    * PC→phone with the Go dialer:
+      * Accept, full control;
+      * MediaProjection Start;
+      * frames;
+      * clipboard set and read back;
+      * chat;
+      * remote Home (the launcher came to the front).
+    * `TestP2PDialDevice` with `MYDESK_DIAL_FULL=1` repeats these.
+  * **Not live-tested** (the test host is this laptop, so they'd hit the user's real screen and clipboard): PC keyboard and mouse, PC clipboard, privacy, restart.
+  * The notification's Accept button collapsed before an adb tap reached it. Still untested by hand.
 * **2026-12-21, v3.1.0 (second laptop): roadmap tier 1 finished, merged and released:**
   * **Merged into `main`:**
     * #1 H.264 video track on Windows (Media Foundation, GCC bandwidth estimation, JPEG fallback).

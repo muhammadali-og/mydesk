@@ -15,8 +15,8 @@ jobs:
     env:
       # The APK is signed with the project's release key (repo secrets). Without them it is skipped:
       # an APK signed with a throwaway key could not update the installed app.
-      ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-      MYDESK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      # Only this flag is job-wide; the key itself reaches the APK step alone.
+      HAS_ANDROID_KEY: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -37,8 +37,11 @@ jobs:
         shell: pwsh
         run: scripts\build.ps1 -SkipTests   # tests run on every change, not on the release
       - name: Build Android APK
-        if: env.ANDROID_KEYSTORE_B64 != ''
+        if: env.HAS_ANDROID_KEY == 'true'
         shell: pwsh
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          MYDESK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           $ks = Join-Path $env:RUNNER_TEMP 'release.jks'
           [IO.File]::WriteAllBytes($ks, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_B64))

@@ -117,6 +117,7 @@ func (u *localUI) routes() http.Handler {
 	mux.HandleFunc("POST /ui/api/password", u.api(u.handlePassword))
 	mux.HandleFunc("POST /ui/api/settings", u.api(u.handleSettings))
 	mux.HandleFunc("POST /ui/api/autostart", u.api(u.handleAutostart))
+	mux.HandleFunc("POST /ui/api/keycapture", u.api(u.handleKeyCapture))
 	mux.HandleFunc("POST /ui/api/service", u.api(u.handleServiceMode))
 	mux.HandleFunc("POST /ui/api/open", u.api(u.handleOpen))
 	mux.HandleFunc("POST /ui/api/update/open", u.api(u.handleUpdateOpen))
@@ -488,6 +489,18 @@ func (u *localUI) handleAutostart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "autostart": autostartEnabled()})
+}
+
+// handleKeyCapture: the viewer's session has (or lost) the keyboard, so Win and
+// Alt+Tab style shortcuts go to the remote PC (see keyhook_windows.go).
+func (u *localUI) handleKeyCapture(w http.ResponseWriter, r *http.Request) {
+	var body struct{ On *bool }
+	if decodeBody(r, &body) != nil || body.On == nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	setKeyCapture(*body.On)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (u *localUI) handleChatGet(w http.ResponseWriter, r *http.Request) {
