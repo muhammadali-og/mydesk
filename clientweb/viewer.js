@@ -11,7 +11,7 @@ const ctx = canvas.getContext('2d', { alpha: false });
 export { canvas };
 
 let sender = () => false;
-const hooks = { renderTools() {}, onStatus() {}, onRestart() {} };
+const hooks = { renderTools() {}, onStatus() {}, onRestart() {}, keyCapture() {} };
 let restartBtn = null;   // shown when the host offers restart (service mode: it comes back on its own)
 export function setSender(fn) { sender = fn; }
 export function setHooks(h) { Object.assign(hooks, h); }
@@ -95,10 +95,12 @@ const sendInput = (o) => (isViewOnly() ? false : sender(o));
 export function setPermInput(b) {
   permInput = !!b;
   if (!permInput) { releaseHeld(); clearMods(); }
+  syncKeyCapture();
 }
 export function setUserViewOnly(b) {
   userViewOnly = !!b;
   if (userViewOnly) { releaseHeld(); clearMods(); }
+  syncKeyCapture();
 }
 export function toggleMode() {
   inputMode = inputMode === 'touch' ? 'trackpad' : 'touch';
@@ -125,6 +127,7 @@ export function reset() {
   if (document.activeElement === kbd) kbd.blur();
   clearMods();
   layout();
+  syncKeyCapture();
 }
 
 let wantMonitor = null;            // monitor to restore after a resumed session
@@ -555,7 +558,17 @@ stage.addEventListener('wheel', (e) => {
   wheel(e.deltaX * unit * 1.2, e.deltaY * unit * 1.2);
 }, { passive: false });
 
-const norm = (k) => (k.length === 1 && /[A-Z]/.test(k) ? k.toLowerCase() : k);
+// The Windows app re-sends Win, Alt+Tab's Tab and Ctrl/Alt+Esc's Esc as F24/F23/F22,
+// keys Windows ignores, so they reach the remote PC (host/keyhook_windows.go).
+const STAND_IN = { F22: 'Escape', F23: 'Tab', F24: 'Meta' };
+const norm = (k) => STAND_IN[k] || (k.length === 1 && /[A-Z]/.test(k) ? k.toLowerCase() : k);
+let keyCaptured = false;
+function syncKeyCapture() {
+  const on = document.activeElement === stage && !isViewOnly();
+  if (on !== keyCaptured) { keyCaptured = on; hooks.keyCapture(on); }
+}
+stage.addEventListener('focus', syncKeyCapture);
+stage.addEventListener('blur', syncKeyCapture);
 stage.addEventListener('keydown', (e) => {
   if (e.key === 'Unidentified' || e.key === 'Dead' || e.key === 'Process') return;
   e.preventDefault();

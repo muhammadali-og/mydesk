@@ -254,6 +254,7 @@ export function desktopBridge(fetchFn) {
     setAutostart: (on) => api('POST', '/autostart', { on: !!on }),
     setServiceMode: (on) => api('POST', '/service', { on: !!on }),
     clearHistory: () => api('POST', '/history/clear', {}),
+    setKeyCapture: (on) => api('POST', '/keycapture', { on: !!on }),
     openUpdate: () => api('POST', '/update/open', {}),   // the host opens the release page itself; the window never navigates
   };
 }

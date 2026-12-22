@@ -16,9 +16,10 @@ const pbkdf2Iterations = 210_000
 
 // Config is persisted to %AppData%\MyDesk\config.json.
 type Config struct {
-	PassHash []byte `json:"pass_hash"`
-	Salt     []byte `json:"salt"`
-	Iter     int    `json:"iter"`
+	PassHash   []byte `json:"pass_hash,omitempty"`       // on disk only from before v3.1.1 (see save)
+	PassHashDP []byte `json:"pass_hash_dpapi,omitempty"` // the same, DPAPI-encrypted: the hash alone is enough to sign in
+	Salt       []byte `json:"salt"`
+	Iter       int    `json:"iter"`
 
 	// v2: network identity and rendezvous server
 	IdentityKey   []byte `json:"identity_key,omitempty"`       // PKCS#8 ECDSA P-256; on disk only from before v3.1 (see save)
@@ -46,8 +47,9 @@ type Config struct {
 
 	NoUpdateCheck bool `json:"no_update_check,omitempty"` // "Check for updates" switched off (default on); update.go
 
-	path   string
-	keyErr error // the encrypted identity key can't be decrypted by this account (IdentityKey is empty)
+	path      string
+	passPlain bool  // pass_hash was read in plain text: the next save encrypts it
+	keyErr    error // the encrypted identity key can't be decrypted by this account (IdentityKey is empty)
 }
 
 // identityKeyReady reports whether IdentityKey can be used; with an error the
@@ -91,6 +93,17 @@ func loadConfig(dir string) (*Config, error) {
 	if len(c.IdentityKeyDP) > 0 {
 		c.IdentityKey, c.keyErr = unprotectSecret(c.IdentityKeyDP)
 	}
+	c.passPlain = len(c.PassHash) > 0
+	if len(c.PassHashDP) > 0 {
+		// Another account's or PC's hash can't be used here: no password then
+		// (unattended access off) until one is set again.
+		if h, err := unprotectSecret(c.PassHashDP); err == nil {
+			c.PassHash = h
+		} else {
+			c.PassHash, c.Salt, c.Iter = nil, nil, 0
+		}
+		c.PassHashDP = nil
+	}
 	c.Trusted = liveTrusted(c.Trusted, time.Now().Unix()) // expiry is wall clock: drop what ran out while we were off
 	return c, nil
 }
@@ -103,6 +116,13 @@ func (c *Config) save() error {
 			return errors.New("encrypt the device key: " + err.Error())
 		}
 		out.IdentityKey, out.IdentityKeyDP = nil, blob
+	}
+	if len(c.PassHash) > 0 {
+		blob, err := protectSecret(c.PassHash, isMachineConfig(c.path))
+		if err != nil {
+			return errors.New("encrypt the password hash: " + err.Error())
+		}
+		out.PassHash, out.PassHashDP = nil, blob
 	}
 	data, err := json.MarshalIndent(&out, "", "  ")
 	if err != nil {
