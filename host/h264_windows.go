@@ -65,6 +65,7 @@ var (
 	mfVideoFormatNV12    = mustGUID("{3231564e-0000-0010-8000-00aa00389b71}")
 
 	codecAPIRateControlMode = mustGUID("{1c0608e9-370c-4710-8a58-cb6181c42423}")
+	codecAPIEncodeQP        = mustGUID("{2cb5696b-23fb-4ce1-a0f9-ef5b90fd55ca}")
 	codecAPIMeanBitRate     = mustGUID("{f7222374-2144-4815-b550-a37f8e12ee52}")
 	codecAPILowLatencyMode  = mustGUID("{9c27891a-ed7a-40e1-88e8-b22727a024ee}")
 	codecAPIGOPSize         = mustGUID("{95f31b26-95a4-41aa-9303-246a7fc6eef1}")
@@ -91,9 +92,11 @@ const (
 	meTransformOut   = 602        // METransformHaveOutput
 
 	vtUI4  = 19
+	vtUI8  = 21
 	vtBool = 11
 
 	h264ProfileBaseline  = 66
+	h264ProfileHigh      = 100 // about 3 dB sharper at the same size, if the viewer can decode it
 	interlaceProgressive = 2
 )
 
@@ -173,15 +176,16 @@ type variant struct {
 }
 
 // h264Encoder encodes BGRA frames to H.264 Annex B access units
-// (constrained baseline, low latency, no B-frames). Encode and Close must be
+// (low latency, no B-frames). Encode and Close must be
 // called from one goroutine.
 type h264Encoder struct {
 	W, H   int  // encoded size: the source rounded up to even
 	HW     bool // the graphics chip encodes
+	QP     bool // it takes a QP per frame (videoqp.go); else it keeps to the bitrate
 	reqs   chan h264Req
 	ended  chan struct{} // closed when the worker is gone
 	nv12   [2][]byte     // one is filled while the worker reads the other
-	next   int
+	next   int           // the one filled last
 	closed bool
 	broken bool        // the MFT stopped answering
 	gone   atomic.Bool // closed without waiting: a late result is dropped
@@ -193,11 +197,13 @@ type h264Req struct {
 	nv12    []byte
 	key     bool
 	bitrate int
+	qp      int
 	done    func(au []byte, err error)
 }
 
 // newH264Encoder starts an encoder for frames of srcW x srcH pixels.
-func newH264Encoder(srcW, srcH, fps, bitrate int) (*h264Encoder, error) {
+// high allows the High profile.
+func newH264Encoder(srcW, srcH, fps, bitrate int, high bool) (*h264Encoder, error) {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		return nil, errors.New("H.264 encoding needs a 64-bit build") // SetUINT64 and VARIANT layout below
 	}
@@ -205,27 +211,48 @@ func newH264Encoder(srcW, srcH, fps, bitrate int) (*h264Encoder, error) {
 		return nil, errors.New("picture too small for H.264")
 	}
 	var err error
-	for _, hw := range []bool{true, false} {
+	for _, try := range [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}} {
+		hw, qp := try[0], try[1]
 		if hw && time.Now().UnixNano() < hwH264After.Load() {
 			continue
 		}
-		e := &h264Encoder{W: (srcW + 1) &^ 1, H: (srcH + 1) &^ 1, HW: hw, reqs: make(chan h264Req), ended: make(chan struct{})}
+		e := &h264Encoder{W: (srcW + 1) &^ 1, H: (srcH + 1) &^ 1, HW: hw, QP: qp, reqs: make(chan h264Req), ended: make(chan struct{})}
 		e.nv12[0], e.nv12[1] = make([]byte, e.W*e.H*3/2), make([]byte, e.W*e.H*3/2)
 		ready := make(chan error, 1)
-		go e.run(fps, bitrate, ready)
+		go e.run(fps, bitrate, high, ready)
 		if err = <-ready; err != nil {
 			continue
 		}
 		if hw { // some drivers only fail, or hold frames back, once they are used
-			if au, perr := e.Encode(make([]byte, srcW*srcH*4), srcW, srcH, true, 0); perr != nil || len(au) == 0 {
-				noHardwareH264()
+			if au, perr := e.Encode(make([]byte, srcW*srcH*4), srcW, srcH, true, 0, qpRef); perr != nil || len(au) == 0 {
+				if !qp { // it may still work at a constant bitrate
+					noHardwareH264()
+				}
 				e.Close()
 				continue
 			}
 		}
+		if qp && !e.obeysQP(srcW, srcH) {
+			e.Close()
+			continue
+		}
 		return e, nil
 	}
 	return nil, err
+}
+
+// obeysQP checks that a finer QP really makes a finer picture: a driver may
+// accept the setting and ignore it, and the link would be flooded.
+func (e *h264Encoder) obeysQP(w, h int) bool {
+	pic := make([]byte, w*h*4)
+	r := uint32(1)
+	for i := range pic {
+		r = r*1664525 + 1013904223
+		pic[i] = byte(r >> 24)
+	}
+	coarse, err1 := e.Encode(pic, w, h, true, 0, 44)
+	fine, err2 := e.Encode(pic, w, h, true, 0, 28)
+	return err1 == nil && err2 == nil && len(coarse) > 0 && len(fine) > len(coarse)*3/2
 }
 
 // hwH264After is when the graphics chip's encoder may be tried again after it
@@ -239,23 +266,25 @@ var errEncoderStuck = errors.New("H.264 encoder stopped responding")
 
 // Start hands a frame to the worker, waiting for the one before it, and
 // returns while it is being encoded: capturing and encoding overlap. bgra can
-// be reused right away. done gets one access unit (nil while the encoder
+// be reused right away; nil means the picture of the last call. done gets one access unit (nil while the encoder
 // still needs input) on the worker's goroutine. key forces an IDR frame;
-// bitrate (bits/s) is applied when it changes.
-func (e *h264Encoder) Start(bgra []byte, srcW, srcH int, key bool, bitrate int, done func([]byte, error)) error {
+// bitrate (bits/s) is applied when it changes, qp when e.QP is set.
+func (e *h264Encoder) Start(bgra []byte, srcW, srcH int, key bool, bitrate, qp int, done func([]byte, error)) error {
 	if e.closed || e.broken {
 		return errors.New("encoder closed")
 	}
-	if len(bgra) < srcW*srcH*4 || (srcW+1)&^1 != e.W || (srcH+1)&^1 != e.H {
+	if bgra != nil && len(bgra) < srcW*srcH*4 || (srcW+1)&^1 != e.W || (srcH+1)&^1 != e.H {
 		return errors.New("frame size does not match the encoder")
 	}
+	if bgra != nil {
+		e.next ^= 1
+		bgraToNV12(e.nv12[e.next], bgra, srcW, srcH, e.W, e.H)
+	}
 	buf := e.nv12[e.next]
-	e.next ^= 1
-	bgraToNV12(buf, bgra, srcW, srcH, e.W, e.H)
 	stuck := time.NewTimer(h264Timeout)
 	defer stuck.Stop()
 	select {
-	case e.reqs <- h264Req{nv12: buf, key: key, bitrate: bitrate, done: done}:
+	case e.reqs <- h264Req{nv12: buf, key: key, bitrate: bitrate, qp: qp, done: done}:
 		return nil
 	case <-stuck.C:
 		e.broken = true
@@ -264,11 +293,11 @@ func (e *h264Encoder) Start(bgra []byte, srcW, srcH int, key bool, bitrate int, 
 }
 
 // Encode is Start and the wait for its result.
-func (e *h264Encoder) Encode(bgra []byte, srcW, srcH int, key bool, bitrate int) (au []byte, err error) {
+func (e *h264Encoder) Encode(bgra []byte, srcW, srcH int, key bool, bitrate, qp int) (au []byte, err error) {
 	out := make(chan struct{})
 	var res []byte
 	var rerr error
-	if err := e.Start(bgra, srcW, srcH, key, bitrate, func(b []byte, err error) { res, rerr = b, err; close(out) }); err != nil {
+	if err := e.Start(bgra, srcW, srcH, key, bitrate, qp, func(b []byte, err error) { res, rerr = b, err; close(out) }); err != nil {
 		return nil, err
 	}
 	select {
@@ -297,11 +326,11 @@ func (e *h264Encoder) Close() {
 	e.gone.Store(true)
 }
 
-func (e *h264Encoder) run(fps, bitrate int, ready chan<- error) {
+func (e *h264Encoder) run(fps, bitrate int, high bool, ready chan<- error) {
 	defer close(e.ended)
 	runtime.LockOSThread() // the COM apartment and MF state belong to this thread
 	defer runtime.UnlockOSThread()
-	m, err := mfOpen(e.W, e.H, fps, bitrate, e.HW)
+	m, err := mfOpen(e.W, e.H, fps, bitrate, e.HW, e.QP, high)
 	ready <- err
 	if err != nil {
 		return
@@ -322,6 +351,7 @@ type mfEncoder struct {
 	wants        int    // METransformNeedInput events not used yet
 	w, h, fps    int
 	bitrate      int
+	byQP         bool
 	coInit, mfUp bool
 	t0           time.Time
 	provides     bool   // the MFT allocates output samples
@@ -330,8 +360,8 @@ type mfEncoder struct {
 	outBuf       comObj
 }
 
-func mfOpen(w, h, fps, bitrate int, hw bool) (m *mfEncoder, err error) {
-	m = &mfEncoder{w: w, h: h, fps: max(fps, 1), bitrate: bitrate, t0: time.Now()}
+func mfOpen(w, h, fps, bitrate int, hw, byQP, high bool) (m *mfEncoder, err error) {
+	m = &mfEncoder{w: w, h: h, fps: max(fps, 1), bitrate: bitrate, byQP: byQP, t0: time.Now()}
 	defer func() {
 		if err != nil {
 			m.close()
@@ -368,7 +398,11 @@ func mfOpen(w, h, fps, bitrate int, hw bool) (m *mfEncoder, err error) {
 	if hr := m.mft.call(vQueryInterface, uintptr(unsafe.Pointer(&iidICodecAPI)), uintptr(unsafe.Pointer(&codec))); !failed(hr) {
 		m.codec = comObj(codec)
 		// Rate control has to be chosen before the media types are set.
-		m.setUI4(codecAPIRateControlMode, 0) // CBR
+		mode := uint32(0) // CBR
+		if byQP {
+			mode = 3 // quality
+		}
+		m.setUI4(codecAPIRateControlMode, mode)
 		m.setBool(codecAPILowLatencyMode, true)
 		m.setUI4(codecAPIBPictureCount, 0)
 		m.setUI4(codecAPIGOPSize, 0x7fffffff) // key frames only on request: at 1080p one is ~1 MB, a visible hiccup
@@ -376,6 +410,10 @@ func mfOpen(w, h, fps, bitrate int, hw bool) (m *mfEncoder, err error) {
 		m.setBuffer(bitrate)
 	}
 
+	profile := uint32(h264ProfileBaseline)
+	if high {
+		profile = h264ProfileHigh
+	}
 	out, err := newMediaType(func(t comObj) error {
 		return firstErr(
 			setGUID(t, mfMTMajorType, mfMediaTypeVideo),
@@ -385,7 +423,7 @@ func mfOpen(w, h, fps, bitrate int, hw bool) (m *mfEncoder, err error) {
 			setU64(t, mfMTFrameRate, uint64(m.fps)<<32|1),
 			setU32(t, mfMTInterlaceMode, interlaceProgressive),
 			setU64(t, mfMTPixelAspectRatio, 1<<32|1),
-			setU32(t, mfMTMpeg2Profile, h264ProfileBaseline),
+			setU32(t, mfMTMpeg2Profile, profile),
 		)
 	})
 	if err != nil {
@@ -572,7 +610,9 @@ func (m *mfEncoder) setValue(key windows.GUID, v variant) {
 }
 
 func (m *mfEncoder) encode(r h264Req) ([]byte, error) {
-	if d := r.bitrate - m.bitrate; r.bitrate > 0 && (d*10 > m.bitrate || -d*10 > m.bitrate) { // >10% change
+	if m.byQP {
+		m.setValue(codecAPIEncodeQP, variant{vt: vtUI8, val: uint64(r.qp)})
+	} else if d := r.bitrate - m.bitrate; r.bitrate > 0 && (d*10 > m.bitrate || -d*10 > m.bitrate) { // >10% change
 		m.bitrate = r.bitrate
 		m.setUI4(codecAPIMeanBitRate, uint32(r.bitrate))
 		m.setBuffer(r.bitrate)
@@ -764,7 +804,8 @@ func firstErr(errs ...error) error {
 }
 
 // bgraToNV12 converts a top-down BGRA picture (sw x sh) to NV12 (w x h, both
-// even) with BT.601 limited-range coefficients; the extra column/row of an
+// even) with BT.709 limited-range coefficients, which is what viewers assume
+// for a stream that doesn't say; the extra column/row of an
 // odd source repeats the last one. Rows are split across the CPUs.
 func bgraToNV12(dst, src []byte, sw, sh, w, h int) {
 	uv := dst[w*h:]
@@ -783,7 +824,7 @@ func bgraToNV12(dst, src []byte, sw, sh, w, h int) {
 					for x := range out[:sw] {
 						px := binary.LittleEndian.Uint32(row[x*4:])
 						b, g, r := px&0xff, px>>8&0xff, px>>16&0xff
-						out[x] = byte((66*r+129*g+25*b+128)>>8 + 16)
+						out[x] = byte((47*r+157*g+16*b+128)>>8 + 16)
 					}
 					out[w-1] = out[sw-1]
 				}
@@ -795,8 +836,8 @@ func bgraToNV12(dst, src []byte, sw, sh, w, h int) {
 					b := int(r0[i]) + int(r0[j]) + int(r1[i]) + int(r1[j])
 					g := int(r0[i+1]) + int(r0[j+1]) + int(r1[i+1]) + int(r1[j+1])
 					r := int(r0[i+2]) + int(r0[j+2]) + int(r1[i+2]) + int(r1[j+2])
-					out[x] = byte((-38*r-74*g+112*b+512)>>10 + 128)
-					out[x+1] = byte((112*r-94*g-18*b+512)>>10 + 128)
+					out[x] = byte((-26*r-86*g+112*b+512)>>10 + 128)
+					out[x+1] = byte((112*r-102*g-10*b+512)>>10 + 128)
 				}
 			}
 		}(pairs*k/workers, pairs*(k+1)/workers)

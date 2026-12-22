@@ -108,6 +108,16 @@ APK `res/` layouts (REA had no JADX or apktool in this session), the iOS UI code
   password, an enable switch, and per-permission "changeable in accept window" flags. Allow-list by ID/alias (`ad.cfg.sec.acl.*`).
 - **[O]** A scam warning before the first accept (`ad.accept.warn.scam.*`), and a "Dismiss and report" button.
 
+## Second look: picture, pointer, full screen (2026-12-22)
+Static study only. The Windows EXE is packed and gave nothing; this is from the FreeBSD 6.1.1 build and the Android library.
+- **[O]** Pointer shape, pointer position and picture are separate messages; the remote pointer is shown "on movement" by default.
+- **[O]** Quality is chosen per block and refined after about 1.25 s without a change. The level adapts to the measured speed
+  (tables for Best, Balanced, Speed) and starts high (7 of 9). "Preserve details" keeps full colour (4:4:4). Target 60 fps, TCP_NODELAY.
+- **[O]** Full screen modes automatic, exclusive and windowed; scaling original, shrink and stretch; "Auto-adapt resolution";
+  "Hide local taskbar if maximized"; "Start new sessions in full-screen mode" is off by default.
+- Unknown: shortcuts, when the toolbar hides, whether borders are painted black.
+- **Taken over in 3.4.0:** pointer apart from the picture, sharp once still, quality before frame rate, a high start, real full screen, stretch.
+
 ## What MyDesk should take from this
 1. Make a live session impossible to miss: a session window with per-viewer **Disconnect**, closing it ends sessions
    after a confirm; tray tooltip with the count; **Quit** confirms and really ends sessions; optional screen border.

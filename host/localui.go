@@ -128,6 +128,8 @@ func (u *localUI) routes() http.Handler {
 	mux.HandleFunc("POST /ui/api/wake", u.api(u.handleWake))
 	mux.HandleFunc("POST /ui/api/update/open", u.api(u.handleUpdateOpen))
 	mux.HandleFunc("POST /ui/api/update/install", u.api(u.handleUpdateInstall))
+	mux.HandleFunc("POST /ui/api/update/check", u.api(u.handleUpdateCheck))
+	mux.HandleFunc("POST /ui/api/update/auto", u.api(u.handleUpdateAuto))
 	mux.HandleFunc("POST /ui/api/history/clear", u.api(u.handleHistoryClear))
 	mux.HandleFunc("POST /ui/api/pending/{rid}", u.api(u.handlePending))
 	mux.HandleFunc("POST /ui/api/sessions/{sid}/perm", u.api(u.handleSessionPerm))

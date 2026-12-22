@@ -546,7 +546,7 @@ export function initHost(bridge, hooks) {
       if (document.activeElement !== $('hsName')) $('hsName').value = vm.name;
     }
     const upd = $('hsUpdate');
-    $('hsUpdRow').hidden = !(isDesktop && vm.updateCheck !== null);
+    $('hsUpdRow').hidden = $('hsUpdNow').hidden = !(isDesktop && vm.updateCheck !== null);
     if (document.activeElement !== upd) upd.checked = vm.updateCheck !== false;
     upd.disabled = locked;
     const auto = $('hsAutostart');
@@ -608,8 +608,19 @@ export function initHost(bridge, hooks) {
       poll();
     } catch (e) { $('hsErr').textContent = e.message || String(e); }
   });
+  $('hsUpdCheck').addEventListener('click', async () => {
+    const b = $('hsUpdCheck'), say = (t) => { $('hsUpdTxt').textContent = t; };
+    b.disabled = true;
+    say('Checking…');
+    try {
+      const r = await bridge.checkUpdate();
+      say(r.latest === r.current ? 'You have the newest version, ' + r.current + '.' : 'MyDesk ' + r.latest + ' is available. Choose Update now at the top.');
+      poll();
+    } catch (err) { say(err.message); }
+    b.disabled = false;
+  });
   $('hsUpdate').addEventListener('change', async (e) => {
-    try { await bridge.saveSettings({ update_check: e.target.checked }); } catch (err) { fail(err); }
+    try { await bridge.setUpdateCheck(e.target.checked); } catch (err) { fail(err); }
     poll();
   });
   fillSelect($('hsIdle'), IDLE_CHOICES, 0);

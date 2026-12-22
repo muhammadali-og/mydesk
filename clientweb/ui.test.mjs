@@ -483,6 +483,28 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   for (const k of Object.keys(v.QUALITY)) assert.equal(v.presetOf({ ...v.QUALITY[k], fps: 30 }), k);
   assert.equal(v.presetOf({ quality: 1, scale: 1 }), '');
 
+  // the remote pointer: the mouse wears its shape; drawn on the picture for fingers, or when the remote side moves it
+  globalThis.Image = class {};
+  const ptr = nodes.wrap.kids.find((n) => n.className === 'remote-pointer' || n.alt === '') || nodes.wrap.kids[1];
+  const mouse = (x, y) => { for (const f of nodes.stage.l.mousemove) f({ clientX: x, clientY: y }); };
+  waiting = 0; frame();
+  v.handleHello({ w: 1000, h: 600, cursor: true, quality: 60, fps: 60, scale: 1 });
+  assert.ok(sent.some((m) => m.t === 'cursor')); sent = [];
+  const realNow = performance.now.bind(performance); let skew = 5000; performance.now = () => realNow() + skew;   // the last touch is long ago
+  v.handleCursor({ t: 'cur', id: 7, png: 'AAAA', hx: 3, hy: 4 });
+  v.handleCursorPos({ x: 0.5, y: 0.5 });
+  assert.equal(ptr.hidden, false); assert.equal(ptr.style.transform, 'translate(497px,296px)');
+  mouse(100, 60);
+  assert.equal(ptr.hidden, true); assert.match(nodes.wrap.style.cursor, /AAAA\) 3 4, default$/);
+  frame(); v.handleCursorPos({ x: 0.2, y: 0.2 });
+  assert.equal(ptr.hidden, false);                        // someone at the remote PC moved it
+  mouse(200, 60); assert.equal(ptr.hidden, true);
+  v.handleCursor({ t: 'cur', id: 0 }); assert.equal(nodes.wrap.style.cursor, '');
+  v.handleCursor({ t: 'cur', id: 7 }); assert.match(nodes.wrap.style.cursor, /AAAA/);   // known by its id
+  fire('touchstart', [[500, 300]], 1000); fire('touchend', []);
+  assert.equal(ptr.hidden, false);
+  frame(); sent = []; performance.now = realNow;
+
   // the toolbar's right-click also with a long hold on the trackpad
   v.setMode('trackpad'); sent = [];
   v.setRightNext(true); tap(700); assert.equal(said(), 'click2'); assert.equal(v.isRightNext(), false);

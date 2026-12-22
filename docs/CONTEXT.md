@@ -5,7 +5,7 @@ Last updated 2026-12-22. Purpose: let a fresh session (after compaction) continu
 ## What MyDesk is
 The user's own AnyDesk-style remote desktop, **free and serverless**. Devices find each other by a **10-digit ID** through free public MQTT brokers, then connect **directly with WebRTC**. Everything is **end-to-end encrypted** (MDP). Repo: https://github.com/muhammadali-og/mydesk (public, branch `main`). Web app: https://muhammadali-og.github.io/mydesk/ (GitHub Pages; `.github/workflows/pages.yml` publishes `clientweb/` on push).
 
-Status (2026-12-22): **v3.3.0** (Windows installer + exes, signed Android APK, relay servers) at https://github.com/muhammadali-og/mydesk/releases. It fixes the owner's bug list of 2026-12-22: see the newest progress-log entry, which also says what still needs a real device. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner to apply at SignPath). Next: the "Not tested" list, the open security follow-ups in `docs/ROADMAP.md`, then the look of the app (the owner wants that after everything works).
+Status (2026-12-22): **v3.4.0** (Windows installer + exes, signed Android APK, relay servers) at https://github.com/muhammadali-og/mydesk/releases. It fixes the owner's two bug lists of 2026-12-22: see the newest progress-log entry, which also says what still needs a real device. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner to apply at SignPath). Next: the "Not tested" list, the open security follow-ups in `docs/ROADMAP.md`, then the look of the app (the owner wants that after everything works).
 
 ## Components and key files
 | Area | Path | Notes |
@@ -89,6 +89,20 @@ Status (2026-12-22): **v3.3.0** (Windows installer + exes, signed Android APK, r
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-22 (evening), v3.4.0: sharp picture, one pointer, real full screen:**
+  * **What the owner reported** (their main PC controls this laptop, installed 3.3.0, service mode), **and what was done:**
+    | Report | Cause | Fix |
+    |---|---|---|
+    | Bad picture with every quality setting, small stalls | a constant bitrate that never grew past its start: after a page change the picture stayed at 22–29 dB, even on a fast link, and refining stopped after 10 frames | a quantizer per frame and finer frames once the screen rests (`videoqp.go`), High profile, up to 40 Mbit/s (`netrate.go`) |
+    | A second cursor follows the mouse | the pointer was painted into the picture | pointer sent apart (`cursor_windows.go`, `viewer.js`) |
+    | Full screen isn't full | WebView2 only fills its own window | the window itself goes full screen (`gui_windows.go windowAPI`), plus *Fill screen* against borders |
+    | The update switch asks for the administrator; no "check now" | it was a machine-wide setting like the password | own calls `/ui/api/update/auto` and `/update/check` (`update.go`), no approval needed |
+    | (found while testing) reds and greens slightly off | converted as BT.601, shown as BT.709 | BT.709 (`bgraToNV12`) |
+  * **Measured over simulated links** (real encoder and sending code): after a page change the old build never got sharp (38 dB); the new one needs 0.1–0.6 s at 25 Mbit/s and 0.8–1.4 s at 5 Mbit/s, and ends at 43–46 dB; at 1 Mbit/s it takes a few seconds. Scrolling: 41 instead of 35 dB with less data.
+  * **Tested live:** emulator (Android 15) as the viewer: picture and pointer. Chrome viewer against a `-viewonly` test host (50 of 60 frames a second presented, no freezes, colours, pointer); the real app window on a separate Windows desktop (full screen 1920×1080 without a frame, Esc stays, shortcut, leaves when the session ends, *Fill screen*, *Check now*).
+  * **Review (Opus):** 9 findings, all fixed. The worst: a viewer could crash the host with `{"t":"mon","i":-1}` sent twice; a small change right after a new page held up a slow link for seconds; pointers larger than 128 px vanished for touch viewers.
+  * **Test trick:** the app can run on its own desktop (`CreateDesktop`, `STARTUPINFO.lpDesktop`), so nothing shows on the owner's screen. For DevTools build with a Go `-overlay` that adds the port to `browserArgs` in `third_party/go-webview2/pkg/edge/chromium.go`; the environment variable alone does nothing.
+  * **Not tested:** the owner's real pair of PCs; the switch without approval in an installed service (automated test only); AMD and NVIDIA encoders; everything under "Not tested" of 3.3.0.
 * **2026-12-22, v3.3.0: the owner's bug list, smooth video, copy and paste like AnyDesk:**
   * **What the owner reported, and what was done:**
     | Report | Cause | Fix |
