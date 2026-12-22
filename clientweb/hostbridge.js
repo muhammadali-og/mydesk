@@ -218,6 +218,7 @@ export function viewModel(raw) {
     interactive: s.interactive !== false,
     // null = this host doesn't know the setting
     idleMinutes: typeof s.idle_minutes === 'number' ? s.idle_minutes : null,
+    audio: typeof s.audio === 'boolean' ? s.audio : null,
     lockOnEnd: typeof s.lock_on_end === 'boolean' ? s.lock_on_end : null,
     totp: totp && { enabled: !!totp.enabled, backupLeft: Number(totp.backup_left) || 0 },
     support: sup && { code: supportCodeOf(sup.code), expiresIn: Math.max(0, Number(sup.expires_in) || 0) },

@@ -119,7 +119,7 @@ async function connectTo(id, opts = {}) {
     c.fp = hs.fingerprint;
     c.host = (hs.hello && typeof hs.hello.name === 'string' && hs.hello.name) || c.host;
     c.phase = 'auth';
-    viewer.setVideo(hs.video, hs.videoRx);
+    viewer.setVideo(hs.video, hs.videoRx); attachSound(hs.audio);
     hs.channel.onmessage = onInner;
     hs.channel.onclose = onChannelClose;
   } catch (e) {
@@ -511,7 +511,7 @@ async function resumeAttempt(c) {
   c.th = hs.th;
   c.fp = hs.fingerprint;
   c.phase = 'resumewait';
-  viewer.setVideo(hs.video, hs.videoRx);
+  viewer.setVideo(hs.video, hs.videoRx); attachSound(hs.audio);
   hs.channel.onmessage = onInner;
   hs.channel.onclose = onChannelClose;
   hs.channel.sendJSON(authMsg({ mode: 'resume', ticket: c.ticket })).catch(() => { /* reported by onclose */ });
@@ -640,7 +640,7 @@ function applyPerm(perm, initial) {
 
 function onSessionMessage(m) {
   switch (m.t) {
-    case 'hello': conn.privacyCap = m.privacy === true; viewer.handleHello(m); if (typeof m.host === 'string' && m.host) { conn.host = m.host; renderStatus(); } break;
+    case 'hello': onSoundCap(m.audio === true); conn.privacyCap = m.privacy === true; viewer.handleHello(m); if (typeof m.host === 'string' && m.host) { conn.host = m.host; renderStatus(); } break;
     case 'clip': $('clipOut').value = typeof m.text === 'string' ? m.text : ''; toast('PC clipboard received', true); break;
     case 'status': setBanner(typeof m.msg === 'string' ? m.msg : ''); break;
     case 'error': toast(typeof m.msg === 'string' ? m.msg : 'Error'); break;
@@ -748,6 +748,7 @@ function renderTools() {
   add('Refresh', false, () => { viewer.requestRefresh(); toast('Refreshing', true); });
   if (perm.input) add('View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, 'warn');
   if (perm.input && conn.privacyCap) add('Privacy', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }), 'warn', conn.privacy ? 'on' : 'black screen');
+  if (conn.audioCap) add('Sound', soundOn, () => { soundOn = !soundOn; LS.set('sound', soundOn ? 1 : 0); applySound(); renderTools(); }, '', soundOn ? 'on' : 'off');
   if (perm.clipboard) add('Clipboard', openPanel === 'clip', () => togglePanel('clip'));
   if (perm.files) add('Files', openPanel === 'files', () => togglePanel('files'));
   add('Chat', openPanel === 'chat', () => togglePanel('chat'), '', '', unread);
@@ -801,11 +802,31 @@ $('chatForm').addEventListener('submit', (e) => {
   if (sendJSON({ t: 'chat', text })) { addChat(text, true); inp.value = ''; } else toast('Not connected');
 });
 
+// ---------------------------------------------------------------- sound of the remote device
+let soundOn = LS.get('sound', '1') === '1';
+const soundEl = $('remoteSound');
+function attachSound(track) {
+  soundEl.srcObject = track ? new MediaStream([track]) : null;
+  if (conn) conn.audioCap = false;                   // a new connection: the host starts silent
+}
+function onSoundCap(can) {                           // hello comes again after every change of the picture
+  const had = conn.audioCap;
+  conn.audioCap = can && !!soundEl.srcObject;
+  if (conn.audioCap && !had && soundOn) applySound();
+}
+function applySound() {
+  sendJSON({ t: 'audio', on: soundOn });
+  if (!soundOn) { soundEl.pause(); return; }
+  soundEl.play().catch(() => {                       // browsers want a tap first, e.g. after an automatic reconnect
+    document.addEventListener('pointerup', () => { if (soundOn) soundEl.play().catch(() => { /* stays silent */ }); }, { once: true });
+  });
+}
+
 // ---------------------------------------------------------------- recording
 let recorder = null, recChunks = [], recMime = '';
 function recSupported() { return typeof MediaRecorder !== 'undefined' && typeof viewer.canvas.captureStream === 'function'; }
-function pickMime() {
-  for (const m of ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4']) {
+function pickMime(sound) {
+  for (const m of sound ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'] : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4']) {
     try { if (MediaRecorder.isTypeSupported(m)) return m; } catch { /* ignore */ }
   }
   return '';
@@ -815,7 +836,9 @@ function startRecording() {
   if (!conn) return;
   try {
     const stream = viewer.canvas.captureStream(15);
-    recMime = pickMime();
+    const sound = conn.audioCap && soundOn ? soundEl.srcObject.getAudioTracks()[0] : null;
+    if (sound) stream.addTrack(sound.clone());
+    recMime = pickMime(!!sound);
     const rec = new MediaRecorder(stream, recMime ? { mimeType: recMime, videoBitsPerSecond: 4000000 } : { videoBitsPerSecond: 4000000 });
     const id = conn.id;
     const chunks = [];

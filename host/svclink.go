@@ -284,7 +284,7 @@ func (l *svcLink) forward(ctx context.Context, ch rawChannel, info sessionInfo) 
 			if err != nil {
 				return
 			}
-			if inner == innerVideo || inner == innerVideoCtl {
+			if inner == innerVideo || inner == innerVideoCtl || inner == innerAudio {
 				continue // pipe-only types: a client must not forge them
 			}
 			if st.send(inner, data) != nil {
@@ -295,6 +295,10 @@ func (l *svcLink) forward(ctx context.Context, ch rawChannel, info sessionInfo) 
 	var video videoWriter
 	if vc, ok := ch.(interface{ videoSink() videoWriter }); ok {
 		video = vc.videoSink()
+	}
+	var audio audioWriter
+	if ac, ok := ch.(interface{ audioSink() audioWriter }); ok {
+		audio = ac.audioSink()
 	}
 	if video != nil {
 		go func() { // the track's feedback, also while the screen is still
@@ -330,6 +334,12 @@ func (l *svcLink) forward(ctx context.Context, ch rawChannel, info sessionInfo) 
 		}
 		if inner == innerVideo { // the screen goes on the WebRTC track
 			if video != nil && video.write(data) != nil {
+				return
+			}
+			continue
+		}
+		if inner == innerAudio {
+			if audio != nil && len(data) > 4 && audio.writeAudio(binary.LittleEndian.Uint32(data), data[4:]) != nil {
 				return
 			}
 			continue

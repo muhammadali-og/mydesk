@@ -398,6 +398,7 @@ type secureChannel struct {
 	sendCtr uint64
 	recvCtr uint64
 	wmu     sync.Mutex
+	audio   *audioTrack // P2P viewers that offered an audio track
 	video   *videoTrack // P2P viewers that asked for the screen as a video track
 }
 

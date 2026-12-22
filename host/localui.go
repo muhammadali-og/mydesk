@@ -398,6 +398,7 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 		"update_check":   cfg.updateCheckOn(),
 		"idle_minutes":   cfg.IdleMin,
 		"lock_on_end":    cfg.LockOnEnd,
+		"audio":          !cfg.NoAudio,
 		"totp":           map[string]any{"enabled": cfg.totp != nil, "backup_left": cfg.backupLeft()},
 	}
 	code, left := s.support.current(s.auth.now())
@@ -635,6 +636,7 @@ func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
 		UpdateCheck *bool   `json:"update_check"`
 		IdleMinutes *int    `json:"idle_minutes"`
 		LockOnEnd   *bool   `json:"lock_on_end"`
+		Audio       *bool   `json:"audio"`
 		ServerURL   *string `json:"server_url"`
 		ServerKey   *string `json:"server_key"`
 
@@ -677,6 +679,9 @@ func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.LockOnEnd != nil {
 			c.LockOnEnd = *body.LockOnEnd
+		}
+		if body.Audio != nil {
+			c.NoAudio = !*body.Audio
 		}
 		if body.UpdateCheck != nil {
 			c.NoUpdateCheck = !*body.UpdateCheck

@@ -306,6 +306,34 @@ upload    C→H {"t":"fs_put","rid":3,"dir":"C:\\x","name":"a.jpg","size":12345}
 
 cancel    either {"t":"fs_cancel","rid":n}   (the host deletes a partial upload)
 ```
+
+`fs_list_r` may carry `"sep":"/"`, the separator the client uses to join and split paths (absent = `\`). On Android the top level (`""`) lists the folders the owner shared, paths look like `Pictures/2026/a.jpg`, and `files` in `perm` is only true while at least one folder is shared.
+
+#### B4a. More session messages
+Each is offered by a field in `hello`; a client must not send a message the host did not offer. Unless noted they need the `input` permission.
+
+```
+sound      hello "audio":true      C→H {"t":"audio","on":true|false}            (PROTOCOL_P2P "Audio track"; no permission needed)
+
+pointer    hello "draw":true       C→H {"t":"draw","p":[[x,y],...],"c":0..3,"new":true}
+                                   up to 64 points, 0..1 in the streamed monitor; "new" starts a stroke, later messages extend it;
+                                   the stroke fades 4 s after its last point. c: 0 red, 1 yellow, 2 green, 3 blue.
+                                   {"t":"draw","clear":true} removes all of this viewer's strokes at once.
+
+system     hello "sysinfo":true    C→H {"t":"sysinfo"}   H→C {"t":"sysinfo","items":[["Windows","11 Pro 24H2"],...]}   (no permission needed)
+
+power      hello "power":["restart","signout","shutdown"]   C→H {"t":"action","a":"signout"}   (only the listed ones)
+
+wake       hello "macs":["aa:bb:cc:dd:ee:ff"]     this device's wired and Wi-Fi addresses, kept by the viewer in its address book
+           hello "wake":true       C→H {"t":"wake","mac":"aa:bb:cc:dd:ee:ff"}   the host broadcasts a Wake-on-LAN packet in its own network
+                                   H→C {"t":"woke","ok":true} or {"t":"woke","ok":false,"error":"..."}
+
+clipboard  hello "clipfiles":true  images and files on the clipboard; needs `clipboard` and `files`
+           C→H fs_put with "dir":"@clipboard": when the upload is complete the host puts it on its clipboard, an image (PNG)
+               as a picture, anything else as a file. "more":true on every file but the last of a group.
+           H→C {"t":"clip","text":"","files":[{"name":"a.png","size":123}]} as the answer to clipget when the clipboard holds
+               a picture or files; the client fetches them with fs_get "path":"@clipboard/0", "@clipboard/1", ...
+```
 `rid` is chosen by the client and is unique per session (u32).
 
 ---------------------------------------------------------------------------

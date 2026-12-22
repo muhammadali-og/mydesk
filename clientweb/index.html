@@ -182,6 +182,11 @@
             <input id="hsUpdate" type="checkbox" role="switch">
             <span class="switch" aria-hidden="true"></span>
           </label>
+          <label id="hsAudioRow" class="switch-row" hidden>
+            <span class="switch-text"><b>Share this device’s sound</b><small>Connected devices can hear what plays here.</small></span>
+            <input id="hsAudio" type="checkbox" role="switch">
+            <span class="switch" aria-hidden="true"></span>
+          </label>
           <label id="hsLockRow" class="switch-row" hidden>
             <span class="switch-text"><b>Lock when a session ends</b><small>Locks this device after someone who controlled it disconnects.</small></span>
             <input id="hsLock" type="checkbox" role="switch">
@@ -191,7 +196,7 @@
             <label class="lbl" for="hsIdle">End a session when nothing happens for</label>
             <select id="hsIdle"></select>
           </div>
-          <p id="hsService" class="note" hidden>MyDesk runs as a Windows service on this PC. An administrator manages these settings with <code>mydesk -machine</code>: <code>-set-password</code>, <code>-totp on</code>, <code>-idle-minutes 15</code>, <code>-lock-on-end on</code>.</p>
+          <p id="hsService" class="note" hidden>MyDesk runs as a Windows service on this PC. An administrator manages these settings with <code>mydesk -machine</code>: <code>-set-password</code>, <code>-totp on</code>, <code>-idle-minutes 15</code>, <code>-lock-on-end on</code>, <code>-sound off</code>.</p>
           <div id="smRow" class="svc-mode" hidden>
             <h3>Service mode</h3>
             <p id="smText" class="note"></p>
@@ -378,6 +383,7 @@
     <div id="wrap"><canvas id="screen" width="16" height="9"></canvas></div>
   </div>
 
+  <audio id="remoteSound" hidden></audio>
   <div id="viewBadge" class="badge" hidden>View only</div>
   <div id="recBadge" class="badge rec" hidden>REC</div>
   <div id="banner" hidden></div>
