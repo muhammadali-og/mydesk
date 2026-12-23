@@ -281,6 +281,7 @@ func (l *svcLink) forward(ctx context.Context, ch rawChannel, info sessionInfo) 
 		return
 	}
 	defer st.Close()
+	raisePriority() // this process sends the picture: on a busy PC it would wait its turn, and that looks like a slow network
 	l.srv.logf("session %s (%s) handed to the desktop helper", info.Name, info.IP)
 
 	ctx, cancel := context.WithCancel(ctx)

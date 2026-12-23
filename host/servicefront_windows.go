@@ -200,6 +200,7 @@ func runServiceFront(ctx context.Context, startHidden bool, watch func(context.C
 			}
 			return "Close MyDesk (this PC stays reachable)"
 		},
+		Exit:       turnServiceOff,
 		BeforeQuit: func() { f.post("/ui/api/front/quit") },
 		EndSessions: func(sids []string) {
 			for _, sid := range sids {

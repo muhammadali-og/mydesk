@@ -1133,7 +1133,7 @@ func (ss *session) captureLoop() {
 		}
 		pix, changed, err := capt.next(wait)
 		if asked > 0 {
-			feed.send(ss, capt.mon)
+			feed.send(ss, capt.mon, capt.pointerDrawn())
 		}
 		if err != nil {
 			failures++

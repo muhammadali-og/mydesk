@@ -15,20 +15,19 @@ func TestPickMode(t *testing.T) {
 	for _, m := range [][2]uint32{{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1280, 1024}, {1366, 768}, {1600, 900}, {1920, 1080}} {
 		modes = append(modes, devMode{W: m[0], H: m[1]})
 	}
+	usual := modes[len(modes)-1]
 	for _, c := range []struct{ w, h, wantW, wantH int }{
 		{1920, 1080, 1920, 1080}, // full screen
-		{1920, 1017, 1600, 900},  // maximized window: the largest that fits
-		{1300, 1100, 1280, 1024},
-		{3000, 2000, 1920, 1080}, // larger than anything on offer
-		{1084, 681, 1024, 768},   // nothing usable fits: this one shrinks least
-		{400, 900, 1024, 768},    // a phone held upright
+		{1920, 1017, 1920, 1080}, // maximized window: nearly the same shape, so things keep their size
+		{1366, 700, 1920, 1080},  // a laptop's: also when it has fewer pixels
+		{3000, 1700, 1920, 1080},
+		{1300, 1100, 1280, 1024}, // another shape
 	} {
-		m, ok := pickMode(modes, c.w, c.h)
-		if !ok || int(m.W) != c.wantW || int(m.H) != c.wantH {
-			t.Errorf("%dx%d: %dx%d %v, want %dx%d", c.w, c.h, m.W, m.H, ok, c.wantW, c.wantH)
+		if m := pickMode(modes, usual, c.w, c.h); int(m.W) != c.wantW || int(m.H) != c.wantH {
+			t.Errorf("%dx%d: %dx%d, want %dx%d", c.w, c.h, m.W, m.H, c.wantW, c.wantH)
 		}
 	}
-	if _, ok := pickMode(modes[:2], 800, 600); ok {
+	if m := pickMode(modes[:2], usual, 800, 600); m != usual {
 		t.Error("a resolution too small for Windows was chosen")
 	}
 }
@@ -90,13 +89,10 @@ func TestDisplayModesAreAccepted(t *testing.T) {
 		t.Skipf("current mode %dx%d, monitor %+v", now.W, now.H, mons[0])
 	}
 	modes := displayModes(dev, now)
-	m, ok := pickMode(modes, int(now.W)*95/100, int(now.H)*95/100)
-	if !ok {
-		t.Skip("only one resolution")
-	}
+	m := pickMode(modes, now, 1280, 1024)
 	m.Fields = dmSizeFields
 	if err := changeDisplay(dev, &m, cdsTest); err != nil {
 		t.Errorf("%s %dx%d@%d: %v", dev, m.W, m.H, m.Frequency, err)
 	}
-	t.Logf("%s: %d sizes, now %dx%d@%d, a slightly smaller window gets %dx%d@%d", dev, len(modes), now.W, now.H, now.Frequency, m.W, m.H, m.Frequency)
+	t.Logf("%s: %d sizes, now %dx%d@%d, a 1280x1024 window gets %dx%d@%d", dev, len(modes), now.W, now.H, now.Frequency, m.W, m.H, m.Frequency)
 }

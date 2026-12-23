@@ -5,11 +5,13 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.util.Collections
 
-class FakeVideo(@Volatile var ok: Boolean = true) : VideoOut {
-    val sizes: MutableList<Pair<Int, Int>> = Collections.synchronizedList(ArrayList())
-    @Volatile var bitrate = 0
-    override fun configure(w: Int, h: Int, maxBitrate: Int) { bitrate = maxBitrate }
-    override fun send(frame: ScreenFrame): Boolean { sizes.add(frame.w to frame.h); return ok }
+class FakeVideo : VideoOut {
+    @Volatile var started: List<Int>? = null
+    @Volatile var refreshes = 0
+    override fun size(scale: Double) = (400 * scale).toInt() to (260 * scale).toInt() // more than the JPEG frames' 200x130
+    override fun start(w: Int, h: Int, fps: Int, maxBitrate: Int) { started = listOf(w, h, fps, maxBitrate) }
+    override fun refresh() { refreshes++ }
+    override fun stop() { started = null }
 }
 
 class VideoSessionTest {
@@ -70,25 +72,26 @@ class VideoSessionTest {
         val v = FakeVideo()
         val c = connect(v)
         val hello = c.nextJson("hello")
-        assertTrue(hello.optBoolean("video"))
-        assertEquals(30, hello.getInt("fps"))
+        assertTrue(hello.optBoolean("video") && hello.optBoolean("touch"))
+        assertEquals(listOf(400, 260, 60), listOf(hello.getInt("w"), hello.getInt("h"), hello.getInt("fps")))
         assertEquals(0, c.framesWithin(800), "no JPEG frames while video is on")
-        assertTrue(v.sizes.isNotEmpty() && v.sizes.all { it == 200 to 130 }, "track got ${v.sizes}")
-        assertTrue(v.bitrate > 0)
+        assertEquals(listOf(400, 260, 60), v.started!!.take(3))
+        assertTrue(v.started!![3] > 0)
+
+        c.ch.sendJson(JSONObject().put("t", "cfg").put("scale", 0.5).put("fps", 90))
+        assertEquals(200, c.nextJson("hello").getInt("w"))
+        val before = v.refreshes
+        c.ch.sendJson(JSONObject().put("t", "refresh"))
+        c.framesWithin(300)
+        assertEquals(listOf(200, 130, 60), v.started!!.take(3))
+        assertTrue(v.refreshes > before)
 
         c.ch.sendJson(JSONObject().put("t", "novideo"))
-        assertFalse(c.nextJson("hello").has("video"))
+        val jpeg = c.nextJson("hello")
+        assertFalse(jpeg.has("video"))
+        assertEquals(30, jpeg.getInt("fps"))
+        assertNull(v.started)
         assertTrue(c.framesWithin(2000) > 0, "JPEG frames after novideo")
-    }
-
-    @Test fun failingEncoderFallsBackToJpeg() {
-        val c = connect(FakeVideo(ok = false))
-        assertTrue(c.nextJson("hello").optBoolean("video"))
-        val changer = Thread { while (!Thread.interrupted()) { (c.screen as FakeScreen).shade++; try { Thread.sleep(40) } catch (e: InterruptedException) { break } } }
-        changer.start()
-        try {
-            assertFalse(c.nextJson("hello", 8000).has("video"))
-        } finally { changer.interrupt() }
     }
 
     @Test fun videoHelloWaitsForTheFirstFrame() {
