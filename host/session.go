@@ -218,14 +218,15 @@ type session struct {
 	ackCh    chan struct{}
 	reconfig chan struct{}
 	forceKey atomic.Bool
-	stat     atomic.Bool  // the viewer wants linkStat
-	cursor   atomic.Int32 // the viewer shows the pointer itself; goes up each time it asks for the shape
-	movedTo  atomic.Int64 // where the viewer last put the pointer: x<<32 | y
-	movedAt  atomic.Int64 // ... and when, Unix ms
-	noVideo  atomic.Bool  // the viewer can't show the video track, or the encoder failed: JPEG frames
-	normal   atomic.Bool  // ended on purpose (bye, host user): the resume ticket dies with it
-	byHost   atomic.Bool  // ended by the person at the PC
-	active   atomic.Int64 // unix time of the viewer's last activity (idle timeout)
+	stat     atomic.Bool          // the viewer wants linkStat
+	fine     atomic.Pointer[bool] // extra-sharp text on or off (fine.go); each message starts it afresh
+	cursor   atomic.Int32         // the viewer shows the pointer itself; goes up each time it asks for the shape
+	movedTo  atomic.Int64         // where the viewer last put the pointer: x<<32 | y
+	movedAt  atomic.Int64         // ... and when, Unix ms
+	noVideo  atomic.Bool          // the viewer can't show the video track, or the encoder failed: JPEG frames
+	normal   atomic.Bool          // ended on purpose (bye, host user): the resume ticket dies with it
+	byHost   atomic.Bool          // ended by the person at the PC
+	active   atomic.Int64         // unix time of the viewer's last activity (idle timeout)
 
 	audioMu   sync.Mutex
 	audioStop context.CancelFunc // sound is being sent
@@ -512,7 +513,7 @@ var inputMsgs = map[string]bool{
 }
 
 func (ss *session) handle(m *clientMsg) {
-	if m.T != "ack" && m.T != "refresh" && m.T != "novideo" && m.T != "audio" && m.T != "cursor" && m.T != "stat" && m.T != "cfg" && m.T != "res" { // those come from the viewer app, not its user
+	if m.T != "ack" && m.T != "refresh" && m.T != "novideo" && m.T != "audio" && m.T != "cursor" && m.T != "stat" && m.T != "fine" && m.T != "cfg" && m.T != "res" { // those come from the viewer app, not its user
 		ss.touch()
 	}
 	switch m.T {
@@ -554,6 +555,9 @@ func (ss *session) handle(m *clientMsg) {
 		return
 	case "cursor": // the viewer shows the pointer itself (cursor_windows.go)
 		ss.cursor.Add(1)
+		return
+	case "fine":
+		ss.fine.Store(&m.On)
 		return
 	case "stat":
 		ss.stat.Store(true)
@@ -903,6 +907,9 @@ func (ss *session) captureLoop() {
 		feed      cursorFeed
 		feedAsked int32
 
+		fine      *fineLayer
+		fineAsked *bool
+
 		vid videoState // WebRTC video track (video.go): H.264 instead of JPEG tiles
 	)
 	// Service mode: capture from whichever desktop has the input. The thread
@@ -977,7 +984,11 @@ func (ss *session) captureLoop() {
 			vid.enc = nil
 		}
 		if ss.info.Video && !ss.noVideo.Load() {
-			ve, err := newH264Encoder(c.outW, c.outH, st.FPS, videoStartBitrate, ss.info.High)
+			var g *gpuDev
+			if c.dd != nil {
+				g = c.dd.g
+			}
+			ve, err := newH264Encoder(c.outW, c.outH, st.FPS, videoStartBitrate, ss.info.High, g)
 			if err != nil {
 				ss.srv.logf("video: %v; sending JPEG frames instead", err)
 				ss.noVideo.Store(true)
@@ -989,6 +1000,9 @@ func (ss *session) captureLoop() {
 				mode := "constant quality"
 				if !ve.QP {
 					mode = "constant bitrate"
+				}
+				if ve.gpu != nil { // while the viewer draws the pointer itself
+					mode += ", no copies"
 				}
 				ss.srv.logf("video: H.264 %dx%d, %s, %s", ve.W, ve.H, kind, mode)
 				vid = videoState{enc: ve, key: true, est: vid.est, stat: vid.stat, results: make(chan videoResult, 4)}
@@ -1004,7 +1018,7 @@ func (ss *session) captureLoop() {
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
 			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "clipfiles": true, "clipfolders": true, "clipnews": true, "downloads": true, "switch": true, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.power != nil, "power": power,
 			"cursor": true, "draw": true, "sysinfo": true, "wake": true, "macs": ownMACs(), "privacy": privacySupported(),
-			"fit": true, "res": canFitScreen(mon), "stat": true,
+			"fit": true, "res": canFitScreen(mon), "stat": true, "fine": vid.enc != nil,
 		})
 		return nil
 	}
@@ -1103,6 +1117,10 @@ func (ss *session) captureLoop() {
 			feedAsked, feed = asked, cursorFeed{shapes: map[uint32]bool{}}
 		}
 		capt.hideCursor(asked > 0)
+		capt.gpu = nil
+		if vid.enc != nil && vid.enc.gpu != nil {
+			capt.gpu = vid.enc.gpu.g
+		}
 		pix, changed, err := capt.next(wait)
 		if asked > 0 {
 			feed.send(ss, capt.mon)
@@ -1120,7 +1138,25 @@ func (ss *session) captureLoop() {
 		}
 		failures = 0
 		if vid.enc != nil {
-			if !ss.sendVideo(enc, &vid, pix, changed, capt.outW, capt.outH, st) {
+			var rects []rect
+			switch {
+			case !changed:
+			case capt.onGPU:
+				rects = capt.rects()
+			default:
+				rects, _ = enc.diff(pix, false)
+			}
+			if !ss.sendVideo(&vid, capt, pix, rects, st) {
+				return
+			}
+			if p := ss.fine.Load(); p != fineAsked || (fine != nil && (fine.w != capt.outW || fine.h != capt.outH)) {
+				fineAsked, fine = p, nil
+				if p != nil && *p {
+					fine = newFineLayer(capt.outW, capt.outH, time.Now())
+					ss.inFlight.Store(0)
+				}
+			}
+			if fine != nil && !ss.sendFine(fine, &vid, capt, rects) {
 				return
 			}
 			gap := frameGap
@@ -1211,11 +1247,12 @@ func (v *videoState) wait() time.Duration {
 
 func (v *videoState) fastEnough(fps int) bool { return fps <= videoSoftFPS || v.enc == nil || v.enc.HW }
 
-// sendVideo encodes and sends the screen when it changed, when a key frame
+// sendVideo encodes and sends the screen when it changed (rects), when a key frame
 // is due, a few more times once it stopped changing, or as a heartbeat; but
 // only when the link has room. False means the connection is gone.
-func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bool, w, h int, st streamSettings) bool {
+func (ss *session) sendVideo(v *videoState, capt *capturer, pix []byte, rects []rect, st streamSettings) bool {
 	now := time.Now()
+	w, h := capt.outW, capt.outH
 	for more := true; more; {
 		select {
 		case r := <-v.results:
@@ -1240,21 +1277,21 @@ func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bo
 			more = false
 		}
 	}
+	if capt.onGPU && v.enc.gpu == nil { // the encoder was just replaced: the next picture is on the CPU
+		return true
+	}
 	key, br := ss.tr.VideoFeedback()
 	if br > 0 {
 		v.est = br
 	}
 	// The viewer repeats its request until the key frame has arrived.
 	v.key = v.key || ss.forceKey.Swap(false) || (key && now.Sub(v.lastKey) > videoKeyGap)
-	if changed {
-		rects, _ := enc.diff(pix, false) // only to see whether anything changed
-		if len(rects) > 0 {
-			v.dirty = true
-			v.stat.fresh++
-		}
-		for _, r := range rects {
-			v.area += float64(r.W * r.H)
-		}
+	if len(rects) > 0 {
+		v.dirty = true
+		v.stat.fresh++
+	}
+	for _, r := range rects {
+		v.area += float64(r.W * r.H)
 	}
 	still := now.Sub(v.lastSent)
 	sharpen := v.qp.rough > 0 && still > qpRest
@@ -1284,15 +1321,23 @@ func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bo
 	default:
 		qp, _ = v.qp.sharpen(st.Quality, link, whole)
 	}
-	if !v.dirty && !v.key {
-		pix = nil // the picture the encoder has
+	again := !v.dirty && !v.key // the picture the encoder has
+	var err error
+	if again {
+		pix = nil
+	} else if capt.onGPU {
+		err = v.enc.load(capt.dd.pic, capt.mon.W, capt.mon.H, w, h)
+	}
+	if err != nil {
+		ss.videoFailed(v, err, w, h, st)
+		return true
 	}
 	target := videoTarget(videoBitrateCap(st.Quality, v.enc.W, v.enc.H, st.FPS), v.est)
 	isKey := v.key
 	results := v.results
-	err := v.enc.Start(pix, w, h, isKey, target, qp, func(au []byte, err error) {
+	err = v.enc.Start(pix, w, h, isKey, target, qp, func(au []byte, err error) {
 		r := videoResult{size: len(au), key: isKey, took: time.Since(now), err: err, area: area, qp: qp}
-		if pix == nil {
+		if again {
 			r.area = 0 // says nothing about changes
 		}
 		if err == nil && len(au) > 0 {
@@ -1319,16 +1364,22 @@ func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bo
 	return true
 }
 
-// videoFailed handles an encoder error: a graphics chip that fails is replaced
-// by the software encoder, which may fail a few times before the session goes
-// back to JPEG frames. False means v is no longer usable in this round.
+// videoFailed handles an encoder error: a graphics chip that fails gets its
+// pictures from the CPU, then it is replaced by the software encoder, which
+// may fail a few times before the session goes back to JPEG frames. False
+// means v is no longer usable in this round.
 func (ss *session) videoFailed(v *videoState, err error, w, h int, st streamSettings) bool {
 	v.key = true
 	if v.enc.HW {
-		noHardwareH264()
-		ss.srv.logf("video encode on the graphics chip: %v; using the software encoder", err)
+		if v.enc.gpu != nil {
+			noGPUH264()
+			ss.srv.logf("video encode without copies: %v; copying the pictures", err)
+		} else {
+			noHardwareH264()
+			ss.srv.logf("video encode on the graphics chip: %v; using the software encoder", err)
+		}
 		v.enc.Close()
-		if e, err2 := newH264Encoder(w, h, st.FPS, videoStartBitrate, ss.info.High); err2 == nil {
+		if e, err2 := newH264Encoder(w, h, st.FPS, videoStartBitrate, ss.info.High, nil); err2 == nil {
 			v.enc, v.results = e, make(chan videoResult, 4)
 			return true
 		} else {

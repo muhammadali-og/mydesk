@@ -43,7 +43,10 @@ func TestScaleBGRA(t *testing.T) {
 func TestDesktopDuplicationMatchesGDI(t *testing.T) {
 	setDPIAware()
 	mon := listMonitors()[0]
-	for _, scale := range []float64{1, 0.75} {
+	tries := 0
+	for scales := []float64{1, 0.75}; len(scales) > 0; {
+		scale := scales[0]
+		scales = scales[1:]
 		c, err := newCapturer(mon, scale)
 		if err != nil {
 			t.Fatal(err)
@@ -63,11 +66,6 @@ func TestDesktopDuplicationMatchesGDI(t *testing.T) {
 			c.close()
 			t.Skip("the screen did not change: no duplicated image to compare")
 		}
-		pix, err := c.grab()
-		if err != nil {
-			t.Fatal(err)
-		}
-		dx := append([]byte(nil), pix...)
 		start := time.Now()
 		const n = 20
 		for i := 0; i < n; i++ {
@@ -76,6 +74,11 @@ func TestDesktopDuplicationMatchesGDI(t *testing.T) {
 			}
 		}
 		perDD := time.Since(start) / n
+		pix, err := c.grab()
+		if err != nil {
+			t.Fatal(err)
+		}
+		dx := append([]byte(nil), pix...)
 
 		c.dd.close() // the same capturer through GDI
 		c.dd, c.ddWorked = nil, false
@@ -97,6 +100,10 @@ func TestDesktopDuplicationMatchesGDI(t *testing.T) {
 		mean := float64(diff) / float64(cnt)
 		t.Logf("scale %.2f %dx%d: duplication %v/frame, GDI %v; mean difference %.2f", scale, c.outW, c.outH, perDD, perGDI, mean)
 		if mean > 6 {
+			if tries++; tries < 6 { // someone is using this PC: the screen changed in between
+				scales = append(scales, scale)
+				continue
+			}
 			t.Fatalf("duplicated screen differs from GDI by %.2f per channel on average", mean)
 		}
 	}
