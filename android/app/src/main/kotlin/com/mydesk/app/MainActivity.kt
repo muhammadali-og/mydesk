@@ -239,6 +239,7 @@ class MainActivity : AppCompatActivity() {
         web.onResume()
         // Sharing was left on but the service isn't running (app updated, or killed by the system): bring it back.
         if (AppCore.hostingEnabled && !HostService.running) setHosting(true)
+        Updater.onResume(this)
         schedulePush()
     }
 
@@ -320,6 +321,8 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
+    private fun openPage(i: Intent) = runOnUiThread { try { startActivity(i) } catch (_: ActivityNotFoundException) {} }
+
     private fun batteryExempt(): Boolean =
         getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
 
@@ -338,6 +341,7 @@ class MainActivity : AppCompatActivity() {
                     .put("batteryExempt", batteryExempt())
                     .put("captureMode", AppCore.captureMode),
             )
+            Updater.addTo(st)
             st.toString()
         } catch (e: Exception) {
             err(e.message ?: "state unavailable")
@@ -444,8 +448,20 @@ class MainActivity : AppCompatActivity() {
                 }
                 "requestCapture" -> { runOnUiThread { if (askSound()) captureAfterSound = true else requestCapture() }; ok() }
                 "openAccessibilitySettings" -> {
-                    val to = if (CONTROLLABLE) Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS) else Intent(Intent.ACTION_VIEW, Uri.parse(CONTROL_HELP))
-                    runOnUiThread { try { startActivity(to) } catch (_: ActivityNotFoundException) {} }
+                    openPage(AppCore.controlSettings())
+                    ok()
+                }
+                "setUpdateCheck" -> { Updater.setAuto(a.getBoolean("on")); ok() }
+                "checkUpdate" -> { AppCore.io.execute { Updater.check() }; """{"started":true}""" }
+                "openUpdate" -> {
+                    openPage(Intent(Intent.ACTION_VIEW, Uri.parse((Updater.info ?: return err("no update available")).url)))
+                    ok()
+                }
+                "installUpdate" -> {
+                    if (!packageManager.canRequestPackageInstalls()) {
+                        Updater.waitForPermission()
+                        openPage(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                    } else AppCore.io.execute { Updater.install() }
                     ok()
                 }
                 "setHosting" -> {
@@ -530,7 +546,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val CONTROL_HELP = "https://github.com/muhammadali-og/mydesk#control-this-phone"
         const val EXTRA_RESUME_CAPTURE = "resume_capture"
         const val EXTRA_RESUME_TOKEN = "resume_token"
     }
