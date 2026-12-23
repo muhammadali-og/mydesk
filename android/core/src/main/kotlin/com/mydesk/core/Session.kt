@@ -64,10 +64,10 @@ class Session internal constructor(
     private val forceKey = AtomicBoolean(false)
     private val lock = Any()
     private val video = info.video
-    /** The viewer asked for JPEG frames (it got no picture), or the encoder kept failing. */
+    /** The viewer asked for JPEG frames (it got no picture). */
     private val noVideo = AtomicBoolean(info.video == null)
     private var quality = 60
-    private var fps = if (info.video != null) 30 else 15 // a video frame costs little; unchanged screens are skipped
+    private var fps = if (info.video != null) MAX_FPS else 15
     private var scale = 1.0
     private var lastX = 0f
     private var lastY = 0f
@@ -82,10 +82,13 @@ class Session internal constructor(
         }) { host.log("$name: $it") }
     }
     private val keys = KeyState()
+    private var inputRefused = "" // the [noInput] the viewer was told about; read thread only
     private var screenW = 0
     private var screenH = 0
 
     val isStopped: Boolean get() = stopped.get()
+
+    internal fun flush(ms: Long) = pipe.flush(ms)
 
     override fun stop() {
         if (stopped.compareAndSet(false, true)) pipe.close()
@@ -134,6 +137,7 @@ class Session internal constructor(
             stop()
             reader.interrupt()
             transfers?.close()
+            video?.stop()
             sound?.setOn(false)
             clearDrawing()
         }
@@ -174,7 +178,7 @@ class Session internal constructor(
             "mon", "cfg" -> {
                 if (t == "cfg") synchronized(lock) {
                     if (m.has("quality")) quality = m.optInt("quality", quality).coerceIn(10, 95)
-                    if (m.has("fps")) fps = m.optInt("fps", fps).coerceIn(1, 30)
+                    if (m.has("fps")) fps = m.optInt("fps", fps).coerceIn(1, MAX_FPS)
                     if (m.has("scale")) scale = m.optDouble("scale", scale).coerceIn(0.25, 1.0)
                 }
                 reconfig.set(true)
@@ -268,9 +272,23 @@ class Session internal constructor(
         return (nx.coerceIn(0.0, 1.0) * (w - 1)).toFloat() to (ny.coerceIn(0.0, 1.0) * (h - 1)).toFloat()
     }
 
+    /** Why nobody can control this device: "off" = its user has to switch it on, "none" = this build can't; else null. */
+    private fun noInput() = when {
+        !host.input.controllable -> "none"
+        !host.input.available() -> "off"
+        else -> null
+    }
+
     private fun handleInput(t: String, m: JSONObject) {
         val inp = host.input
-        if (!inp.available()) { err("input control is not enabled on this device (accessibility service)"); return }
+        noInput()?.let { why ->
+            if (why != inputRefused) {
+                inputRefused = why // once: a moving mouse sends dozens of messages a second
+                err(if (why == "none") "This phone can only be watched: its MyDesk app has no phone control."
+                    else "This phone can't be controlled yet: someone there has to switch on MyDesk under Accessibility.")
+            }
+            return
+        }
         try {
             when (t) {
                 "mm" -> { val (x, y) = px(m.optDouble("x"), m.optDouble("y")); lastX = x; lastY = y; inp.pointer(x, y, "move") }
@@ -382,10 +400,9 @@ class Session internal constructor(
         var seq = 0L
         val src = host.screen
         var v: VideoOut? = null // this hello's mode: the video track, or JPEG frames with acks
-        var vFails = 0
-        var vLast = 0L
         var toldAudio = false // what the last hello offered
         var toldDraw = false
+        var toldNoInput: String? = null
 
         fun setup(): Boolean {
             val sw = src.width
@@ -394,17 +411,21 @@ class Session internal constructor(
             val sc: Double
             val q: Int
             val f: Int
-            synchronized(lock) { sc = scale; q = quality; f = fps }
-            screenW = sw; screenH = sh
-            val nw = if (sc >= 1.0) sw else maxOf(16, Math.round(sw * sc).toInt()) and 1.inv()
-            val nh = if (sc >= 1.0) sh else maxOf(16, Math.round(sh * sc).toInt()) and 1.inv()
-            if (enc == null || nw != outW || nh != outH) enc = TileEncoder(nw, nh)
             v = if (noVideo.get()) null else video
-            // The viewer gives up on video 5 s after a video hello without a picture, and on a phone capture
+            val vo = v
+            synchronized(lock) { sc = scale; q = quality; f = if (vo != null) fps else minOf(fps, MAX_JPEG_FPS) }
+            screenW = sw; screenH = sh
+            // The viewer gives up on video when no picture follows a video hello, and on a phone capture
             // may still be waiting for the user to allow it: say "video" only once there is a frame.
-            if (v != null && src.frame() == null) return false
-            outW = nw; outH = nh
-            v?.configure(outW, outH, maxBitrate(outW, outH, f, q))
+            if (vo != null && !src.ready()) return false
+            if (vo != null) vo.size(sc).let { outW = it.first; outH = it.second }
+            else {
+                video?.stop()
+                val nw = if (sc >= 1.0) sw else maxOf(16, Math.round(sw * sc).toInt()) and 1.inv()
+                val nh = if (sc >= 1.0) sh else maxOf(16, Math.round(sh * sc).toInt()) and 1.inv()
+                if (enc == null || nw != outW || nh != outH) enc = TileEncoder(nw, nh)
+                outW = nw; outH = nh
+            }
             val p = perm
             val hello = JSONObject()
                 .put("t", "hello").put("host", host.deviceName())
@@ -416,13 +437,16 @@ class Session internal constructor(
             if (toldAudio && !au) sound?.setOn(false)
             toldAudio = au
             toldDraw = host.input.canDraw()
+            toldNoInput = noInput()
             if (au) hello.put("audio", true)
             if (toldDraw) hello.put("draw", true)
             if (host.wakeTargets().isNotEmpty()) hello.put("wake", true)
-            hello.put("switch", true)
+            hello.put("switch", true).put("touch", true) // a touch screen, without a pointer
+            toldNoInput?.let { hello.put("noinput", it) }
             if (host.sysinfo != null) hello.put("sysinfo", true)
             sendJson(hello)
             forceKey.set(true)
+            vo?.start(outW, outH, f, maxBitrate(outW, outH, f, q))
             return true
         }
 
@@ -430,15 +454,24 @@ class Session internal constructor(
             checkIdle()
             if (stopped.get()) return
             // permission, screen capture or the accessibility service came or went
-            if (audioOk() != toldAudio || host.input.canDraw() != toldDraw) reconfig.set(true)
-            if (reconfig.getAndSet(false) || enc == null) {
+            if (audioOk() != toldAudio || host.input.canDraw() != toldDraw || noInput() != toldNoInput) reconfig.set(true)
+            if (reconfig.getAndSet(false)) {
                 if (!setup()) { reconfig.set(true); noFrame(200); continue }
             }
-            val st: Triple<Int, Int, Double>
-            synchronized(lock) { st = Triple(quality, fps, scale) }
-            val start = System.nanoTime()
             val vo = v
-            if (vo == null && !waitForSlot()) return // video has no acks: the track paces itself
+            if (vo != null) { // the track paces itself; this thread only watches
+                if (!src.ready()) { noFrame(50); continue }
+                noFrameSince = 0L
+                if (src.width != screenW || src.height != screenH) { reconfig.set(true); continue }
+                if (forceKey.getAndSet(false)) vo.refresh()
+                sleep(50)
+                continue
+            }
+            val q: Int
+            val f: Int
+            synchronized(lock) { q = quality; f = minOf(fps, MAX_JPEG_FPS) }
+            val start = System.nanoTime()
+            if (!waitForSlot()) return
             val frame = src.frame()
             if (frame == null) { noFrame(50); continue }
             noFrameSince = 0L
@@ -446,25 +479,15 @@ class Session internal constructor(
             val e = enc ?: continue
             val packed = TileEncoder.pack(frame, outW, outH)
             val d = e.diff(packed, forceKey.getAndSet(false))
-            if (vo != null) {
-                // an unchanged screen is not encoded, but a frame still goes out every second
-                if (d.rects.isNotEmpty() || start - vLast >= 1_000_000_000L) {
-                    vLast = start
-                    if (vo.send(ScreenFrame(outW, outH, outW * 4, 4, java.nio.ByteBuffer.wrap(packed)))) vFails = 0
-                    else if (++vFails >= VIDEO_MAX_FAILS) {
-                        host.log("video: encoding keeps failing, back to JPEG frames")
-                        noVideo.set(true); reconfig.set(true)
-                    }
-                }
-            } else if (d.rects.isNotEmpty()) {
+            if (d.rects.isNotEmpty()) {
                 val pf = ScreenFrame(outW, outH, outW * 4, 4, java.nio.ByteBuffer.wrap(packed))
-                val jpegs = try { host.encodeRects(pf, d.rects, st.first) } catch (ex: Exception) { host.log("encode: ${ex.message}"); continue }
+                val jpegs = try { host.encodeRects(pf, d.rects, q) } catch (ex: Exception) { host.log("encode: ${ex.message}"); continue }
                 seq++
                 val bytes = TileEncoder.packFrame(seq, d.key, outW, outH, d.rects, jpegs)
                 inFlight.incrementAndGet()
                 try { ch.send(Mdp.INNER_FRAME, bytes) } catch (ex: IOException) { return }
             }
-            val gap = 1_000_000_000L / st.second - (System.nanoTime() - start)
+            val gap = 1_000_000_000L / f - (System.nanoTime() - start)
             if (gap > 0) sleep(gap / 1_000_000)
         }
     }
@@ -474,7 +497,8 @@ class Session internal constructor(
     }
 
     companion object {
-        const val VIDEO_MAX_FAILS = 5
+        const val MAX_FPS = 60
+        const val MAX_JPEG_FPS = 30
 
         /** Bitrate cap from the quality setting: about 0.02-0.12 bits per pixel and frame, at most 12 Mbit/s (as on Windows). */
         fun maxBitrate(w: Int, h: Int, fps: Int, quality: Int): Int {

@@ -138,10 +138,8 @@ class MyDeskHost(
     @Synchronized fun stop() {
         if (!running) return
         running = false
-        resume.clear()
-        stops++
         support.clear()
-        sessions.values.forEach { it.markEndedByHost(); it.stop() }
+        endSessions() // before the pool goes: it runs the sessions
         pool?.shutdownNow()
         encPool?.shutdownNow()
         pool = null
@@ -150,6 +148,29 @@ class MyDeskHost(
         pending.values.forEach { it.answer.offer(Answer("reject", 0)) }
         brokerOnline.replaceAll { _, _ -> false }
         changed()
+    }
+
+    /** The phone's user ended everything: no session can be resumed, and sharing stays as it is. Takes up to [BYE_MS]. */
+    fun endSessions() {
+        resume.revokeWhere(sessions.values.map { it.grant }) { true }
+        resume.clear()
+        stops++
+        val all = sessions.values.toList()
+        all.forEach { it.markNormalEnd(); it.markEndedByHost() }
+        bye(all, "ended on the phone")
+        changed()
+    }
+
+    /** Says why and ends [list]. The bye gets the time to leave, but a dead link can't hold this up. */
+    private fun bye(list: List<Session>, reason: String) {
+        val until = System.nanoTime() + BYE_MS * 1_000_000
+        list.map { s ->
+            Thread({
+                s.sendJson(JSONObject().put("t", "bye").put("reason", reason))
+                try { s.flush(BYE_MS) } catch (_: InterruptedException) {}
+            }, "mydesk-bye").apply { isDaemon = true; start() }
+        }.forEach { it.join(maxOf(1L, (until - System.nanoTime()) / 1_000_000)) }
+        list.forEach { it.stop() }
     }
 
     // ------------------------------------------------------------------ settings
@@ -465,8 +486,7 @@ class MyDeskHost(
     internal fun end(s: Session, reason: String) {
         s.markNormalEnd()
         resume.revokeGrant(s.grant)
-        s.sendJson(JSONObject().put("t", "bye").put("reason", reason))
-        s.stop()
+        bye(listOf(s), reason)
     }
 
     /**
@@ -632,8 +652,7 @@ class MyDeskHost(
             // tell this viewer before the bye (as the Windows host does), so it forgets the trust at once
             s.sendJson(JSONObject().put("t", "trusted").put("until", -1))
         }
-        s.sendJson(JSONObject().put("t", "bye").put("reason", "disconnected by host"))
-        s.stop()
+        bye(listOf(s), "disconnected by host")
         if (removed != null) pushTrustAll() // other live sessions of the same device
         changed()
         return if (removed != null) Disconnect.UNTRUSTED else Disconnect.DISCONNECTED
@@ -1114,6 +1133,7 @@ class MyDeskHost(
         const val ASK_PER_MIN = 3
         const val ASK_GLOBAL_PER_MIN = 8
         const val APPROVAL_TIMEOUT_MS = 30_000L
+        const val BYE_MS = 1000L
         const val TRUST_OFF_MSG = "Trusted devices are switched off in Settings"
         /** Allowed idle timeouts in minutes (0 = never). */
         val IDLE_CHOICES = setOf(0, 5, 15, 30, 60, 240)

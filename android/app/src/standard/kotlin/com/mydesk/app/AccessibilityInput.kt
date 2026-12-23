@@ -9,6 +9,7 @@ const val APK_SUFFIX = ""
 
 class AccessibilityInput(@Suppress("UNUSED_PARAMETER") cap: ScreenCapturer) : InputSink {
     override fun available() = false
+    override val controllable get() = false
     override fun pointer(x: Float, y: Float, action: String) {}
     override fun scroll(dx: Float, dy: Float) {}
     override fun text(s: String) {}
