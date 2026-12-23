@@ -83,6 +83,8 @@ type capturer struct {
 	ddRetry    time.Time // when to try it again
 	current    bool      // pix holds dd's last image and the cursor
 	noCursor   bool
+	gpu        *gpuDev // the encoder takes pictures that stay on this graphics chip; nil: it can't
+	onGPU      bool    // the last picture did: it is dd.pic, not pix
 }
 
 const ddRetryGap = 2 * time.Second
@@ -150,21 +152,32 @@ func (c *capturer) grab() ([]byte, error) {
 // next is grab, but waits up to wait for the screen to change and reports
 // whether it did: a frame is taken the moment it is on the screen, and a still
 // screen costs nothing. GDI can't tell: it returns at once with changed set.
+// pix is nil when the picture is on the graphics chip (onGPU); rects says what
+// changed there.
 func (c *capturer) next(wait time.Duration) (pix []byte, changed bool, err error) {
 	if c.dd == nil && c.ddWorked && time.Now().After(c.ddRetry) {
 		c.dd, _ = newDupl(c.mon)
 		c.ddRetry = time.Now().Add(ddRetryGap)
 	}
 	if c.dd != nil {
-		changed, err := c.dd.frame(c.pix, c.outW, c.outH, wait, c.current, c.noCursor)
+		dst := c.pix
+		if c.gpu == c.dd.g && c.noCursor {
+			dst = nil
+		}
+		if gpu := dst == nil; gpu != c.onGPU {
+			c.onGPU, c.current = gpu, false
+		}
+		changed, err := c.dd.frame(dst, c.outW, c.outH, wait, c.current, c.noCursor)
 		switch err {
 		case nil:
 			if changed {
 				c.current = true
-				c.drawCursor()
-				pGdiFlush.Call()
+				if dst != nil {
+					c.drawCursor()
+					pGdiFlush.Call()
+				}
 			}
-			return c.pix, changed, nil
+			return dst, changed, nil
 		case errNoDesktopFrame: // GDI this once
 		default: // access lost (mode change, desktop switch...): GDI until it works again
 			c.dd.close()
@@ -172,7 +185,7 @@ func (c *capturer) next(wait time.Duration) (pix []byte, changed bool, err error
 			c.ddRetry = time.Now().Add(ddRetryGap)
 		}
 	}
-	c.current = false
+	c.current, c.onGPU = false, false
 	screen, _, _ := pGetDC.Call(0)
 	if screen == 0 {
 		return nil, false, errors.New("GetDC failed")
@@ -192,6 +205,30 @@ func (c *capturer) next(wait time.Duration) (pix []byte, changed bool, err error
 	c.drawCursor()
 	pGdiFlush.Call()
 	return c.pix, true, nil
+}
+
+// rects lists what the last picture changed, for one on the graphics chip.
+func (c *capturer) rects() []rect {
+	if c.dd.changed == nil {
+		return []rect{{0, 0, c.outW, c.outH}}
+	}
+	out := make([]rect, len(c.dd.changed))
+	for i, r := range c.dd.changed {
+		out[i] = outRect(r, c.mon.W, c.mon.H, c.outW, c.outH)
+	}
+	return out
+}
+
+// pixels returns the last picture as BGRA, wherever it is (without the pointer
+// when noCursor is set). It is overwritten like grab's.
+func (c *capturer) pixels() ([]byte, error) {
+	if !c.onGPU {
+		return c.pix, nil
+	}
+	if err := c.dd.put(false, c.dd.pic); err != nil {
+		return nil, err
+	}
+	return c.pix, c.dd.read(c.pix, c.outW, c.outH)
 }
 
 func (c *capturer) drawCursor() {

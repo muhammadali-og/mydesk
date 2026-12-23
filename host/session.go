@@ -943,7 +943,11 @@ func (ss *session) captureLoop() {
 			vid.enc = nil
 		}
 		if ss.info.Video && !ss.noVideo.Load() {
-			ve, err := newH264Encoder(c.outW, c.outH, st.FPS, videoStartBitrate, ss.info.High)
+			var g *gpuDev
+			if c.dd != nil {
+				g = c.dd.g
+			}
+			ve, err := newH264Encoder(c.outW, c.outH, st.FPS, videoStartBitrate, ss.info.High, g)
 			if err != nil {
 				ss.srv.logf("video: %v; sending JPEG frames instead", err)
 				ss.noVideo.Store(true)
@@ -955,6 +959,9 @@ func (ss *session) captureLoop() {
 				mode := "constant quality"
 				if !ve.QP {
 					mode = "constant bitrate"
+				}
+				if ve.gpu != nil { // while the viewer draws the pointer itself
+					mode += ", no copies"
 				}
 				ss.srv.logf("video: H.264 %dx%d, %s, %s", ve.W, ve.H, kind, mode)
 				vid = videoState{enc: ve, key: true, est: vid.est, results: make(chan videoResult, 4)}
@@ -1063,6 +1070,10 @@ func (ss *session) captureLoop() {
 			feedAsked, feed = asked, cursorFeed{shapes: map[uint32]bool{}}
 		}
 		capt.hideCursor(asked > 0)
+		capt.gpu = nil
+		if vid.enc != nil && vid.enc.gpu != nil {
+			capt.gpu = vid.enc.gpu.g
+		}
 		pix, changed, err := capt.next(wait)
 		if asked > 0 {
 			feed.send(ss, capt.mon)
@@ -1080,7 +1091,15 @@ func (ss *session) captureLoop() {
 		}
 		failures = 0
 		if vid.enc != nil {
-			if !ss.sendVideo(enc, &vid, pix, changed, capt.outW, capt.outH, st) {
+			var rects []rect
+			switch {
+			case !changed:
+			case capt.onGPU:
+				rects = capt.rects()
+			default:
+				rects, _ = enc.diff(pix, false)
+			}
+			if !ss.sendVideo(&vid, capt, pix, rects, st) {
 				return
 			}
 			gap := frameGap
@@ -1167,11 +1186,12 @@ func (v *videoState) wait() time.Duration {
 
 func (v *videoState) fastEnough(fps int) bool { return fps <= videoSoftFPS || v.enc == nil || v.enc.HW }
 
-// sendVideo encodes and sends the screen when it changed, when a key frame
+// sendVideo encodes and sends the screen when it changed (rects), when a key frame
 // is due, a few more times once it stopped changing, or as a heartbeat; but
 // only when the link has room. False means the connection is gone.
-func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bool, w, h int, st streamSettings) bool {
+func (ss *session) sendVideo(v *videoState, capt *capturer, pix []byte, rects []rect, st streamSettings) bool {
 	now := time.Now()
+	w, h := capt.outW, capt.outH
 	for more := true; more; {
 		select {
 		case r := <-v.results:
@@ -1194,18 +1214,18 @@ func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bo
 			more = false
 		}
 	}
+	if capt.onGPU && v.enc.gpu == nil { // the encoder was just replaced: the next picture is on the CPU
+		return true
+	}
 	key, br := ss.tr.VideoFeedback()
 	if br > 0 {
 		v.est = br
 	}
 	// The viewer repeats its request until the key frame has arrived.
 	v.key = v.key || ss.forceKey.Swap(false) || (key && now.Sub(v.lastKey) > videoKeyGap)
-	if changed {
-		rects, _ := enc.diff(pix, false) // only to see whether anything changed
-		v.dirty = v.dirty || len(rects) > 0
-		for _, r := range rects {
-			v.area += float64(r.W * r.H)
-		}
+	v.dirty = v.dirty || len(rects) > 0
+	for _, r := range rects {
+		v.area += float64(r.W * r.H)
 	}
 	still := now.Sub(v.lastSent)
 	sharpen := v.qp.rough > 0 && still > qpRest
@@ -1233,15 +1253,23 @@ func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bo
 	default:
 		qp, _ = v.qp.sharpen(st.Quality, link, whole)
 	}
-	if !v.dirty && !v.key {
-		pix = nil // the picture the encoder has
+	again := !v.dirty && !v.key // the picture the encoder has
+	var err error
+	if again {
+		pix = nil
+	} else if capt.onGPU {
+		err = v.enc.load(capt.dd.pic, capt.mon.W, capt.mon.H, w, h)
+	}
+	if err != nil {
+		ss.videoFailed(v, err, w, h, st)
+		return true
 	}
 	target := videoTarget(videoBitrateCap(st.Quality, v.enc.W, v.enc.H, st.FPS), v.est)
 	isKey := v.key
 	results := v.results
-	err := v.enc.Start(pix, w, h, isKey, target, qp, func(au []byte, err error) {
+	err = v.enc.Start(pix, w, h, isKey, target, qp, func(au []byte, err error) {
 		r := videoResult{size: len(au), key: isKey, err: err, area: area, qp: qp}
-		if pix == nil {
+		if again {
 			r.area = 0 // says nothing about changes
 		}
 		if err == nil && len(au) > 0 {
@@ -1268,16 +1296,22 @@ func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bo
 	return true
 }
 
-// videoFailed handles an encoder error: a graphics chip that fails is replaced
-// by the software encoder, which may fail a few times before the session goes
-// back to JPEG frames. False means v is no longer usable in this round.
+// videoFailed handles an encoder error: a graphics chip that fails gets its
+// pictures from the CPU, then it is replaced by the software encoder, which
+// may fail a few times before the session goes back to JPEG frames. False
+// means v is no longer usable in this round.
 func (ss *session) videoFailed(v *videoState, err error, w, h int, st streamSettings) bool {
 	v.key = true
 	if v.enc.HW {
-		noHardwareH264()
-		ss.srv.logf("video encode on the graphics chip: %v; using the software encoder", err)
+		if v.enc.gpu != nil {
+			noGPUH264()
+			ss.srv.logf("video encode without copies: %v; copying the pictures", err)
+		} else {
+			noHardwareH264()
+			ss.srv.logf("video encode on the graphics chip: %v; using the software encoder", err)
+		}
 		v.enc.Close()
-		if e, err2 := newH264Encoder(w, h, st.FPS, videoStartBitrate, ss.info.High); err2 == nil {
+		if e, err2 := newH264Encoder(w, h, st.FPS, videoStartBitrate, ss.info.High, nil); err2 == nil {
 			v.enc, v.results = e, make(chan videoResult, 4)
 			return true
 		} else {
