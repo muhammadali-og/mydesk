@@ -1,0 +1,24 @@
+# "Exit completely" on a real Windows service. It can't be tested on a PC that is in use.
+name: Service test
+
+on:
+  push:
+    paths: ['host/service*.go', 'scripts/test-service.ps1', '.github/workflows/service.yml']
+    branches-ignore: ['main']
+
+permissions:
+  contents: read
+
+jobs:
+  service:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: host/go.mod
+      - shell: pwsh
+        run: |
+          scripts\build.ps1 -SkipTests
+          scripts\test-service.ps1

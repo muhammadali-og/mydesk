@@ -75,6 +75,25 @@ func TestFrontEndEndsSessions(t *testing.T) {
 	}
 }
 
+// Closing the front on purpose answers only once the viewers were told:
+// "Exit completely" stops the service right after.
+func TestFrontQuitSaysGoodbye(t *testing.T) {
+	u := testUI(t)
+	msgs := make(chan map[string]any, 8)
+	ss := &session{srv: u.srv, sid: "s1", since: time.Now(), tr: tapTransport{json: msgs}}
+	ss.ctx, ss.stop = context.WithCancel(context.Background())
+	u.srv.addSession(ss)
+	go func() { <-ss.ctx.Done(); u.srv.removeSession(ss) }()
+	w := httptest.NewRecorder()
+	u.handleFrontQuit(w, httptest.NewRequest(http.MethodPost, "/ui/api/front/quit", nil))
+	if w.Code != http.StatusOK || len(u.srv.listSessions()) != 0 {
+		t.Fatalf("status %d, %d sessions left", w.Code, len(u.srv.listSessions()))
+	}
+	if m := <-msgs; m["t"] != "bye" {
+		t.Errorf("the viewer got %v, not a goodbye", m)
+	}
+}
+
 // The front comes back when it is missing, but not after the user closed it,
 // until someone connects.
 func TestKeepFront(t *testing.T) {
