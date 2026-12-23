@@ -2,13 +2,16 @@
 import { $, el } from './util.js';
 
 /** What is wrong right now. s is one second: { fps, rtt, base (the lowest rtt), loss 0..1, behind (this device can't
- *  decode fast enough), quiet (seconds without anything from the host), host: its { new, sent, enc, held, cpu } or null }. */
+ *  decode fast enough), hot (its processor is at its limit), quiet (seconds without anything from the host), host: its { new, sent, enc, held, cpu } or null }. */
 export function judge(s) {
   const h = s.host, moving = !h || h.new >= 5;
   if (s.quiet >= 3) return 'silent';
   if (s.behind) return 'here';
-  if (s.loss >= 0.03 || s.rtt > Math.max(200, (s.base || 0) + 150) || (h && moving && h.held >= 25)) return 'net';
-  if (h && moving && (h.cpu >= 92 || h.enc >= 40) && s.fps < 30) return 'there';
+  if (s.loss >= 0.03) return 'net';
+  // A processor at its limit, on either side, delays the answers and the sending just as a slow network does.
+  const slow = s.rtt > Math.max(200, (s.base || 0) + 150) || (h && moving && h.held >= 25);
+  if (h && moving && (h.cpu >= 92 || h.enc >= 40) && (slow || s.fps < 30)) return 'there';
+  if (slow) return s.hot ? 'here' : 'net';
   return h && !moving ? 'still' : 'good';
 }
 export const VERDICTS = {
@@ -17,9 +20,9 @@ export const VERDICTS = {
   net: ['Slow internet', 'The internet between the two devices is slow right now. MyDesk sends fewer or coarser pictures until it recovers.'],
   silent: ['No answer', 'Nothing arrives from the other device. Its internet or yours is interrupted.'],
   there: ['That PC is busy', 'The other PC is busy with its own programs, so it sends fewer pictures.'],
-  here: ['This device is slow', 'This device can’t show the pictures fast enough. Close other programs, or pick a lower quality.'],
+  here: ['This device is busy', 'This device can’t show the pictures fast enough. Close other programs, or pick a lower quality.'],
 };
-const PAST = { net: 'Slow internet', silent: 'No answer from the other device', there: 'The other PC was busy', here: 'This device was too slow', lost: 'Connection lost' };
+const PAST = { net: 'Slow internet', silent: 'No answer from the other device', there: 'The other PC was busy', here: 'This device was too busy', lost: 'Connection lost' };
 
 // Problems of this session, the newest first: { kind, at, until }. One that comes back within GAP_MS goes on.
 const GAP_MS = 5000, KEEP = 20;
@@ -33,6 +36,9 @@ export function note(kind, now = Date.now()) {
   past.unshift({ kind, at: now, until: now });
   past.length = Math.min(past.length, KEEP);
 }
+// How busy this device is, where the browser tells (Chrome, Edge and the Windows app; not Android).
+let hot = false;
+try { new PressureObserver((r) => { hot = r.at(-1).state === 'critical'; }).observe('cpu', { sampleInterval: 1000 })?.catch(() => {}); } catch { /* unknown here */ }
 export function onStat(m) {
   const n = (k) => (Number.isFinite(m[k]) ? m[k] : 0);
   hostStat = { new: n('new'), sent: n('sent'), enc: n('enc'), held: n('held'), est: n('est'), cpu: n('cpu'), hw: m.hw === true, fresh: true };
@@ -42,7 +48,7 @@ export function sample(s, now = Date.now()) {
   if (s.rtt > 0) base = base ? Math.min(base, s.rtt) : s.rtt;
   quiet = hostStat && !hostStat.fresh && !s.kbs ? quiet + 1 : 0;
   if (hostStat) hostStat.fresh = false;
-  last = { ...s, base, quiet, host: hostStat };
+  last = { ...s, base, quiet, host: hostStat, hot };
   const k = judge(last);
   run = { kind: k, n: run.kind === k ? run.n + 1 : 1 };
   if (run.n >= 2 || !verdict) verdict = k;

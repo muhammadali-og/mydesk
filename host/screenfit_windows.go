@@ -1,7 +1,7 @@
 package main
 
-// "Match my window": the monitor a viewer looks at takes the resolution that
-// fits the viewer's window best, so the picture needs no shrinking. The change
+// "Match my window": the monitor a viewer looks at takes the shape of the
+// viewer's window, so the picture fills it without borders. The change
 // is temporary (CDS_FULLSCREEN: Windows itself undoes it when this process
 // ends, however it ends) and is undone when the session is over.
 // shortcut: only the resolutions the monitor offers, a free size needs a signed display driver.
@@ -9,6 +9,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"syscall"
 	"time"
@@ -111,23 +112,26 @@ func displayModes(dev string, now devMode) (out []devMode) {
 	return out
 }
 
-// pickMode chooses the resolution for a window of w x h pixels: the largest
-// that fits into it, else the one that has to shrink least.
-func pickMode(modes []devMode, w, h int) (best devMode, ok bool) {
-	var score float64
+// pickMode chooses the resolution for a window of w x h pixels: the one that is
+// closest to its shape without making things much larger or smaller than they
+// are at the monitor's own resolution, usual. That one wins a tie, and stays
+// when no other suits the window clearly better.
+func pickMode(modes []devMode, usual devMode, w, h int) devMode {
+	cost := func(m devMode) float64 {
+		shape := math.Abs(math.Log(float64(m.W) / float64(m.H) * float64(h) / float64(w)))
+		size := math.Abs(math.Log(float64(m.W) * float64(m.H) / float64(usual.W) / float64(usual.H)))
+		return 3*shape + size
+	}
+	best, least := usual, cost(usual)-0.1
 	for _, m := range modes {
 		if m.W < fitMinW || m.H < fitMinH {
 			continue
 		}
-		s := min(float64(w)/float64(m.W), float64(h)/float64(m.H)) // below 1: it is shrunk by this much
-		if s >= 1 {
-			s = 1 + float64(m.W)*float64(m.H)
-		}
-		if s > score {
-			best, score, ok = m, s, true
+		if c := cost(m); c < least {
+			best, least = m, c
 		}
 	}
-	return
+	return best
 }
 
 var changeDisplay = func(dev string, m *devMode, flags uintptr) error { // replaced in tests
@@ -174,10 +178,11 @@ func fitScreen(owner any, mon Monitor, w, h int) (int, int, error) {
 	if !ok {
 		return 0, 0, errors.New("the resolution of this monitor can't be read")
 	}
-	m, ok := pickMode(displayModes(dev, now), w, h)
-	if !ok {
-		return 0, 0, errors.New("this monitor offers no other resolution")
+	usual := now
+	if f.dev != "" {
+		usual = f.prev
 	}
+	m := pickMode(displayModes(dev, now), usual, w, h)
 	if m.W != now.W || m.H != now.H {
 		m.Fields = dmSizeFields
 		if err := changeDisplay(dev, &m, cdsTest); err != nil {

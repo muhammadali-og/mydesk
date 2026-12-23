@@ -493,7 +493,7 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   const realNow = performance.now.bind(performance); let skew = 5000; performance.now = () => realNow() + skew;   // the last touch is long ago
   v.handleCursor({ t: 'cur', id: 7, png: 'AAAA', hx: 3, hy: 4 });
   v.handleCursorPos({ x: 0.5, y: 0.5 });
-  assert.equal(ptr.hidden, false); assert.equal(ptr.style.transform, 'translate(497px,296px)');
+  assert.equal(ptr.hidden, false); assert.equal(ptr.style.transform, 'translate(497px,296px) scale(1)');
   mouse(100, 60);
   assert.equal(ptr.hidden, true); assert.match(nodes.wrap.style.cursor, /AAAA\) 3 4, default$/);
   frame(); v.handleCursorPos({ x: 0.2, y: 0.2 });
@@ -548,12 +548,44 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.equal(v.fellBehind(s(60, 50, 0), s(120, 90, 0)), true);
   assert.equal(v.fellBehind(s(0, 0, 0), s(2, 0, 2)), false);       // a still screen says nothing
   assert.equal(v.fellBehind(s(0, 0, 0), {}), false);               // a browser that doesn't count them
+  const timed = (o, time) => ({ ...o, time });
+  assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 40, 20), 0.1)), false);   // decoding is quick: they came in a bunch
+  assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 40, 20), 0.6)), true);
   start(); sent = [];
   const bad = (n) => { for (let i = 0; i < n; i++) v.checkLag(s(0, 0, 0), s(60, 30, 30)); return sent.splice(0).map((m) => [m.fps, m.scale]); };
   assert.deepEqual(bad(2), []); v.checkLag(s(0, 0, 0), s(60, 60, 0));
-  assert.deepEqual(bad(3), [[30, 1]]); assert.equal(v.qualityLabel(), 'Balanced, reduced');
+  assert.deepEqual(bad(3), [[30, 1]]); assert.equal(v.qualityLabel(), 'Balanced, lowered for now');
   assert.deepEqual(bad(7), []); assert.deepEqual(bad(1), [[30, 0.75]]); assert.deepEqual(bad(8), [[30, 0.5]]); assert.deepEqual(bad(30), []);
+  // it goes back up by itself, one step after each calm while; when that fails, the next try waits twice as long
+  const good = (n, got = 60) => { for (let i = 0; i < n; i++) v.checkLag(s(0, 0, 0), s(got, got, 0)); return sent.splice(0).map((m) => [m.fps, m.scale]); };
+  assert.deepEqual(good(100, 0), []);                               // nothing moved: that proves nothing
+  assert.deepEqual(good(20), [[30, 0.75]]); assert.deepEqual(bad(8), [[30, 0.5]]);
+  assert.deepEqual(good(44), []); assert.deepEqual(good(1), [[30, 0.75]]);
   v.resumed(); v.handleHello(hello); assert.equal(v.qualityLabel(), 'Balanced');
+  sent = [];
+
+  // a PC is moved by trackpad, a phone by touch, unless the user chose; a phone that can't be controlled gets no input
+  v.setMode(''); v.handleHello(hello); assert.equal(v.getMode(), 'trackpad');
+  v.handleHello({ ...hello, touch: true }); assert.equal(v.getMode(), 'touch');
+  v.setMode('trackpad'); v.handleHello(hello); v.setMode('touch'); v.handleHello({ ...hello, touch: true }); assert.equal(v.getMode(), 'trackpad');
+  v.handleHello(hello); assert.equal(v.getMode(), 'touch');
+  assert.equal(v.isViewOnly(), false); v.handleHello({ ...hello, noinput: 'off' }); assert.equal(v.isViewOnly(), true);
+  v.handleHello(hello); assert.equal(v.isViewOnly(), false);
+
+  // the pointer is as large as in the picture, never tiny; while Windows draws it into the picture there is no second one
+  const arrow = nodes.wrap.kids.find((n) => n.className === 'remote-pointer');
+  globalThis.Image ||= class {};
+  const place = (w, h, m) => { nodes.stage.clientWidth = w; nodes.stage.clientHeight = h; v.handleHello(m); v.layout(); };
+  place(960, 540, { ...hello, w: 1920, h: 1080, monitors: [{ i: 0, w: 1920, h: 1080 }] });
+  v.handleCursor({ id: 5, png: 'x', hx: 4, hy: 2 }); v.handleCursorPos({ x: 0.5, y: 0.5 });
+  assert.equal(arrow.style.transform, 'translate(478px,269px) scale(0.5)');
+  place(192, 400, { ...hello, w: 1920, h: 1080, monitors: [{ i: 0, w: 1920, h: 1080 }] });
+  assert.match(arrow.style.transform, /scale\(0\.4\)$/);
+  assert.equal(nodes.wrap.style.transform, 'translate(0px,146px) scale(1)');
+  globalThis.matchMedia = (q) => ({ matches: q === '(pointer: coarse)' }); v.layout();   // held in the hand: the picture on top, the trackpad below
+  assert.equal(nodes.wrap.style.transform, 'translate(0px,0px) scale(1)'); delete globalThis.matchMedia;
+  v.handleCursor({ id: 5, drawn: true }); assert.equal(arrow.hidden, true); assert.equal(nodes.wrap.style.cursor, 'none');
+  v.handleCursor({ id: 5 }); assert.equal(arrow.hidden, false); assert.match(nodes.wrap.style.cursor, /^url/);
   sent = [];
 
   // nobody looks for 10 s: one frame a second, unless it is being recorded
@@ -628,6 +660,9 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.equal(info.judge({ ...s, host: { ...h, held: 40 } }), 'net');
   assert.equal(info.judge({ ...s, fps: 12, host: { ...h, cpu: 99 } }), 'there');
   assert.equal(info.judge({ ...s, behind: true, rtt: 900 }), 'here');
+  assert.equal(info.judge({ ...s, rtt: 900, host: { ...h, cpu: 99 } }), 'there');  // a busy PC answers late: not the internet
+  assert.equal(info.judge({ ...s, rtt: 900, hot: true }), 'here');
+  assert.equal(info.judge({ ...s, loss: 0.05, host: { ...h, cpu: 99 } }), 'net');
   assert.equal(info.judge({ ...s, quiet: 3 }), 'silent');
   info.reset();
   const slow = { ...s, kbs: 100, rtt: 900 }, ok = { ...s, kbs: 100 }, t = 1_000_000;
@@ -640,6 +675,16 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   info.note('lost', t + 9000); info.resumed(); assert.equal(info.history().length, 2); assert.equal(info.label(), 'Measuring…');
   for (let i = 0; i < 6; i++) info.sample({ ...ok, kbs: 0 }, t + 20000 + i * 1000);
   assert.equal(info.label(), 'Good');                                             // an old host sends no statistics: silence means nothing
+}
+
+// updates of the Android app: started here, followed in its state
+{
+  const log = [];
+  const b = androidBridge({ call: (m, json) => { log.push([m, JSON.parse(json)]); return JSON.stringify({ started: true }); } });
+  await b.checkUpdate(); await b.installUpdate(); await b.setUpdateCheck(0);
+  assert.deepEqual(log, [['checkUpdate', {}], ['installUpdate', {}], ['setUpdateCheck', { on: false }]]);
+  assert.equal(viewModel({}).updateState, null);
+  assert.deepEqual(viewModel({ update_state: { busy: true, progress: 130, checked: 5 } }).updateState, { busy: true, progress: 100, error: '', checked: 5, checkError: '' });
 }
 
 // saving a file on the phone: in parts, after the question old phones ask, and dropped when a part fails
