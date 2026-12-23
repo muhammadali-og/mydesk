@@ -88,6 +88,9 @@ func (a *guiApp) windowAPI(h http.Handler) http.Handler {
 			runtime.WindowFullscreen(*c)
 		} else {
 			runtime.WindowUnfullscreen(*c)
+			if hwnd := findAppWindow(); hwnd != 0 { // a maximized window gets its frame back after its last WM_SIZE: the page kept the full screen's height
+				pTrPostMessage.Call(hwnd, wmSize, 0, 0) // Wails measures the window itself
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})

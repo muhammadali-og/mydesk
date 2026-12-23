@@ -429,6 +429,7 @@
   <div id="dropZone" class="dropzone" hidden><p id="dropTxt"></p></div>
   <audio id="remoteSound" hidden></audio>
   <div id="viewBadge" class="badge" hidden>View only</div>
+  <div id="infoLine" class="infoline" hidden></div>
   <div id="recBadge" class="badge rec" hidden>REC</div>
   <div id="banner" hidden></div>
   <div id="reconn" role="status" aria-live="polite" hidden>
@@ -459,6 +460,11 @@
 
     <section id="p-quality" class="panel" hidden>
       <div class="choices" id="qualityRow" role="group" aria-label="Quality"></div>
+      <label class="switch-row" id="fineRow">
+        <span class="switch-text"><b>Extra-sharp text</b><small>Small and coloured text is sent once more without any loss when the screen rests. Not with Data saver.</small></span>
+        <input id="fineOn" type="checkbox" role="switch">
+        <span class="switch" aria-hidden="true"></span>
+      </label>
       <p class="note">Remembered on this device.</p>
     </section>
 
@@ -488,6 +494,20 @@
 
     <section id="p-system" class="panel" hidden>
       <dl id="sysList" class="facts"></dl>
+    </section>
+
+    <section id="p-info" class="panel" hidden>
+      <p id="infoVerdict" class="verdict" role="status"></p>
+      <label class="switch-row">
+        <span class="switch-text"><b>Show on the picture</b><small>A small line in the corner with the numbers that matter.</small></span>
+        <input id="infoOn" type="checkbox" role="switch">
+        <span class="switch" aria-hidden="true"></span>
+      </label>
+      <dl id="infoFacts" class="facts"></dl>
+      <div id="infoPast" hidden>
+        <h3>Problems in this session</h3>
+        <dl id="infoLog" class="facts"></dl>
+      </div>
     </section>
 
     <section id="p-clip" class="panel" hidden>
