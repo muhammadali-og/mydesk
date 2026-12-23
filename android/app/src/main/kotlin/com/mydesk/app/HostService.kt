@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -20,15 +21,18 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 /** Foreground service that keeps MyDeskHost listening while the UI is closed. */
 class HostService : Service() {
     private var wake: PowerManager.WakeLock? = null
+    private var wifi: WifiManager.WifiLock? = null
     private val listener: (String) -> Unit = { refresh() }
     @Volatile private var lastNotif = ""
     @Volatile private var stopping = false
     private val notifLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val askedControl = ConcurrentHashMap.newKeySet<String>() // sessions askForControl was called for
     private var prevSessions = 0
     private var prevResuming = 0
     @Volatile private var curId = ""
@@ -87,6 +91,14 @@ class HostService : Service() {
         return START_STICKY
     }
 
+    /**
+     * MyDesk was swiped away from the recent apps: whoever does that expects it to be over. Hosting stays on, and
+     * [refresh] stops the capture once the sessions are gone. "Always" is for phones nobody sits at.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (AppCore.captureMode == AppCore.MODE_CONNECT) AppCore.io.execute { AppCore.host.endSessions() }
+    }
+
     private fun attachProjection(code: Int, data: Intent?) {
         if (data == null || code != android.app.Activity.RESULT_OK) {
             goForeground(withProjection = false)
@@ -137,6 +149,7 @@ class HostService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(NOTIF_ID)
         nm.cancel(TAP_NOTIF_ID)
+        nm.cancel(CONTROL_NOTIF_ID)
     }
 
     override fun onDestroy() {
@@ -234,6 +247,29 @@ class HostService : Service() {
         }
     }
 
+    /** Someone may control this phone, but its user has not switched the accessibility service on. */
+    private fun askForControl(name: String) {
+        val nmc = NotificationManagerCompat.from(this)
+        if (!nmc.areNotificationsEnabled()) return
+        val text = "$name can only watch. To let them control this phone, switch on MyDesk under Accessibility."
+        val pi = PendingIntent.getActivity(
+            this, 4, AppCore.controlSettings().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val n = NotificationCompat.Builder(this, AppCore.CH_REQUESTS)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("MyDesk")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        synchronized(notifLock) {
+            if (!active()) return
+            try { nmc.notify(CONTROL_NOTIF_ID, n) } catch (_: SecurityException) {}
+        }
+    }
+
     /** Connect mode, no sessions left: drop the projection and its foreground-service type. */
     private fun stopIdleCapture() {
         AppCore.capturer.onStopped = null
@@ -279,6 +315,11 @@ class HostService : Service() {
                     askForCapture("$who connected — tap to share your screen")
                 }
                 if (capturing || (n == 0 && (connect || prevSessions > 0))) nm.cancel(TAP_NOTIF_ID)
+                val watching = if (!CONTROLLABLE || AppCore.input.available()) emptyList()
+                    else (0 until n).map { sessions!!.getJSONObject(it) }.filter { it.getJSONObject("perm").optBoolean("input") }
+                if (watching.isEmpty()) nm.cancel(CONTROL_NOTIF_ID)
+                // a resumed session was asked for before the connection dropped
+                else watching.firstOrNull { askedControl.add(it.getString("sid")) && !it.optBoolean("resumed") }?.let { askForControl(it.optString("name")) }
                 prevSessions = n
                 prevResuming = resuming
                 val key = "$id|$capturing|$n|$who|${AppCore.captureMode}|$resuming|$resumeWho"
@@ -302,12 +343,20 @@ class HostService : Service() {
             setReferenceCounted(false)
             acquire(6 * 60 * 60 * 1000L)
         }
+        // without it Wi-Fi naps between packets, and what the viewer does arrives up to 0.1 s late
+        @Suppress("DEPRECATION")
+        wifi = applicationContext.getSystemService(WifiManager::class.java)?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "MyDesk:session")?.apply {
+            setReferenceCounted(false)
+            acquire()
+        }
     }
 
     @Synchronized
     private fun releaseWake() {
         try { if (wake?.isHeld == true) wake?.release() } catch (_: Exception) {}
         wake = null
+        try { wifi?.release() } catch (_: Exception) {}
+        wifi = null
     }
 
     companion object {
@@ -318,6 +367,7 @@ class HostService : Service() {
         const val EXTRA_DATA = "data"
         const val NOTIF_ID = 1
         const val TAP_NOTIF_ID = 3
+        const val CONTROL_NOTIF_ID = 4
         @Volatile var running = false
     }
 }
