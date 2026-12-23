@@ -147,6 +147,10 @@ Every button in the toolbar shows its current state, for example *Input: Touch*,
 * ***Fullscreen*** fills the whole monitor: no window frame, no taskbar. Leave it with the round MyDesk button → *Fullscreen*, or with **Ctrl+Alt+Shift+F11**. Esc goes to the remote PC. Ending the session leaves it too.
 * ***Fill screen*** removes the black borders when the two screens have different shapes (the picture is stretched a little). It shows only when there are borders, and MyDesk remembers it.
 * **Quality:** *Balanced* suits most connections. *Sharp* is finest while things move, *Smooth* and *Data saver* use less data. With all four, the picture turns fully sharp a moment after it stops moving.
+* ***Match my window*** changes the resolution of the other screen to the one that suits your window best, so nothing has to be shrunk and text is as sharp as on your own screen. It changes back when you switch it off or leave. Only resolutions that screen offers can be chosen, so a border may remain.
+* **Extra-sharp text** (under *Quality*, on by default): when the screen rests, small and coloured text is sent once more without any loss.
+
+**Is it the internet or the PC?** Open *Connection* in the toolbar. It says in one sentence what is slow right now (the internet, the other PC or your own device), shows the delay, the speed and the pictures per second, and lists the problems of this session with their time. *Show on the picture* keeps a small line with the numbers in the corner.
 
 ## Service mode (UAC / lock / login screen)
 A normal program can't see or control the **lock screen, the sign-in screen or UAC prompts**: Windows puts them on a separate *secure desktop*. Installed as a service, MyDesk works like an installed AnyDesk, and the PC is reachable from boot, before anyone signs in.

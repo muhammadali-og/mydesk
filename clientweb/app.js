@@ -10,6 +10,7 @@ import { $, el, LS, clamp, toast, fmtId, timeAgo, saveBlob, setSaver } from './u
 import * as book from './book.js';
 import * as devicekey from './devicekey.js';
 import * as viewer from './viewer.js';
+import * as info from './info.js';
 import * as files from './files.js';
 import * as clip from './clipsync.js';
 import { wake } from './wake.js';
@@ -70,6 +71,7 @@ function goHome(msg, reconnectId) {
   clip.reset();
   closeSheet();
   setBanner('');
+  showLine();
   showReconnecting('');
   show('home');
   setHomeMsg(msg || '', reconnectId || '');
@@ -127,7 +129,7 @@ async function connectTo(id, opts = {}) {
     c.fp = hs.fingerprint;
     c.host = (hs.hello && typeof hs.hello.name === 'string' && hs.hello.name) || c.host;
     c.phase = 'auth';
-    viewer.setVideo(hs.video, hs.videoRx); attachSound(hs.audio);
+    viewer.setVideo(hs.video, hs.videoRx, hs.stats); attachSound(hs.audio);
     hs.channel.onmessage = onInner;
     hs.channel.onclose = onChannelClose;
   } catch (e) {
@@ -475,6 +477,7 @@ function startReconnect(c, lostMsg, restart = false) {
   c.lostMsg = restart ? (c.host || 'The remote device') + ' did not come back after the restart.' : lostMsg;
   c.resumeTry = 0;
   c.resumeCloses = 0;
+  if (!restart) { c.lostMsg += info.cause() && ' ' + info.cause(); info.note('lost'); }
   viewer.suspend();
   files.reset();
   showReconnecting(restart ? (c.host || 'The remote device') + ' is restarting. MyDesk reconnects when it is back; this can take a few minutes.'
@@ -519,7 +522,7 @@ async function resumeAttempt(c) {
   c.th = hs.th;
   c.fp = hs.fingerprint;
   c.phase = 'resumewait';
-  viewer.setVideo(hs.video, hs.videoRx); attachSound(hs.audio);
+  viewer.setVideo(hs.video, hs.videoRx, hs.stats); attachSound(hs.audio);
   hs.channel.onmessage = onInner;
   hs.channel.onclose = onChannelClose;
   hs.channel.sendJSON(authMsg({ mode: 'resume', ticket: c.ticket })).catch(() => { /* reported by onclose */ });
@@ -551,6 +554,7 @@ function resumeSession(perm) {
   clearTimeout(c.resumeDeadlineTimer);
   showReconnecting('');
   viewer.resumed();
+  info.resumed();
   clip.resumed();
   bindFiles(c);
   setBanner('');                                 // the host says it again if it still holds
@@ -602,13 +606,14 @@ async function disconnect(msg) {
 // ---------------------------------------------------------------- session
 const stageSheet = $('sheet'), fab = $('fab'), statusEl = $('status');
 let openPanel = '';
-const panelIds = ['input', 'rotate', 'quality', 'monitor', 'keys', 'clip', 'chat', 'files', 'draw', 'power', 'system'];
+const panelIds = ['input', 'rotate', 'quality', 'monitor', 'keys', 'clip', 'chat', 'files', 'draw', 'power', 'system', 'info'];
 let unread = 0;
 
 function startSession() {
   const c = conn;
   c.phase = 'session';
   viewer.reset();
+  info.reset();
   clip.reset();
   bindFiles(c);
   $('chatLog').textContent = '';
@@ -653,6 +658,9 @@ function onSessionMessage(m) {
     case 'hello': onHello(m); break;
     case 'cur': viewer.handleCursor(m); break;
     case 'curpos': viewer.handleCursorPos(m); break;
+    case 'stat': info.onStat(m); break;
+    case 'fine': viewer.handleFine(m); break;
+    case 'res': viewer.handleMatch(m); break;
     case 'clip': clip.onClip(m); break;
     case 'clipnew': clip.changedThere(m.hidden === true); break;
     case 'sysinfo': renderSystem(m.items); break;
@@ -681,7 +689,7 @@ function onSessionMessage(m) {
 function onHello(m) {
   const c = conn;
   c.caps = {
-    privacy: m.privacy === true, draw: m.draw === true, sysinfo: m.sysinfo === true, switch: m.switch === true,
+    privacy: m.privacy === true, draw: m.draw === true, sysinfo: m.sysinfo === true, switch: m.switch === true, res: m.res === true,
     power: Array.isArray(m.power) ? m.power.filter((k) => k in POWER) : m.restart === true ? ['restart'] : [],
   };
   if (typeof m.host === 'string' && m.host) c.host = m.host;
@@ -718,7 +726,20 @@ viewer.setHooks({
   copied: () => clip.copiedThere(),
   waiting: (on) => { noPicture = on; showBanner(); },
   recording: () => !!recorder,
+  link: (s) => {
+    if (conn?.phase !== 'session') return;
+    info.sample(s);
+    if (openPanel === 'info') info.render();
+    showLine();
+  },
 });
+// The numbers on the picture, for who wants to watch them.
+let lineOn = LS.get('infoline', '') === '1';
+function showLine() { if (lineOn && conn?.phase === 'session') info.renderLine($('infoLine')); else $('infoLine').hidden = true; }
+$('fineOn').checked = viewer.isFine();
+$('fineOn').addEventListener('change', () => viewer.setFine($('fineOn').checked));
+$('infoOn').checked = lineOn;
+$('infoOn').addEventListener('change', () => { lineOn = $('infoOn').checked; LS.set('infoline', lineOn ? '1' : ''); showLine(); });
 viewer.setSender((o) => sendJSON(o), () => (conn && conn.channel ? conn.channel.bufferedAmount : 0));
 clip.bind({ send: (o) => sendJSON(o), perm: () => (conn && conn.phase === 'session' ? conn.perm : {}), host: () => (conn && conn.host) || 'the remote device' });
 clip.initDrop($('app'), () => { openSheet(); if (openPanel !== 'files') togglePanel('files'); });
@@ -741,7 +762,7 @@ stageSheet.addEventListener('mousedown', (e) => {
 });
 
 const PANEL_TITLES = {
-  input: 'Input', rotate: 'Rotation', quality: 'Quality', monitor: 'Monitors', keys: 'Keys', clip: 'Clipboard', chat: 'Chat', files: 'Files', draw: 'Draw on their screen', power: 'Power', system: 'System',
+  input: 'Input', rotate: 'Rotation', quality: 'Quality', monitor: 'Monitors', keys: 'Keys', clip: 'Clipboard', chat: 'Chat', files: 'Files', draw: 'Draw on their screen', power: 'Power', system: 'System', info: 'Connection',
 };
 function showPanel(name) {
   openPanel = name;
@@ -758,6 +779,7 @@ function togglePanel(name) {
   if (openPanel === 'input') renderInput();
   if (openPanel === 'rotate') renderRotation();
   if (openPanel === 'power') renderPower();
+  if (openPanel === 'info') info.render();
   if (openPanel === 'system') { renderSystem(null); sendJSON({ t: 'sysinfo' }); }
   renderTools();
 }
@@ -879,6 +901,7 @@ function renderTools() {
   add('refresh', 'Refresh', null, () => { viewer.requestRefresh(); toast('Refreshing', true); });
   if (host && host.hasImmersive()) add('fullscreen', 'Fullscreen', immersive, () => { immersive = !immersive; host.setImmersive(immersive); renderTools(); });
   else if (appWindow() || fullscreenSupported()) add('fullscreen', 'Fullscreen', isFullscreen(), toggleFullscreen);
+  if (caps.res && perm.input) add('match', 'Match my window', viewer.isMatched(), () => { viewer.setMatch(!viewer.isMatched()); renderTools(); if (viewer.isMatched()) toast('The other screen changes its resolution to suit this window. It changes back when you leave.', true); });
   if (viewer.isStretched() || viewer.hasBorders()) add('stretch', 'Fill screen', viewer.isStretched(), () => { viewer.setStretch(!viewer.isStretched()); renderTools(); });
   if (perm.input) add('eye', 'View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, { warn: true });
 
@@ -889,7 +912,8 @@ function renderTools() {
   if (conn.audioCap) add('sound', 'Sound', soundOn, toggleSound, { sub: soundState() });
   if (recSupported()) add('record', 'Record', !!recorder, toggleRecording, { warn: true });
 
-  if (caps.sysinfo || perm.input) group('That device');
+  group('That device');
+  panel('info', 'Connection', 'info', { sub: info.label() });
   if (caps.sysinfo) panel('system', 'System', 'system');
   if (perm.input) panel('power', 'Power', 'power');
   if (perm.input && caps.privacy) add('privacy', 'Black screen', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }), { warn: true });

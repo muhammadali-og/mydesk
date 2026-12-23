@@ -372,7 +372,7 @@ export async function connectP2P(id, { name = 'MyDesk web client', pinnedPub = n
     channel.rebind(dcPipe);
     finished = true;
     sig.shutdown();
-    return { channel, hello: hs.hello, th: hs.th, fingerprint: hs.fingerprint, video, videoRx, audio, close: () => channel.close() };
+    return { channel, hello: hs.hello, th: hs.th, fingerprint: hs.fingerprint, video, videoRx, audio, stats: () => pc.getStats(), close: () => channel.close() };
   } catch (e) {
     cleanup();
     throw e;

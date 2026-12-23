@@ -1,0 +1,88 @@
+// The Connection panel: how fast the picture is, and what a stutter comes from: the internet, the other PC or this device.
+import { $, el } from './util.js';
+
+/** What is wrong right now. s is one second: { fps, rtt, base (the lowest rtt), loss 0..1, behind (this device can't
+ *  decode fast enough), quiet (seconds without anything from the host), host: its { new, sent, enc, held, cpu } or null }. */
+export function judge(s) {
+  const h = s.host, moving = !h || h.new >= 5;
+  if (s.quiet >= 3) return 'silent';
+  if (s.behind) return 'here';
+  if (s.loss >= 0.03 || s.rtt > Math.max(200, (s.base || 0) + 150) || (h && moving && h.held >= 25)) return 'net';
+  if (h && moving && (h.cpu >= 92 || h.enc >= 40) && s.fps < 30) return 'there';
+  return h && !moving ? 'still' : 'good';
+}
+export const VERDICTS = {
+  good: ['Good', 'Everything runs well.'],
+  still: ['Good', 'Everything runs well. Nothing moves on that screen, so few pictures are sent.'],
+  net: ['Slow internet', 'The internet between the two devices is slow right now. MyDesk sends fewer or coarser pictures until it recovers.'],
+  silent: ['No answer', 'Nothing arrives from the other device. Its internet or yours is interrupted.'],
+  there: ['That PC is busy', 'The other PC is busy with its own programs, so it sends fewer pictures.'],
+  here: ['This device is slow', 'This device can’t show the pictures fast enough. Close other programs, or pick a lower quality.'],
+};
+const PAST = { net: 'Slow internet', silent: 'No answer from the other device', there: 'The other PC was busy', here: 'This device was too slow', lost: 'Connection lost' };
+
+// Problems of this session, the newest first: { kind, at, until }. One that comes back within GAP_MS goes on.
+const GAP_MS = 5000, KEEP = 20;
+let past = [], run = { kind: '', n: 0 }, base = 0, quiet = 0, verdict = '', last = null, hostStat = null;
+export function reset() { past = []; resumed(); }
+/** A new connection: what was measured on the old one says nothing about it. */
+export function resumed() { run = { kind: '', n: 0 }; base = 0; quiet = 0; verdict = ''; last = hostStat = null; }
+export function note(kind, now = Date.now()) {
+  const p = past[0];
+  if (p && p.kind === kind && now - p.until < GAP_MS) { p.until = now; return; }
+  past.unshift({ kind, at: now, until: now });
+  past.length = Math.min(past.length, KEEP);
+}
+export function onStat(m) {
+  const n = (k) => (Number.isFinite(m[k]) ? m[k] : 0);
+  hostStat = { new: n('new'), sent: n('sent'), enc: n('enc'), held: n('held'), est: n('est'), cpu: n('cpu'), hw: m.hw === true, fresh: true };
+}
+/** One second of the viewer's own measurements (viewer.js). A problem counts from its second bad second on. */
+export function sample(s, now = Date.now()) {
+  if (s.rtt > 0) base = base ? Math.min(base, s.rtt) : s.rtt;
+  quiet = hostStat && !hostStat.fresh && !s.kbs ? quiet + 1 : 0;
+  if (hostStat) hostStat.fresh = false;
+  last = { ...s, base, quiet, host: hostStat };
+  const k = judge(last);
+  run = { kind: k, n: run.kind === k ? run.n + 1 : 1 };
+  if (run.n >= 2 || !verdict) verdict = k;
+  if (run.n >= 2 && PAST[k]) note(k, now);
+}
+export const label = () => (verdict ? VERDICTS[verdict][0] : 'Measuring…');
+/** Why the connection may have dropped: the last problem, when it was there just before. */
+export const cause = (now = Date.now()) => (past[0] && past[0].kind !== 'lost' && now - past[0].until < 15000 ? PAST[past[0].kind] + ' just before.' : '');
+
+const mbit = (kbit) => (kbit >= 1000 ? (kbit / 1000).toFixed(1) + ' Mbit/s' : Math.round(kbit) + ' kbit/s');
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+export const history = () => past.map((p) => [clock(p.at), PAST[p.kind] + (p.kind === 'lost' ? '' : ', ' + Math.max(1, Math.round((p.until - p.at) / 1000) + 1) + ' s')]);
+export function facts(s = last) {
+  if (!s) return [];
+  const h = s.host, out = [['Pictures a second', String(s.fps)]];
+  if (s.rtt > 0) out.push(['Delay, there and back', Math.round(s.rtt) + ' ms']);
+  out.push(['Data right now', mbit(s.kbs * 8)]);
+  if (h && h.est) out.push(['Possible, about', mbit(h.est)]);
+  if (s.loss >= 0) out.push(['Lost on the way', (s.loss * 100).toFixed(s.loss && s.loss < 0.1 ? 1 : 0) + ' %']);
+  if (h) out.push(['Processor of that PC', h.cpu + ' %']);
+  if (h && h.sent) out.push(['Preparing it there', h.enc + ' ms, ' + (h.hw ? 'graphics chip' : 'processor')]);
+  if (s.decode > 0) out.push(['Showing it here', Math.max(1, Math.round(s.decode)) + ' ms']);
+  if (s.w) out.push(['Picture size', s.w + ' × ' + s.h]);
+  if (s.route) out.push(['Path', s.route]);
+  return out;
+}
+const rows = (box, list) => box.replaceChildren(...list.map(([k, v]) => el('div', null, [el('dt', { text: k }), el('dd', { text: v })])));
+export function render() {
+  const v = VERDICTS[verdict];
+  $('infoVerdict').textContent = v ? v[1] : 'Measuring…';
+  $('infoVerdict').classList.toggle('bad', !!PAST[verdict]);
+  rows($('infoFacts'), facts());
+  $('infoPast').hidden = !past.length;
+  rows($('infoLog'), history());
+}
+/** The short form on the picture. */
+export function renderLine(box) {
+  if (!last) { box.hidden = true; return; }
+  const parts = [last.fps + ' fps', ...(last.rtt > 0 ? [Math.round(last.rtt) + ' ms'] : []), mbit(last.kbs * 8), label()];
+  box.replaceChildren(...parts.map((t) => el('span', { text: t })));
+  box.classList.toggle('bad', !!PAST[verdict]);
+  box.hidden = false;
+}

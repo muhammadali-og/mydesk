@@ -35,7 +35,6 @@ var (
 	pCoUninitialize       = ole32.NewProc("CoUninitialize")
 	pCoCreateInstance     = ole32.NewProc("CoCreateInstance")
 	pMFStartup            = mfplat.NewProc("MFStartup")
-	pMFShutdown           = mfplat.NewProc("MFShutdown")
 	pMFCreateMediaType    = mfplat.NewProc("MFCreateMediaType")
 	pMFCreateSample       = mfplat.NewProc("MFCreateSample")
 	pMFCreateMemoryBuffer = mfplat.NewProc("MFCreateMemoryBuffer")
@@ -48,6 +47,7 @@ var (
 	iidIMFTransform    = mustGUID("{bf94c121-5b05-4e6f-8000-ba598961414d}")
 	iidICodecAPI       = mustGUID("{901db4c7-31ce-41a2-85dc-8fa0bf41b8da}")
 	iidIMFEventGen     = mustGUID("{2cd0bd52-bcd5-4b89-b62c-eadc0c031e7d}")
+	iidIMFShutdown     = mustGUID("{97ec2ea4-0e42-4937-97ac-9d6d328824e1}")
 
 	mftCategoryVideoEncoder = mustGUID("{f79eac7d-e545-4387-bdee-d647d7bde42a}")
 	mfTransformAsyncUnlock  = mustGUID("{e5666d6b-3422-4eb6-a421-da7db1f8e207}")
@@ -121,6 +121,7 @@ const (
 	vActivateObject = 33 // IMFActivate
 	vEventGetType   = 33 // IMFMediaEvent
 	vGetEvent       = 3  // IMFMediaEventGenerator
+	vShutdown       = 3  // IMFShutdown
 
 	vGetOutputStreamInfo    = 7
 	vGetAttributes          = 8
@@ -184,10 +185,12 @@ type h264Encoder struct {
 	QP     bool // it takes a QP per frame (videoqp.go); else it keeps to the bitrate
 	reqs   chan h264Req
 	ended  chan struct{} // closed when the worker is gone
+	gpu    *nv12Pool     // pictures stay on the graphics chip (gpu_windows.go); nil: they are in nv12
 	nv12   [2][]byte     // one is filled while the worker reads the other
 	next   int           // the one filled last
 	closed bool
 	broken bool        // the MFT stopped answering
+	warm   atomic.Bool // it has encoded a picture: the first may take a second
 	gone   atomic.Bool // closed without waiting: a late result is dropped
 }
 
@@ -195,6 +198,7 @@ const h264Timeout = 3 * time.Second
 
 type h264Req struct {
 	nv12    []byte
+	tex     comObj // instead of nv12, with a reference
 	key     bool
 	bitrate int
 	qp      int
@@ -202,8 +206,9 @@ type h264Req struct {
 }
 
 // newH264Encoder starts an encoder for frames of srcW x srcH pixels.
-// high allows the High profile.
-func newH264Encoder(srcW, srcH, fps, bitrate int, high bool) (*h264Encoder, error) {
+// high allows the High profile. With g the pictures may stay on that graphics
+// chip (e.gpu, load), if its encoder can do that.
+func newH264Encoder(srcW, srcH, fps, bitrate int, high bool, g *gpuDev) (*h264Encoder, error) {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		return nil, errors.New("H.264 encoding needs a 64-bit build") // SetUINT64 and VARIANT layout below
 	}
@@ -211,35 +216,81 @@ func newH264Encoder(srcW, srcH, fps, bitrate int, high bool) (*h264Encoder, erro
 		return nil, errors.New("picture too small for H.264")
 	}
 	var err error
-	for _, try := range [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}} {
-		hw, qp := try[0], try[1]
-		if hw && time.Now().UnixNano() < hwH264After.Load() {
+	for _, k := range []h264Kind{
+		{gpu: true, hw: true, qp: true}, {hw: true, qp: true},
+		{gpu: true, hw: true}, {hw: true},
+		{qp: true}, {},
+	} {
+		now := time.Now().UnixNano()
+		if k.hw && now < hwH264After.Load() || k.gpu && (g == nil || now < gpuH264After.Load()) {
 			continue
 		}
-		e := &h264Encoder{W: (srcW + 1) &^ 1, H: (srcH + 1) &^ 1, HW: hw, QP: qp, reqs: make(chan h264Req), ended: make(chan struct{})}
+		k.high = high
+		if k.gpu {
+			k.luid = g.luid
+		}
+		works, known := h264Known.Load(k)
+		if known && !works.(bool) {
+			continue
+		}
+		e := &h264Encoder{HW: k.hw, QP: k.qp, reqs: make(chan h264Req), ended: make(chan struct{})}
+		e.W, e.H = evenSize(srcW, srcH)
+		if k.gpu {
+			if err = nil; !known {
+				err = g.goodColours()
+			}
+			if err == nil {
+				e.gpu, err = newNV12Pool(g, e.W, e.H)
+			}
+			if err != nil {
+				noGPUH264()
+				continue
+			}
+		}
 		e.nv12[0], e.nv12[1] = make([]byte, e.W*e.H*3/2), make([]byte, e.W*e.H*3/2)
 		ready := make(chan error, 1)
 		go e.run(fps, bitrate, high, ready)
 		if err = <-ready; err != nil {
+			if k.gpu {
+				noGPUH264()
+			}
 			continue
 		}
-		if hw { // some drivers only fail, or hold frames back, once they are used
+		if known { // the probes take as long as everything else
+			return e, nil
+		}
+		if k.hw { // some drivers only fail, or hold frames back, once they are used
 			if au, perr := e.Encode(make([]byte, srcW*srcH*4), srcW, srcH, true, 0, qpRef); perr != nil || len(au) == 0 {
-				if !qp { // it may still work at a constant bitrate
+				if k.gpu {
+					noGPUH264()
+				} else if !k.qp { // it may still work at a constant bitrate
 					noHardwareH264()
 				}
 				e.Close()
 				continue
 			}
 		}
-		if qp && !e.obeysQP(srcW, srcH) {
+		if k.qp && !e.obeysQP(srcW, srcH) {
+			h264Known.Store(k, false)
 			e.Close()
 			continue
 		}
+		h264Known.Store(k, true)
 		return e, nil
 	}
 	return nil, err
 }
+
+// h264Kind is a way to encode.
+type h264Kind struct {
+	gpu, hw, qp, high bool
+	luid              int64 // gpu: the adapter
+}
+
+// h264Known remembers which ways passed the probes in newH264Encoder (true) and
+// which take no notice of the QP (false), until an encoder fails: the viewer
+// has a new one opened whenever its window changes size.
+var h264Known sync.Map
 
 // obeysQP checks that a finer QP really makes a finer picture: a driver may
 // accept the setting and ignore it, and the link would be flooded.
@@ -260,7 +311,19 @@ func (e *h264Encoder) obeysQP(w, h int) bool {
 // MyDesk runs for weeks.
 var hwH264After atomic.Int64
 
-func noHardwareH264() { hwH264After.Store(time.Now().Add(10 * time.Minute).UnixNano()) }
+func noHardwareH264() {
+	h264Known.Clear()
+	hwH264After.Store(time.Now().Add(10 * time.Minute).UnixNano())
+}
+
+// gpuH264After is the same for pictures that stay on the graphics chip: its
+// encoder may still take them from the CPU.
+var gpuH264After atomic.Int64
+
+func noGPUH264() {
+	h264Known.Clear()
+	gpuH264After.Store(time.Now().Add(10 * time.Minute).UnixNano())
+}
 
 var errEncoderStuck = errors.New("H.264 encoder stopped responding")
 
@@ -279,17 +342,45 @@ func (e *h264Encoder) Start(bgra []byte, srcW, srcH int, key bool, bitrate, qp i
 	if bgra != nil {
 		e.next ^= 1
 		bgraToNV12(e.nv12[e.next], bgra, srcW, srcH, e.W, e.H)
+		if e.gpu != nil {
+			if err := e.gpu.upload(e.nv12[e.next]); err != nil {
+				return err
+			}
+		}
 	}
-	buf := e.nv12[e.next]
-	stuck := time.NewTimer(h264Timeout)
+	r := h264Req{nv12: e.nv12[e.next], key: key, bitrate: bitrate, qp: qp, done: done}
+	if e.gpu != nil {
+		if e.gpu.cur == nil {
+			return errors.New("no picture to encode again")
+		}
+		r.tex = e.gpu.hand()
+	}
+	timeout := h264Timeout
+	if e.gpu != nil && e.warm.Load() { // there is another way: don't let the viewer wait
+		timeout = time.Second
+	}
+	stuck := time.NewTimer(timeout)
 	defer stuck.Stop()
 	select {
-	case e.reqs <- h264Req{nv12: buf, key: key, bitrate: bitrate, qp: qp, done: done}:
+	case e.reqs <- r:
 		return nil
 	case <-stuck.C:
+		r.tex.release()
 		e.broken = true
 		return errEncoderStuck
 	}
+}
+
+// load makes a picture on the graphics chip (e.gpu) the one that Start encodes
+// for a nil bgra: tex of even size, sw x sh of it in use, scaled to srcW x srcH.
+func (e *h264Encoder) load(tex comObj, sw, sh, srcW, srcH int) error {
+	if e.closed || e.broken {
+		return errors.New("encoder closed")
+	}
+	if w, h := evenSize(srcW, srcH); w != e.W || h != e.H {
+		return errors.New("frame size does not match the encoder")
+	}
+	return e.gpu.load(tex, sw, sh, srcW, srcH)
 }
 
 // Encode is Start and the wait for its result.
@@ -309,6 +400,10 @@ func (e *h264Encoder) Encode(bgra []byte, srcW, srcH int, key bool, bitrate, qp 
 	}
 }
 
+// h264CloseWait: a busy graphics chip took over 3 s to let go of an encoder,
+// and the viewer waits for the next one.
+const h264CloseWait = 300 * time.Millisecond
+
 // Close waits for the frame being encoded, so none comes out afterwards.
 func (e *h264Encoder) Close() {
 	if e.closed {
@@ -320,7 +415,7 @@ func (e *h264Encoder) Close() {
 		select {
 		case <-e.ended:
 			return
-		case <-time.After(h264Timeout):
+		case <-time.After(h264CloseWait):
 		}
 	}
 	e.gone.Store(true)
@@ -330,7 +425,12 @@ func (e *h264Encoder) run(fps, bitrate int, high bool, ready chan<- error) {
 	defer close(e.ended)
 	runtime.LockOSThread() // the COM apartment and MF state belong to this thread
 	defer runtime.UnlockOSThread()
-	m, err := mfOpen(e.W, e.H, fps, bitrate, e.HW, e.QP, high)
+	var g *gpuDev
+	if e.gpu != nil {
+		defer e.gpu.close()
+		g = e.gpu.g
+	}
+	m, err := mfOpen(e.W, e.H, fps, bitrate, e.HW, e.QP, high, g)
 	ready <- err
 	if err != nil {
 		return
@@ -338,6 +438,8 @@ func (e *h264Encoder) run(fps, bitrate int, high bool, ready chan<- error) {
 	defer m.close()
 	for r := range e.reqs {
 		au, err := m.encode(r)
+		r.tex.release()
+		e.warm.Store(true)
 		if e.gone.Load() {
 			return
 		}
@@ -346,21 +448,34 @@ func (e *h264Encoder) run(fps, bitrate int, high bool, ready chan<- error) {
 }
 
 type mfEncoder struct {
-	mft, codec   comObj
-	events       comObj // hardware MFTs are asynchronous: they say when to feed and drain them
-	wants        int    // METransformNeedInput events not used yet
-	w, h, fps    int
-	bitrate      int
-	byQP         bool
-	coInit, mfUp bool
-	t0           time.Time
-	provides     bool   // the MFT allocates output samples
-	outSize      uint32 // output buffer size when we allocate
-	outSample    comObj
-	outBuf       comObj
+	mft, codec comObj
+	events     comObj // hardware MFTs are asynchronous: they say when to feed and drain them
+	mgr        comObj // hands the MFT the graphics chip that has the pictures
+	wants      int    // METransformNeedInput events not used yet
+	w, h, fps  int
+	bitrate    int
+	byQP       bool
+	coInit     bool
+	t0         time.Time
+	provides   bool   // the MFT allocates output samples
+	outSize    uint32 // output buffer size when we allocate
+	outSample  comObj
+	outBuf     comObj
 }
 
-func mfOpen(w, h, fps, bitrate int, hw, byQP, high bool) (m *mfEncoder, err error) {
+// startMF stays in force for the life of the process: MFShutdown took 350 ms
+// after every encoder.
+var startMF = sync.OnceValue(func() error {
+	if err := pMFStartup.Find(); err != nil {
+		return errors.New("Media Foundation is not installed (Windows N edition?)")
+	}
+	if hr, _, _ := pMFStartup.Call(mfVersion, 0); failed(hr) {
+		return hrErr("MFStartup", hr)
+	}
+	return nil
+})
+
+func mfOpen(w, h, fps, bitrate int, hw, byQP, high bool, g *gpuDev) (m *mfEncoder, err error) {
 	m = &mfEncoder{w: w, h: h, fps: max(fps, 1), bitrate: bitrate, byQP: byQP, t0: time.Now()}
 	defer func() {
 		if err != nil {
@@ -374,15 +489,11 @@ func mfOpen(w, h, fps, bitrate int, hw, byQP, high bool) (m *mfEncoder, err erro
 	case uint32(hr) != rpcEChangedMode: // an STA thread can still use the free-threaded MFT
 		return m, hrErr("CoInitializeEx", hr)
 	}
-	if err := pMFStartup.Find(); err != nil {
-		return m, errors.New("Media Foundation is not installed (Windows N edition?)")
+	if err := startMF(); err != nil {
+		return m, err
 	}
-	if hr, _, _ = pMFStartup.Call(mfVersion, 0); failed(hr) {
-		return m, hrErr("MFStartup", hr)
-	}
-	m.mfUp = true
 	if hw {
-		if err := m.openHardware(); err != nil {
+		if err := m.openHardware(g); err != nil {
 			return m, err
 		}
 	} else {
@@ -460,8 +571,9 @@ func mfOpen(w, h, fps, bitrate int, hw, byQP, high bool) (m *mfEncoder, err erro
 	return m, nil
 }
 
-// openHardware activates the first hardware H.264 encoder.
-func (m *mfEncoder) openHardware() error {
+// openHardware activates the first hardware H.264 encoder, or with g the one
+// of that graphics chip, for pictures that are there already.
+func (m *mfEncoder) openHardware(g *gpuDev) error {
 	if err := pMFTEnumEx.Find(); err != nil {
 		return err
 	}
@@ -469,8 +581,20 @@ func (m *mfEncoder) openHardware() error {
 	in, out := regType{mfMediaTypeVideo, mfVideoFormatNV12}, regType{mfMediaTypeVideo, mfVideoFormatH264}
 	var list uintptr
 	var n uint32
-	hr, _, _ := pMFTEnumEx.Call(uintptr(unsafe.Pointer(&mftCategoryVideoEncoder)), mftEnumHardware,
-		uintptr(unsafe.Pointer(&in)), uintptr(unsafe.Pointer(&out)), uintptr(unsafe.Pointer(&list)), uintptr(unsafe.Pointer(&n)))
+	var hr uintptr
+	if g == nil {
+		hr, _, _ = pMFTEnumEx.Call(uintptr(unsafe.Pointer(&mftCategoryVideoEncoder)), mftEnumHardware,
+			uintptr(unsafe.Pointer(&in)), uintptr(unsafe.Pointer(&out)), uintptr(unsafe.Pointer(&list)), uintptr(unsafe.Pointer(&n)))
+	} else {
+		var at comObj
+		if hr, _, _ = pMFCreateAttributes.Call(uintptr(unsafe.Pointer(&at)), 1); failed(hr) {
+			return hrErr("MFCreateAttributes", hr)
+		}
+		at.call(vSetBlob, uintptr(unsafe.Pointer(&mftEnumAdapterLUID)), uintptr(unsafe.Pointer(&g.luid)), 8)
+		hr, _, _ = pMFTEnum2.Call(uintptr(unsafe.Pointer(&mftCategoryVideoEncoder)), mftEnumHardware,
+			uintptr(unsafe.Pointer(&in)), uintptr(unsafe.Pointer(&out)), uintptr(at), uintptr(unsafe.Pointer(&list)), uintptr(unsafe.Pointer(&n)))
+		at.release()
+	}
 	if failed(hr) {
 		return hrErr("MFTEnumEx", hr)
 	}
@@ -503,6 +627,23 @@ func (m *mfEncoder) openHardware() error {
 	}
 	if hr := m.mft.call(vQueryInterface, uintptr(unsafe.Pointer(&iidIMFEventGen)), uintptr(unsafe.Pointer(&m.events))); failed(hr) {
 		return hrErr("hardware encoder events", hr)
+	}
+	if g == nil {
+		return nil
+	}
+	var aware uint32
+	if at.call(vGetUINT32, uintptr(unsafe.Pointer(&mfSAD3D11Aware)), uintptr(unsafe.Pointer(&aware))); aware == 0 {
+		return errors.New("the hardware encoder takes no pictures from the graphics chip")
+	}
+	var token uint32
+	if hr, _, _ := pMFCreateDXGIDeviceMgr.Call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&m.mgr))); failed(hr) {
+		return hrErr("MFCreateDXGIDeviceManager", hr)
+	}
+	if hr := m.mgr.call(vMgrResetDevice, uintptr(g.dev), uintptr(token)); failed(hr) {
+		return hrErr("device manager", hr)
+	}
+	if hr := m.mft.call(vProcessMessage, mftMsgSetD3D, uintptr(m.mgr)); failed(hr) {
+		return hrErr("hardware encoder on this graphics chip", hr)
 	}
 	return nil
 }
@@ -570,10 +711,15 @@ func (m *mfEncoder) close() {
 	m.outBuf.release()
 	m.events.release()
 	m.codec.release()
-	m.mft.release()
-	if m.mfUp {
-		pMFShutdown.Call()
+	if m.events != 0 { // a hardware MFT keeps everything (65 MB) until it is told
+		var sd comObj
+		if hr := m.mft.call(vQueryInterface, uintptr(unsafe.Pointer(&iidIMFShutdown)), uintptr(unsafe.Pointer(&sd))); !failed(hr) {
+			sd.call(vShutdown)
+			sd.release()
+		}
 	}
+	m.mft.release()
+	m.mgr.release()
 	if m.coInit {
 		pCoUninitialize.Call()
 	}
@@ -620,7 +766,7 @@ func (m *mfEncoder) encode(r h264Req) ([]byte, error) {
 	if r.key {
 		m.setUI4(codecAPIForceKeyFrame, 1)
 	}
-	sample, err := m.inputSample(r.nv12)
+	sample, err := m.inputSample(r)
 	if err != nil {
 		return nil, err
 	}
@@ -645,20 +791,26 @@ func (m *mfEncoder) encode(r h264Req) ([]byte, error) {
 	return m.drain(au)
 }
 
-func (m *mfEncoder) inputSample(nv12 []byte) (comObj, error) {
-	n := len(nv12)
+func (m *mfEncoder) inputSample(r h264Req) (comObj, error) {
+	n := len(r.nv12)
 	var buf uintptr
-	if hr, _, _ := pMFCreateMemoryBuffer.Call(uintptr(n), uintptr(unsafe.Pointer(&buf))); failed(hr) {
+	if r.tex != 0 {
+		if hr, _, _ := pMFCreateDXGISurfaceBuf.Call(uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(r.tex), 0, 0, uintptr(unsafe.Pointer(&buf))); failed(hr) {
+			return 0, hrErr("MFCreateDXGISurfaceBuffer", hr)
+		}
+	} else if hr, _, _ := pMFCreateMemoryBuffer.Call(uintptr(n), uintptr(unsafe.Pointer(&buf))); failed(hr) {
 		return 0, hrErr("MFCreateMemoryBuffer", hr)
 	}
 	b := comObj(buf)
 	defer b.release() // the sample holds its own reference
-	var p uintptr
-	if hr := b.call(vBufLock, uintptr(unsafe.Pointer(&p)), 0, 0); failed(hr) {
-		return 0, hrErr("buffer lock", hr)
+	if r.tex == 0 {
+		var p uintptr
+		if hr := b.call(vBufLock, uintptr(unsafe.Pointer(&p)), 0, 0); failed(hr) {
+			return 0, hrErr("buffer lock", hr)
+		}
+		copy(unsafe.Slice((*byte)(uptr(p)), n), r.nv12)
+		b.call(vBufUnlock)
 	}
-	copy(unsafe.Slice((*byte)(uptr(p)), n), nv12)
-	b.call(vBufUnlock)
 	b.call(vBufSetCurrentLength, uintptr(n))
 	var s uintptr
 	if hr, _, _ := pMFCreateSample.Call(uintptr(unsafe.Pointer(&s))); failed(hr) {

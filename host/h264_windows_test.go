@@ -48,7 +48,7 @@ func testH264Encoder(t *testing.T, hw bool) {
 		noHardwareH264()
 	}
 	const w, h = 1366, 767 // odd height: padded to even
-	enc, err := newH264Encoder(w, h, 30, 2_000_000, false)
+	enc, err := newH264Encoder(w, h, 30, 2_000_000, false, nil)
 	if err != nil {
 		t.Skipf("no Media Foundation H.264 encoder here: %v", err)
 	}
