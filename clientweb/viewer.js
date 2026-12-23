@@ -92,8 +92,8 @@ let fineOn = LS.get('fine', '1') === '1', hostFine = false;
 export const isFine = () => fineOn;
 export function setFine(on) { fineOn = !!on; LS.set('fine', fineOn ? '1' : '0'); sendFine(); }
 function sendFine() {
-  if (!hostFine) return;
   dropFine();
+  if (!hostFine) return;
   send({ t: 'fine', on: fineOn && videoOn && qualityName !== 'saver' });
 }
 function dropFine(rects) {
@@ -246,7 +246,7 @@ export function reset() {
   monitors = []; curMonitor = 0;
   setDrawing(false);
   resetPointer();
-  videoOn = false; stopWatch();
+  videoOn = false; stopWatch(); dropFine();
   cfgState = { quality: 0, fps: 0, scale: 0 };
   presetFor = null; ease = 0; lag = 0;
   wantMonitor = null;
@@ -282,10 +282,11 @@ export function resumed() {
 export function handleHello(m) {
   monitors = Array.isArray(m.monitors) ? m.monitors : [];
   curMonitor = Number.isFinite(m.monitor) ? m.monitor : 0;
+  let moving = false;                  // to another monitor: its hello follows
   if (wantMonitor !== null) {
     const want = wantMonitor;
     wantMonitor = null;
-    if (want !== curMonitor && monitors.some((x) => x && x.i === want)) send({ t: 'mon', i: want });
+    if (want !== curMonitor && monitors.some((x) => x && x.i === want)) { moving = true; send({ t: 'mon', i: want }); }
   }
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
   hostFits = m.fit === true;
@@ -301,7 +302,7 @@ export function handleHello(m) {
   }
   if (m.stat === true) send({ t: 'stat' });
   sendFine();
-  if (matchOn && matchFor !== curMonitor) sendMatch();
+  if (matchOn && matchFor !== curMonitor && !moving) sendMatch();
   if (m.cursor === true) send({ t: 'cursor' });          // the pointer's shape instead of a pointer in the picture
   renderMonitors();
   renderQuality();
@@ -319,7 +320,8 @@ const dpr = () => window.devicePixelRatio || 1;
 function fit4host() {
   const m = monitors.find((x) => x && x.i === curMonitor);
   if (!hostFits || !videoOn || !m?.w || !m?.h || !base.w || dpr() >= 2) return 1;
-  const s = Math.max(base.w / m.w, base.h / m.h) * dpr() * view.z;
+  // from the monitor's shape: the picture's is rounded, and asking again for each rounding never came to an end
+  const s = (stretch ? Math.max : Math.min)(base.sw / m.w, base.sh / m.h) * dpr() * view.z;
   return s > 0.999 ? 1 : s;
 }
 // Match my window: the remote monitor takes the resolution that suits this window best, and its picture is shown pixel by pixel.

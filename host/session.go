@@ -644,6 +644,9 @@ func (ss *session) handleClipboard(m *clientMsg) {
 
 func (ss *session) handleInput(m *clientMsg) {
 	if promptDesktopActive() {
+		if m.T == "res" {
+			ss.fitScreen(0, 0) // the viewer's button must show what is true
+		}
 		return // the PC user is answering a MyDesk prompt: no remote input, no Ctrl+Alt+Del
 	}
 	if m.T == "action" && m.A == "cad" {
@@ -947,8 +950,9 @@ func (ss *session) captureLoop() {
 	// to or when the picture geometry changed.
 	setup := func(announce bool) error {
 		prevW, prevH := -1, -1
+		var prevMon Monitor
 		if capt != nil {
-			prevW, prevH = capt.outW, capt.outH
+			prevW, prevH, prevMon = capt.outW, capt.outH, capt.mon
 			capt.close()
 			capt = nil
 		}
@@ -979,11 +983,17 @@ func (ss *session) captureLoop() {
 			return nil // same picture size: keep the encoder, a key frame follows
 		}
 		enc = newEncoder(c.outW, c.outH)
-		if vid.enc != nil {
+		// Another quality, or the same request again: a new encoder would stop
+		// the picture for half a second.
+		same := vid.enc != nil && !ss.noVideo.Load() && vid.fps == st.FPS && c.outW == prevW && c.outH == prevH && mon == prevMon
+		if vid.enc != nil && !same {
 			vid.enc.Close()
 			vid.enc = nil
+			vid.stat.heldFrom = time.Time{} // nothing waits for the link any more
 		}
-		if ss.info.Video && !ss.noVideo.Load() {
+		if same {
+			vid.key = true
+		} else if ss.info.Video && !ss.noVideo.Load() {
 			var g *gpuDev
 			if c.dd != nil {
 				g = c.dd.g
@@ -1005,7 +1015,7 @@ func (ss *session) captureLoop() {
 					mode += ", no copies"
 				}
 				ss.srv.logf("video: H.264 %dx%d, %s, %s", ve.W, ve.H, kind, mode)
-				vid = videoState{enc: ve, key: true, est: vid.est, stat: vid.stat, results: make(chan videoResult, 4)}
+				vid = videoState{enc: ve, fps: st.FPS, key: true, est: vid.est, stat: vid.stat, results: make(chan videoResult, 4)}
 			}
 		}
 		p := ss.permissions()
@@ -1143,6 +1153,7 @@ func (ss *session) captureLoop() {
 			case !changed:
 			case capt.onGPU:
 				rects = capt.rects()
+				enc.prev = nil // the CPU has no picture to compare the next one with
 			default:
 				rects, _ = enc.diff(pix, false)
 			}
@@ -1150,6 +1161,9 @@ func (ss *session) captureLoop() {
 				return
 			}
 			if p := ss.fine.Load(); p != fineAsked || (fine != nil && (fine.w != capt.outW || fine.h != capt.outH)) {
+				if fine != nil { // a tile may still be on its way
+					ss.sendJSON(map[string]any{"t": "fine", "clear": [][4]int{{0, 0, fine.w, fine.h}}})
+				}
 				fineAsked, fine = p, nil
 				if p != nil && *p {
 					fine = newFineLayer(capt.outW, capt.outH, time.Now())
@@ -1200,6 +1214,7 @@ func (ss *session) captureLoop() {
 // videoState is the capture loop's side of the video track.
 type videoState struct {
 	enc      *h264Encoder
+	fps      int       // it was opened for
 	key      bool      // a key frame is due
 	dirty    bool      // the screen changed since the last frame went to the encoder
 	area     float64   // ... by this many pixels
@@ -1208,7 +1223,8 @@ type videoState struct {
 	est      int       // bandwidth estimate, bits/s (0 = unknown)
 	lastSent time.Time
 	lastKey  time.Time
-	fails    int // encoder errors in a row
+	calm     time.Time // few frames until then
+	fails    int       // encoder errors in a row
 	queue    backlog
 	stat     linkStat
 	results  chan videoResult // from the encoder's goroutine
@@ -1229,6 +1245,12 @@ const (
 	videoSettleGap = 40 * time.Millisecond
 	videoSoftFPS   = 30 // the software encoder would take a whole CPU core at 60
 	videoKeyGap    = 300 * time.Millisecond
+
+	// A busy viewer needs a moment to set its decoder up for a new picture size.
+	// Browsers queue only 8 frames meanwhile, then throw them all away and ask
+	// for another key frame: at 60 fps that went on for seconds.
+	videoCalm    = 600 * time.Millisecond
+	videoCalmGap = 100 * time.Millisecond
 )
 
 // wait is how long the capture may wait for the screen to change.
@@ -1298,6 +1320,9 @@ func (ss *session) sendVideo(v *videoState, capt *capturer, pix []byte, rects []
 	if !v.dirty && !v.key && !sharpen && still < videoHeartbeat && (v.settle == 0 || still < videoSettleGap*8/10) {
 		return true
 	}
+	if !v.key && still < videoCalmGap && now.Before(v.calm) {
+		return true
+	}
 	ready := v.queue.ready(now, v.est)
 	v.stat.hold(now, !ready)
 	if !ready {
@@ -1358,6 +1383,9 @@ func (ss *session) sendVideo(v *videoState, capt *capturer, pix []byte, rects []
 		v.settle--
 	}
 	if isKey {
+		if now.Sub(v.lastKey) < 2*time.Second || v.lastKey.IsZero() { // asked again, or a new size
+			v.calm = now.Add(videoCalm)
+		}
 		v.lastKey = now
 	}
 	v.key, v.dirty, v.area, v.lastSent = false, false, 0, now

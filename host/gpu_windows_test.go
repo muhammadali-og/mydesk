@@ -228,6 +228,7 @@ func testGPUFailure(t *testing.T, fail func(*videoState)) {
 		t.Fatal("no picture")
 	}
 	fail(v)
+	v.calm = time.Time{} // the pause after a new picture size is not what is tested
 	start := time.Now()
 	send(nil)
 	if v.enc == enc || v.enc.gpu != nil {
@@ -242,6 +243,35 @@ func testGPUFailure(t *testing.T, fail func(*videoState)) {
 		t.Errorf("the failed path was tried again at once (%v)", err)
 	} else {
 		e.Close()
+	}
+}
+
+// A viewer that sets its decoder up for a new size must not be flooded meanwhile.
+func TestNewPictureSizeStartsCalmly(t *testing.T) {
+	const w, h = 640, 360
+	enc, err := newH264Encoder(w, h, 60, 4_000_000, false, nil)
+	if err != nil {
+		t.Skipf("no H.264 encoder here: %v", err)
+	}
+	defer enc.Close()
+	v := &videoState{enc: enc, key: true, results: make(chan videoResult, 4)}
+	ss := &session{srv: &server{logger: log.New(io.Discard, "", 0)}, tr: videoSinkTest{aus: make(chan []byte, 99)}, ctx: context.Background()}
+	page, capt := testPage(w, h), &capturer{outW: w, outH: h}
+	send := func() bool { // a picture that changed
+		before := v.lastSent
+		ss.sendVideo(v, capt, page, []rect{{0, 0, w, h}}, streamSettings{Quality: 70, FPS: 60})
+		return v.lastSent != before
+	}
+	if !send() || send() {
+		t.Fatal("want the key frame, then a pause")
+	}
+	v.lastSent = v.lastSent.Add(-videoCalmGap)
+	if !send() {
+		t.Fatal("nothing at all during the pause")
+	}
+	v.calm = time.Now()
+	if !send() {
+		t.Fatal("still paused afterwards")
 	}
 }
 

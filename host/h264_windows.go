@@ -400,6 +400,10 @@ func (e *h264Encoder) Encode(bgra []byte, srcW, srcH int, key bool, bitrate, qp 
 	}
 }
 
+// h264CloseWait: a busy graphics chip took over 3 s to let go of an encoder,
+// and the viewer waits for the next one.
+const h264CloseWait = 300 * time.Millisecond
+
 // Close waits for the frame being encoded, so none comes out afterwards.
 func (e *h264Encoder) Close() {
 	if e.closed {
@@ -411,7 +415,7 @@ func (e *h264Encoder) Close() {
 		select {
 		case <-e.ended:
 			return
-		case <-time.After(h264Timeout):
+		case <-time.After(h264CloseWait):
 		}
 	}
 	e.gone.Store(true)
