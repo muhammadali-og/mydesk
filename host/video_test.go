@@ -114,7 +114,7 @@ func TestVideoTrackOnlyWhenOffered(t *testing.T) {
 
 func TestVideoTrackDeliversH264AndKeyRequests(t *testing.T) {
 	const w, h = 640, 360
-	enc, err := newH264Encoder(w, h, 30, 1_000_000, false)
+	enc, err := newH264Encoder(w, h, 30, 1_000_000, false, nil)
 	if err != nil {
 		t.Skipf("no H.264 encoder: %v", err)
 	}

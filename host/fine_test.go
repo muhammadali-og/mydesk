@@ -35,10 +35,10 @@ func TestFineLayer(t *testing.T) {
 	}
 	t0 := time.Now()
 	f := newFineLayer(w, h, t0)
-	if len(f.due(t0.Add(fineRest/2))) != 0 {
+	if len(f.due(t0.Add(fineRest/2), 99)) != 0 {
 		t.Fatal("still moving")
 	}
-	due := f.due(t0.Add(fineRest))
+	due := f.due(t0.Add(fineRest), 99)
 	if len(due) != 20 {
 		t.Fatalf("%d tiles at rest, want all 20", len(due))
 	}
@@ -66,7 +66,7 @@ func TestFineLayer(t *testing.T) {
 		}
 		off += rectHeaderSize + n
 	}
-	if len(f.due(t0.Add(time.Hour))) != 0 {
+	if len(f.due(t0.Add(time.Hour), 99)) != 0 {
 		t.Fatal("tiles are looked at once")
 	}
 	if gone := f.changed(t0, []rect{{70, 0, 40, 40}}); gone != nil {
@@ -75,7 +75,7 @@ func TestFineLayer(t *testing.T) {
 	if gone := f.changed(t0, []rect{{-5, 60, 20, 10}}); len(gone) != 1 || gone[0] != (rect{0, 0, 64, 64}) {
 		t.Fatalf("gone: %v", gone)
 	}
-	if due := f.due(t0.Add(fineRest)); len(due) != 3 { // tiles 0, 1 and the one below 0
+	if due := f.due(t0.Add(fineRest), 99); len(due) != 3 { // tiles 0, 1 and the one below 0
 		t.Fatalf("%v at rest again", due)
 	}
 }
@@ -88,7 +88,7 @@ func BenchmarkFineBatch(b *testing.B) {
 	}
 	f := newFineLayer(w, h, time.Now())
 	for b.Loop() {
-		f.frame(pix, f.due(time.Now().Add(time.Hour)))
+		f.frame(pix, f.due(time.Now().Add(time.Hour), fineBatch))
 		for i := range f.moved {
 			f.moved[i] = time.Now()
 		}

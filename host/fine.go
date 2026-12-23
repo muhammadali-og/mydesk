@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/png"
 	"runtime"
@@ -60,11 +61,11 @@ func (f *fineLayer) changed(now time.Time, rects []rect) []rect {
 	return mergeTiles(gone, f.cols, f.rows, f.w, f.h)
 }
 
-// due lists up to fineBatch tiles that have come to rest.
-func (f *fineLayer) due(now time.Time) (tiles []int) {
+// due lists up to n tiles that have come to rest.
+func (f *fineLayer) due(now time.Time, n int) (tiles []int) {
 	for i, t := range f.moved {
 		if !t.IsZero() && now.Sub(t) >= fineRest {
-			if tiles = append(tiles, i); len(tiles) == fineBatch {
+			if tiles = append(tiles, i); len(tiles) == n {
 				break
 			}
 		}
@@ -134,6 +135,44 @@ func spoiled(pix []byte, w int, r rect) bool {
 		}
 	}
 	return false
+}
+
+// sendFine tells the viewer which tiles changed and sends more that came to
+// rest, when the link has room. False means the connection is gone.
+func (ss *session) sendFine(f *fineLayer, v *videoState, capt *capturer, rects []rect) bool {
+	now := time.Now()
+	if gone := f.changed(now, rects); gone != nil {
+		list := make([][4]int, len(gone))
+		for i, r := range gone {
+			list[i] = [4]int{r.X, r.Y, r.W, r.H}
+		}
+		ss.sendJSON(map[string]any{"t": "fine", "clear": list})
+	}
+	sharpening := v.settle > 0 || (v.qp.rough > 0 && now.Sub(v.qp.moved) >= qpRest) // the video first
+	if v.enc == nil || v.key || sharpening || ss.inFlight.Load() > 0 || !v.queue.ready(now, v.est) {
+		return true
+	}
+	est := v.est
+	if est <= 0 {
+		est = videoStartBitrate
+	}
+	due := f.due(now, clampInt(est/8/10/2048, 4, fineBatch)) // a tenth of a second, at 2 KB a tile
+	if len(due) == 0 {
+		return true
+	}
+	pix, err := capt.pixels()
+	if err != nil {
+		return true
+	}
+	b := f.frame(pix, due)
+	if b == nil {
+		return true
+	}
+	v.queue.add(len(b))
+	ss.inFlight.Add(1)
+	ctx, cancel := context.WithTimeout(ss.ctx, 15*time.Second)
+	defer cancel()
+	return ss.tr.SendFrame(ctx, b) == nil
 }
 
 var fastPNG = png.Encoder{CompressionLevel: png.BestSpeed, BufferPool: &pngBuffers{}} // each would allocate over 1 MB for a tile
