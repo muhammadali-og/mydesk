@@ -422,7 +422,7 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
     return {
       l, children: [], style: {}, classList: { toggle() {} }, dataset: {}, hidden: false, clientWidth: 1000, clientHeight: 600,
       addEventListener: (t, f) => { (l[t] ||= []).push(f); }, setAttribute() {}, appendChild() {}, focus() {}, blur() {}, play: async () => {},
-      getContext: () => ({ fillRect() {}, drawImage() {} }), getBoundingClientRect: () => ({ left: 0, top: 0, right: 1000, bottom: 600, width: 1000, height: 600 }),
+      getContext: () => ({ fillRect() {}, clearRect() {}, drawImage() {} }), getBoundingClientRect: () => ({ left: 0, top: 0, right: 1000, bottom: 600, width: 1000, height: 600 }),
     };
   };
   const nodes = {}, frames = [], realInterval = globalThis.setInterval;
@@ -562,8 +562,67 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   look(false); assert.equal(sent.pop().fps, 60);
   look(true); look(false); assert.equal(sent.length, 0);
   v.setHooks({ recording: () => true }); look(true); next(); assert.equal(sent.length, 0); look(false);
+  // the host sends the picture in this window's size, pixel by pixel; asked once when the window changes
+  v.setHooks({ recording: () => false });
+  const size = (w, h) => { nodes.stage.clientWidth = w; nodes.stage.clientHeight = h; timers = []; v.layout(); while (timers.length) next(); };
+  const fits = { ...hello, fit: true, res: true, w: 1920, h: 1080, monitors: [{ i: 0, w: 1920, h: 1080 }] };
+  size(1920, 1017); start(); v.handleHello(fits);
+  size(1920, 1017); assert.deepEqual(sent.filter((m) => m.t === 'cfg').map((m) => Math.round(m.scale * 1920)), [1808]); sent = [];
+  v.handleHello({ ...fits, w: 1808, h: 1016, scale: 1808 / 1920 });
+  assert.equal(nodes.wrap.style.width, '1808px'); assert.equal(nodes.wrap.style.height, '1016px');
+  assert.equal(nodes.wrap.style.transform, 'translate(56px,1px) scale(1)');
+  size(1920, 1017); size(1919, 1017); assert.equal(sent.length, 0);          // it is right already
+  size(1920, 1080); assert.equal(sent.pop().scale, 1); assert.equal(sent.length, 0);
+  // match my window: asked for in pixels, again after a resize; a slightly larger window gets a border, not a blown up picture
+  size(1920, 1017); sent = []; v.setMatch(true); assert.deepEqual(sent.pop(), { t: 'res', w: 1920, h: 1017 });
+  const small = { ...fits, w: 1600, h: 900, monitors: [{ i: 0, w: 1600, h: 900 }] };
+  v.handleHello(small); v.handleMatch({ on: true }); size(1920, 1017);
+  assert.equal(nodes.wrap.style.width, '1600px'); assert.equal(v.isMatched(), true); assert.equal(sent.filter((m) => m.t === 'res').length, 0);
+  size(1300, 800); assert.deepEqual(sent.find((m) => m.t === 'res'), { t: 'res', w: 1300, h: 800 });
+  v.resumed(); sent = []; v.handleHello(small); assert.ok(sent.some((m) => m.t === 'res'));   // the host undid it with the old connection
+  v.handleMatch({ on: false }); assert.equal(v.isMatched(), false); sent = []; size(1200, 800); assert.ok(!sent.some((m) => m.t === 'res'));
+  // extra-sharp text: asked for with each hello, laid over the video, taken away where the screen changed
+  const layer = nodes.wrap.kids.find((n) => n.className === 'remote-fine');
+  sent = []; v.handleHello({ ...fits, fine: true }); assert.deepEqual(sent.filter((m) => m.t === 'fine'), [{ t: 'fine', on: true }]);
+  globalThis.createImageBitmap = async () => ({ close() {} });
+  const tiles = (w, ...at) => { const b = new DataView(new ArrayBuffer(12 + 13 * at.length)); b.setUint8(0, 1); b.setUint8(1, 2); b.setUint16(6, w, true); b.setUint16(8, 1080, true); b.setUint16(10, at.length, true);
+    at.forEach(([x, y], i) => { const o = 12 + 13 * i; b.setUint16(o, x, true); b.setUint16(o + 2, y, true); b.setUint16(o + 4, 64, true); b.setUint16(o + 6, 64, true); b.setUint32(o + 8, 1, true); }); return new Uint8Array(b.buffer); };
+  const settle = () => new Promise((r) => setImmediate(() => setImmediate(r)));
+  assert.equal(layer.hidden, true); v.handleFrame(tiles(1920, [0, 0], [64, 0])); await settle(); assert.equal(layer.hidden, false);
+  assert.ok(sent.some((m) => m.t === 'ack'));
+  v.handleFine({ clear: [[0, 0, 64, 64]] }); await settle(); assert.equal(layer.hidden, false);
+  v.handleFine({ clear: [[64, 0, 128, 128]] }); await settle(); assert.equal(layer.hidden, true);
+  v.handleFrame(tiles(1600, [0, 0])); await settle(); assert.equal(layer.hidden, true);   // of a size the picture no longer has
+  sent = []; v.setFine(false); assert.deepEqual(sent, [{ t: 'fine', on: false }]);
   v.reset();
   globalThis.setTimeout = realTimeout; globalThis.clearTimeout = realClear;
+}
+
+// what a stutter comes from, and what is remembered of it
+{
+  const info = await import('./info.js');
+  const h = { new: 50, sent: 45, enc: 15, held: 0, cpu: 40 }, s = { fps: 45, rtt: 30, base: 25, loss: 0, behind: false, quiet: 0, host: h };
+  assert.equal(info.judge(s), 'good');
+  assert.equal(info.judge({ ...s, host: null }), 'good');
+  assert.equal(info.judge({ ...s, fps: 0, host: { ...h, new: 0, cpu: 100, held: 90 } }), 'still');
+  assert.equal(info.judge({ ...s, loss: 0.05 }), 'net');
+  assert.equal(info.judge({ ...s, rtt: 400 }), 'net');
+  assert.equal(info.judge({ ...s, rtt: 260, base: 240 }), 'good');               // far away, but steady
+  assert.equal(info.judge({ ...s, host: { ...h, held: 40 } }), 'net');
+  assert.equal(info.judge({ ...s, fps: 12, host: { ...h, cpu: 99 } }), 'there');
+  assert.equal(info.judge({ ...s, behind: true, rtt: 900 }), 'here');
+  assert.equal(info.judge({ ...s, quiet: 3 }), 'silent');
+  info.reset();
+  const slow = { ...s, kbs: 100, rtt: 900 }, ok = { ...s, kbs: 100 }, t = 1_000_000;
+  info.onStat({ ...h, est: 5000, hw: true });
+  info.sample(ok, t); info.sample(ok, t + 1000); info.sample(slow, t + 2000); info.sample(ok, t + 3000);
+  assert.equal(info.history().length, 0); assert.equal(info.label(), 'Good');    // one bad second is no problem
+  for (let i = 4; i < 9; i++) info.sample(slow, t + i * 1000);
+  assert.equal(info.label(), 'Slow internet'); assert.match(info.history()[0][1], /^Slow internet, 4 s$/);
+  assert.match(info.cause(t + 9000), /^Slow internet just before/); assert.equal(info.cause(t + 60000), '');
+  info.note('lost', t + 9000); info.resumed(); assert.equal(info.history().length, 2); assert.equal(info.label(), 'Measuring…');
+  for (let i = 0; i < 6; i++) info.sample({ ...ok, kbs: 0 }, t + 20000 + i * 1000);
+  assert.equal(info.label(), 'Good');                                             // an old host sends no statistics: silence means nothing
 }
 
 // saving a file on the phone: in parts, after the question old phones ask, and dropped when a part fails

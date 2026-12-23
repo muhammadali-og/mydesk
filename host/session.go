@@ -73,6 +73,8 @@ type clientMsg struct {
 	P     [][2]float64 `json:"p"`
 	C     int          `json:"c"`
 	New   bool         `json:"new"`
+	W     int          `json:"w"` // res
+	H     int          `json:"h"`
 	Clear bool         `json:"clear"`
 	MAC   string       `json:"mac"`
 	// switch sides: the viewer's own ID and a support code for it
@@ -216,6 +218,7 @@ type session struct {
 	ackCh    chan struct{}
 	reconfig chan struct{}
 	forceKey atomic.Bool
+	stat     atomic.Bool  // the viewer wants linkStat
 	cursor   atomic.Int32 // the viewer shows the pointer itself; goes up each time it asks for the shape
 	movedTo  atomic.Int64 // where the viewer last put the pointer: x<<32 | y
 	movedAt  atomic.Int64 // ... and when, Unix ms
@@ -461,8 +464,10 @@ func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 		ss.releaseHeld()
 		ss.pvMu.Lock()
 		_ = setPrivacy(ss, false)
+		unfitScreen(ss)
 		ss.pvMu.Unlock()
 		ss.sendJSON(map[string]any{"t": "privacy", "on": false})
+		ss.sendJSON(map[string]any{"t": "res", "on": false})
 	}
 	if !p.Files || lostClip { // a clipboard transfer may be running
 		ss.fsExisting(ss.dropFiles) // stop running downloads, delete partial uploads
@@ -503,11 +508,11 @@ func (ss *session) readLoop() {
 var inputMsgs = map[string]bool{
 	"mm": true, "md": true, "mu": true, "click": true, "wh": true, "text": true,
 	"key": true, "kd": true, "ku": true, "combo": true, "action": true, "privacy": true,
-	"draw": true, "wake": true,
+	"draw": true, "wake": true, "res": true,
 }
 
 func (ss *session) handle(m *clientMsg) {
-	if m.T != "ack" && m.T != "refresh" && m.T != "novideo" && m.T != "audio" && m.T != "cursor" { // those come from the viewer app, not its user
+	if m.T != "ack" && m.T != "refresh" && m.T != "novideo" && m.T != "audio" && m.T != "cursor" && m.T != "stat" && m.T != "cfg" && m.T != "res" { // those come from the viewer app, not its user
 		ss.touch()
 	}
 	switch m.T {
@@ -549,6 +554,9 @@ func (ss *session) handle(m *clientMsg) {
 		return
 	case "cursor": // the viewer shows the pointer itself (cursor_windows.go)
 		ss.cursor.Add(1)
+		return
+	case "stat":
+		ss.stat.Store(true)
 		return
 	case "audio":
 		ss.setAudio(m.On)
@@ -649,6 +657,9 @@ func (ss *session) handleInput(m *clientMsg) {
 	case "wake":
 		ss.wake(m.MAC)
 		return
+	case "res":
+		ss.fitScreen(m.W, m.H)
+		return
 	}
 	if m.T == "privacy" {
 		ss.setPrivacy(m.On)
@@ -694,7 +705,30 @@ func (ss *session) endPrivacy() {
 	ss.pvMu.Lock()
 	ss.pvEnded = true
 	_ = setPrivacy(ss, false)
+	unfitScreen(ss)
 	ss.pvMu.Unlock()
+}
+
+// fitScreen changes the resolution of the monitor being looked at to suit a
+// window of w x h pixels (screenfit_windows.go); 0 undoes it. Like privacy, it
+// ends with the session or with its input permission.
+func (ss *session) fitScreen(w, h int) {
+	ss.pvMu.Lock()
+	defer ss.pvMu.Unlock()
+	if w <= 0 || h <= 0 || ss.pvEnded || !ss.permissions().Input {
+		unfitScreen(ss)
+		ss.sendJSON(map[string]any{"t": "res", "on": false})
+		return
+	}
+	rw, rh, err := fitScreen(ss, ss.currentMon(), w, h)
+	if err != nil {
+		unfitScreen(ss)
+		ss.sendJSON(map[string]string{"t": "error", "msg": "Match my window: " + err.Error()})
+		ss.sendJSON(map[string]any{"t": "res", "on": false})
+		return
+	}
+	ss.srv.logf("screen set to %dx%d for %s", rw, rh, ss.info.Name)
+	ss.sendJSON(map[string]any{"t": "res", "on": true, "w": rw, "h": rh})
 }
 
 // setPrivacy blacks out the PC's own screen and input for this session
@@ -957,7 +991,7 @@ func (ss *session) captureLoop() {
 					mode = "constant bitrate"
 				}
 				ss.srv.logf("video: H.264 %dx%d, %s, %s", ve.W, ve.H, kind, mode)
-				vid = videoState{enc: ve, key: true, est: vid.est, results: make(chan videoResult, 4)}
+				vid = videoState{enc: ve, key: true, est: vid.est, stat: vid.stat, results: make(chan videoResult, 4)}
 			}
 		}
 		p := ss.permissions()
@@ -970,6 +1004,7 @@ func (ss *session) captureLoop() {
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
 			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "clipfiles": true, "clipfolders": true, "clipnews": true, "downloads": true, "switch": true, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.power != nil, "power": power,
 			"cursor": true, "draw": true, "sysinfo": true, "wake": true, "macs": ownMACs(), "privacy": privacySupported(),
+			"fit": true, "res": canFitScreen(mon), "stat": true,
 		})
 		return nil
 	}
@@ -985,6 +1020,11 @@ func (ss *session) captureLoop() {
 				ss.srv.logf("capture: %v", err) // tried again below
 			}
 		default:
+		}
+		if ss.stat.Load() {
+			if m := vid.stat.report(time.Now(), vid.est, vid.enc != nil && vid.enc.HW); m != nil {
+				ss.sendJSON(m)
+			}
 		}
 		ss.mu.Lock()
 		st := ss.settings
@@ -1104,6 +1144,8 @@ func (ss *session) captureLoop() {
 				continue
 			}
 			seq++
+			vid.stat.fresh++
+			vid.stat.sent++
 			frame := packFrame(seq, key, enc.w, enc.h, rects, jpegs)
 			ss.inFlight.Add(1)
 			wctx, cancel := context.WithTimeout(ss.ctx, 15*time.Second)
@@ -1132,13 +1174,15 @@ type videoState struct {
 	lastKey  time.Time
 	fails    int // encoder errors in a row
 	queue    backlog
+	stat     linkStat
 	results  chan videoResult // from the encoder's goroutine
 }
 
 type videoResult struct {
 	size    int
 	key     bool
-	area    float64 // pixels that had changed
+	took    time.Duration // encoding
+	area    float64       // pixels that had changed
 	qp      int
 	err     error // encoding
 	sendErr error // the connection is gone
@@ -1185,7 +1229,9 @@ func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bo
 			default:
 				v.fails = 0
 				v.queue.add(r.size)
+				v.stat.took += r.took
 				if r.size > 0 {
+					v.stat.sent++
 					v.qp.sent(float64(r.size*8), r.area, r.qp)
 				}
 				v.key = v.key || (r.key && r.size == 0) // the encoder still needed input: the key frame stays due
@@ -1202,7 +1248,10 @@ func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bo
 	v.key = v.key || ss.forceKey.Swap(false) || (key && now.Sub(v.lastKey) > videoKeyGap)
 	if changed {
 		rects, _ := enc.diff(pix, false) // only to see whether anything changed
-		v.dirty = v.dirty || len(rects) > 0
+		if len(rects) > 0 {
+			v.dirty = true
+			v.stat.fresh++
+		}
 		for _, r := range rects {
 			v.area += float64(r.W * r.H)
 		}
@@ -1212,7 +1261,9 @@ func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bo
 	if !v.dirty && !v.key && !sharpen && still < videoHeartbeat && (v.settle == 0 || still < videoSettleGap*8/10) {
 		return true
 	}
-	if !v.queue.ready(now, v.est) {
+	ready := v.queue.ready(now, v.est)
+	v.stat.hold(now, !ready)
+	if !ready {
 		return true
 	}
 	whole := float64(w * h)
@@ -1240,7 +1291,7 @@ func (ss *session) sendVideo(enc *encoder, v *videoState, pix []byte, changed bo
 	isKey := v.key
 	results := v.results
 	err := v.enc.Start(pix, w, h, isKey, target, qp, func(au []byte, err error) {
-		r := videoResult{size: len(au), key: isKey, err: err, area: area, qp: qp}
+		r := videoResult{size: len(au), key: isKey, took: time.Since(now), err: err, area: area, qp: qp}
 		if pix == nil {
 			r.area = 0 // says nothing about changes
 		}

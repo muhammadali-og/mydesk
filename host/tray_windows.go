@@ -43,6 +43,7 @@ var (
 
 const (
 	wmDestroy     = 0x0002
+	wmSize        = 0x0005
 	wmNull        = 0x0000
 	wmLButtonUp   = 0x0202
 	wmRButtonUp   = 0x0205
