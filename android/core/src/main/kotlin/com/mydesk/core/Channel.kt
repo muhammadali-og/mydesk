@@ -15,6 +15,8 @@ interface RecordPipe {
     fun read(timeoutMs: Long): ByteArray
     fun write(rec: ByteArray)
     fun close()
+    /** Waits up to [timeoutMs] until what was written has left: [close] drops what is still queued. */
+    fun flush(timeoutMs: Long) {}
     /** Signalling through a public broker, where anyone can inject records. */
     val isPublic: Boolean get() = false
 }
@@ -211,6 +213,13 @@ class DcPipe(private val ch: DataChannelLike, private val onClosed: () -> Unit) 
         for (m in DcFraming.fragment(rec)) {
             if (closedFlag.get() || !ch.send(m)) throw IOException("data channel send failed")
         }
+    }
+
+    override fun flush(timeoutMs: Long) {
+        val until = System.nanoTime() + timeoutMs * 1_000_000
+        while (!closedFlag.get() && ch.bufferedAmount > 0 && System.nanoTime() < until) Thread.sleep(5)
+        // an empty queue only means "handed to the network": leave a lost packet one chance to be sent again
+        if (!closedFlag.get()) Thread.sleep(minOf(150L, maxOf(0L, (until - System.nanoTime()) / 1_000_000)))
     }
 
     override fun close() {

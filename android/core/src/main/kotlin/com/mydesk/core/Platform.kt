@@ -23,10 +23,17 @@ interface RtcSession {
 
 /** The screen as a WebRTC video track (docs/PROTOCOL_P2P.md "Video track"). AND-app: libwebrtc's encoder. */
 interface VideoOut {
-    /** Frame size and bitrate cap (bits/s); called before the first frame and after every size change. */
-    fun configure(w: Int, h: Int, maxBitrate: Int)
-    /** One packed RGBA frame of the configured size. False if it could not be encoded. */
-    fun send(frame: ScreenFrame): Boolean
+    /** The picture size for the screen as it is now, at [scale] (0.25-1). */
+    fun size(scale: Double): Pair<Int, Int>
+    /**
+     * From now on the screen goes out at this size: every change, at most [fps] a second, and a still screen once
+     * a second. Called again when anything here changes. [maxBitrate] in bits/s.
+     */
+    fun start(w: Int, h: Int, fps: Int, maxBitrate: Int)
+    /** Sends a picture now, also of a still screen. */
+    fun refresh()
+    /** No more pictures until the next [start]. */
+    fun stop()
 }
 
 /** The device's sound as a WebRTC audio track (docs/PROTOCOL_P2P.md "Audio track"); starts switched off. */
@@ -60,6 +67,8 @@ class ScreenFrame(val w: Int, val h: Int, val rowStride: Int, val pixelStride: I
 interface ScreenSource {
     val width: Int
     val height: Int
+    /** Whether the screen can be seen right now. Cheap, unlike [frame]. */
+    fun ready(): Boolean = frame() != null
     /** Latest frame or null if none is available yet. May return the same frame repeatedly. */
     fun frame(): ScreenFrame?
 }
@@ -81,6 +90,8 @@ interface InputSink {
     fun text(s: String)
     fun key(name: String)
     fun available(): Boolean
+    /** False where this build can never control the device. */
+    val controllable: Boolean get() = true
     /** Locks the screen; false if this device can't. */
     fun lock(): Boolean = false
     /** Whether viewers' drawings can be shown on the screen. */

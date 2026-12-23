@@ -11,6 +11,8 @@ class SigninTest {
     private class LockInput(private val inner: FakeInput = FakeInput()) : InputSink by inner {
         val locks = AtomicInteger()
         override fun lock(): Boolean { locks.incrementAndGet(); return true }
+        @Volatile var on = true
+        override fun available() = on
     }
 
     private val store = FakeStore()
@@ -225,5 +227,35 @@ class SigninTest {
         val d = dial()
         d.cp.write(byteArrayOf(1, 2, 3))
         await("not locked after a dropped session") { input.locks.get() == 2 }
+    }
+
+    @Test fun saysWhenItCannotBeControlled() {
+        host.setPassword("a-new-password")
+        input.on = false
+        val c = signIn("a-new-password")
+        assertEquals("off", c.waitFor("hello").getString("noinput"))
+        val seen = ArrayList<String>()
+        repeat(20) { c.ch.sendJson(JSONObject().put("t", "mm").put("x", 0.5).put("y", 0.5)) }
+        c.ch.sendJson(JSONObject().put("t", "wake").put("mac", "nonsense")) // answered after all of those
+        while (true) { val t = c.next().getString("t"); if (t == "woke") break; seen.add(t) }
+        assertEquals(1, seen.count { it == "error" }, "$seen")
+        input.on = true
+        assertFalse(c.waitFor("hello").has("noinput"))
+        c.bye()
+    }
+
+    @Test fun endedOnThePhone() {
+        host.setPassword("a-new-password")
+        host.setSessionSettings(null, true)
+        val all = List(2) { signIn("a-new-password") }
+        await("two sessions") { state().getJSONArray("sessions").length() == 2 }
+        host.endSessions()
+        for (c in all) {
+            assertEquals("ended on the phone", c.waitFor("bye").getString("reason"))
+            c.thread.join(5000)
+            assertFalse(c.thread.isAlive)
+            assertEquals("resume_failed", Conn("9.9.9.9") { _, _ -> JSONObject().put("mode", "resume").put("ticket", c.reply.getString("resume")) }.result)
+        }
+        assertEquals(0, input.locks.get(), "whoever ended it is at the phone")
     }
 }
