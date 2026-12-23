@@ -86,6 +86,7 @@ A viewer that can decode video adds a `recvonly` video transceiver to its offer.
 ### Remote pointer
 A host that can send its pointer apart from the picture says `"cursor": true` in `hello`. A viewer that wants it answers `{"t":"cursor"}`; from then on that viewer's picture has no pointer in it. Old viewers never ask and keep the pointer in the picture.
 * `{"t":"cur","id":n,"png":"<base64>","hx":x,"hy":y}`: the pointer now has shape `n`, with its hot spot in picture pixels. `png` is only there the first time an `id` is used in the session. `id` 0: hidden.
+* `"drawn": true` in `cur` (v3.6.0): a window is being dragged on that PC and Windows itself has put the pointer into the picture, so the viewer shows none of its own. Sent again without it when that ends.
 * `{"t":"curpos","x":0..1,"y":0..1}`: the pointer moved without this viewer (someone at the PC, or another viewer), at most every 30 ms.
 * The viewer's own mouse wears the shape, so there is only one pointer and it never lags. For touch, trackpad and view-only, and for 2 s after a `curpos`, the viewer draws it on the picture.
 
@@ -94,12 +95,15 @@ A host that can send its pointer apart from the picture says `"cursor": true` in
 
 ### Match my window
 `"res": true` in `hello`: the monitor offers more than one usable resolution (at least 1024×720).
-* `{"t":"res","w":w,"h":h}` (needs the input permission): the monitor being watched takes the largest resolution that fits a window of that many pixels, else the one that shrinks least. `{"t":"res"}` undoes it.
+* `{"t":"res","w":w,"h":h}` (needs the input permission): the monitor being watched takes the resolution whose shape is closest to that window without making things much larger or smaller; when none is clearly better, it keeps its own (since v3.6.0; before, the largest that fits into the window). `{"t":"res"}` undoes it.
 * The host answers `{"t":"res","on":true,"w":…,"h":…}` or `{"t":"res","on":false}`, the latter also when it was undone by losing the input permission. The new size arrives with a new `hello`.
 * The change is temporary (`CDS_FULLSCREEN`): undone when the session ends for whatever reason, and by Windows itself if the host process dies. After a resume the viewer asks again. With two viewers the last one to ask decides.
 
 ### Statistics
-`"stat": true` in `hello`. A viewer that wants them answers `{"t":"stat"}` and gets one message a second: `{"t":"stat","new":n,"sent":n,"enc":ms,"held":percent,"est":kbit,"cpu":percent,"hw":bool}`: pictures that were new on the screen and pictures sent (a second), the time to encode one, how much of the second a finished picture waited for the link, the bandwidth estimate, the load of all processors, and whether the graphics chip encodes. `clientweb/info.js` turns this and the viewer's own numbers into "slow internet", "that PC is busy" or "this device is slow".
+`"stat": true` in `hello`. A viewer that wants them answers `{"t":"stat"}` and gets one message a second: `{"t":"stat","new":n,"sent":n,"enc":ms,"held":percent,"est":kbit,"cpu":percent,"hw":bool}`: pictures that were new on the screen and pictures sent (a second), the time to encode one, how much of the second a finished picture waited for the link, the bandwidth estimate, the load of all processors, and whether the graphics chip encodes. `clientweb/info.js` turns this and the viewer's own numbers into "slow internet", "that PC is busy" or "this device is busy".
+
+### A phone as the host
+In `hello` of the Android app (v3.6.0): `"touch": true` (the viewer then taps by default instead of moving a pointer), and `"noinput"` when the phone can't be controlled although the viewer has the permission: `"off"` = its user can switch MyDesk's accessibility service on, `"none"` = the app without phone control. The viewer sends no input then and says so once. `hello` is sent again when this changes.
 
 ### Extra-sharp text
 H.264 from graphics chips stores colours at half resolution (4:2:0), which blurs small coloured text and ClearType edges at any bitrate. `"fine": true` in `hello` offers a cure; the viewer switches it with `{"t":"fine","on":bool}`, which also starts afresh.

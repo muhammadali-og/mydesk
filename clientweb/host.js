@@ -878,6 +878,7 @@ export function initHost(bridge, hooks) {
       }
       throw new Error('This phone could not go online. Check its internet connection.');
     },
+    stopSharing: () => run(() => bridge.setHosting(false)),
     clearHistory: () => run(() => bridge.clearHistory(), 'History cleared'),
     setImmersive: (on) => { if (typeof bridge.setImmersive === 'function') bridge.setImmersive(on).catch(() => {}); },
     hasImmersive: () => typeof bridge.setImmersive === 'function',
