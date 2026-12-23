@@ -209,11 +209,14 @@ export function viewModel(raw) {
     });
   const obj = (v) => (v && typeof v === 'object' ? v : null);
   const totp = obj(s.totp), sup = obj(s.support);
+  const us = obj(s.update_state);
   const up = s.update && typeof s.update === 'object' && /^\d+\.\d+\.\d+$/.test(str(s.update.version)) ? s.update : null;
   return {
     version: str(s.version),
     updateCheck: typeof s.update_check === 'boolean' ? s.update_check : null,   // null = this host has no update check (Android)
     update: up ? { version: up.version, notes: str(up.notes).slice(0, 4096) } : null,
+    // the Android app downloads and checks in the background and says here how it goes
+    updateState: us && { busy: !!us.busy, progress: Math.min(100, Math.max(0, Math.round(Number(us.progress) || 0))), error: str(us.error).slice(0, 300), checked: Number(us.checked) || 0, checkError: str(us.check_error).slice(0, 300) },
     id: String(s.id || '').replace(/\D/g, ''),
     idText: fmtHostId(s.id),
     name: str(s.name),
@@ -360,6 +363,10 @@ export function androidBridge(native) {
     /** 'landscape' or 'portrait' whatever the phone's auto-rotate says, 'auto' = back to the phone's setting. */
     setOrientation: (mode) => call('setOrientation', { mode }),
     clearHistory: () => call('clearHistory', {}),
+    openUpdate: () => call('openUpdate', {}),
+    installUpdate: () => call('installUpdate', {}),   // starts it; updateState follows it
+    checkUpdate: () => call('checkUpdate', {}),       // likewise
+    setUpdateCheck: (on) => call('setUpdateCheck', { on: !!on }),
     /** This phone's own clipboard, text only. seq changes with every copy; all: also what is marked as a password. */
     clip: {
       seq: async () => (await call('clip')).seq,

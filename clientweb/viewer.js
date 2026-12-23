@@ -24,7 +24,13 @@ let monitors = [], curMonitor = 0;
 let cfgState = { quality: 0, fps: 0, scale: 0 };
 let presetFor = null;              // videoOn when the quality preset was last sent, null = not yet
 let permInput = true, userViewOnly = false;
-let inputMode = LS.get('mode', 'touch') === 'trackpad' ? 'trackpad' : 'touch';
+let hostTouch = false;             // the other device is a phone: fingers fit it better than a pointer
+let noInput = '';                  // it can't be controlled right now: 'off' (its user can switch that on) or 'none' (its app can't)
+const modeKey = () => (hostTouch ? 'modephone' : 'mode');   // what the user chose, if anything, for that kind of device
+const modeFor = () => { const m = LS.get(modeKey(), ''); return m === 'touch' || m === 'trackpad' ? m : hostTouch ? 'touch' : 'trackpad'; };
+let inputMode = modeFor();
+/** A phone or tablet: a finger is the main way to point. */
+export const coarse = () => !!globalThis.matchMedia?.('(pointer: coarse)').matches;
 let qualityName = LS.get('quality', 'balanced');
 const cursor = { x: 0.5, y: 0.5 };
 const view = { z: 1, ox: 0, oy: 0 };
@@ -43,32 +49,48 @@ export const QUALITY = {
 /** The preset the host says it uses, or ''. Not by fps (older hosts allow 30 at most) nor by scale (it follows the window). */
 export const presetOf = (c) => Object.keys(QUALITY).find((k) => QUALITY[k].quality === c.quality) || '';
 const preset = () => QUALITY[qualityName] || QUALITY.balanced;
-export const qualityLabel = () => (ease ? preset().label + ', reduced' : (QUALITY[presetOf(cfgState)] || { label: 'Custom' }).label);
+export const qualityLabel = () => (ease ? preset().label + ', lowered for now' : (QUALITY[presetOf(cfgState)] || { label: 'Custom' }).label);
 
-// A device too weak to decode the picture asks for less: first fewer frames, then a smaller picture. It stays that way
-// until the user picks a quality or the connection is new.
-// shortcut: the limits in fellBehind() are reasoned, not measured; tune them if a phone is reduced for no reason or too late.
+// A device too weak or too busy to decode the picture asks for less: first fewer frames, then a smaller picture. After a
+// calm while it tries the step before again; when that fails, the next try waits twice as long.
+// shortcut: the limits in fellBehind() are reasoned, not measured; tune them if a phone is lowered for no reason or too late.
 const EASE = [{ fps: 60, scale: 1 }, { fps: 30, scale: 1 }, { fps: 30, scale: 0.75 }, { fps: 30, scale: 0.5 }];
-const LAG_SECONDS = 3, SETTLE_SECONDS = 5;
+const LAG_SECONDS = 3, SETTLE_SECONDS = 5, CALM_SECONDS = 20, CALM_MOST = 320;
 let ease = 0, lag = 0;             // lag: bad seconds in a row; below 0 while the last change settles
+let calm = 0, calmWait = CALM_SECONDS;   // good seconds with motion since the last change, and how many a step back up takes
+function fullQuality() { ease = 0; lag = 0; calm = 0; calmWait = CALM_SECONDS; }
+export const isEased = () => ease > 0;
 let paused = false;                // nobody sees the picture: one frame a second
 /** What to ask the host for. fit: the part of the remote screen's size that this window shows. */
 export const wanted = (p, video, level, idle, fit = 1) => ({
   quality: p.quality, fps: idle ? 1 : Math.min(video ? p.vfps : p.fps, EASE[level].fps), scale: Math.max(0.25, Math.min(fit, (video && p.vscale || p.scale) * EASE[level].scale)),
 });
-/** Did decoding fall behind between two samples { got, decoded, dropped }? */
+/** Did decoding fall behind between two samples, a second apart, of { got, decoded, dropped, time (seconds spent decoding) }?
+ *  Pictures that arrive in a bunch are dropped too: that is the network's doing, so drops count only when decoding fills the time. */
 export function fellBehind(a, b) {
-  const got = b.got - a.got, waiting = (s) => s.got - s.decoded - s.dropped;
-  return got >= 5 && (b.dropped - a.dropped >= got * 0.2 || (waiting(b) > 15 && waiting(b) > waiting(a)));
+  const got = b.got - a.got, waiting = (s) => s.got - s.decoded - s.dropped, done = b.decoded - a.decoded;
+  const load = done > 0 && b.time >= 0 ? (b.time - a.time) / done * got : 1;
+  return got >= 5 && ((b.dropped - a.dropped >= got * 0.2 && load >= 0.6) || (waiting(b) > 15 && waiting(b) > waiting(a)));
 }
 export function checkLag(a, b) {
   if (lag < 0) { lag++; return; }
-  lag = fellBehind(a, b) ? lag + 1 : 0;
-  if (lag < LAG_SECONDS || ease === EASE.length - 1) return;
-  if (!ease) toast('This device can’t keep up, so the picture is reduced. Pick a quality to undo it.', true);
-  ease += !ease && preset().vfps <= 30 ? 2 : 1;          // already at 30: only a smaller picture helps
+  const skip = preset().vfps <= 30;                      // already at 30: only a smaller picture helps
+  if (fellBehind(a, b)) {
+    calm = 0;
+    if (++lag < LAG_SECONDS || ease === EASE.length - 1) return;
+    if (!ease) toast('This device is too busy for the full picture. MyDesk lowers it for now and raises it again by itself.', true);
+    ease += !ease && skip ? 2 : 1;
+  } else {
+    lag = 0;
+    if (!ease || b.got - a.got < 5 || ++calm < calmWait) return;
+    calmWait = Math.min(calmWait * 2, CALM_MOST);
+    ease -= ease === 2 && skip ? 2 : 1;
+  }
+  calm = 0;
   lag = -SETTLE_SECONDS;
   sendQuality();
+  renderQuality();
+  hooks.renderTools();
 }
 
 // ---------------------------------------------------------------- video track
@@ -172,7 +194,7 @@ async function videoKbs() {
   if (!videoRx) return 0;
   let total = 0, s = null;
   const g = gen;
-  try { (await videoRx.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') { rtp = r; total = r.bytesReceived || 0; s = { got: r.framesReceived, decoded: r.framesDecoded, dropped: r.framesDropped }; } }); } catch { return 0; }
+  try { (await videoRx.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') { rtp = r; total = r.bytesReceived || 0; s = { got: r.framesReceived, decoded: r.framesDecoded, dropped: r.framesDropped, time: r.totalDecodeTime }; } }); } catch { return 0; }
   if (g !== gen) return 0;
   if (document.hidden || paused || !videoEl.videoWidth) s = null;   // a page in the background drops frames on purpose
   behind = !!(s && decode && fellBehind(decode, s));
@@ -219,7 +241,8 @@ async function measureLink() {
 export const getStats = () => ({ fps: stats.fps, kbs: stats.kbs, w: streamW, h: streamH, video: videoOn });
 export const getMonitors = () => ({ list: monitors, cur: curMonitor });
 export const getMode = () => inputMode;
-export const isViewOnly = () => userViewOnly || !permInput;
+export const isViewOnly = () => userViewOnly || !permInput || !!noInput;
+export const getNoInput = () => noInput;
 export const isUserViewOnly = () => userViewOnly;
 export const kbdFocused = () => document.activeElement === kbd;
 
@@ -236,7 +259,7 @@ export function setUserViewOnly(b) {
   if (userViewOnly) { releaseHeld(); clearMods(); rightNext = false; }
   syncKeyCapture();
 }
-export function setMode(m) { inputMode = m; LS.set('mode', m); }
+export function setMode(m) { inputMode = m; LS.set(modeKey(), m); }
 
 /** Start of a new session (or after it ended). */
 export function reset() {
@@ -248,8 +271,8 @@ export function reset() {
   resetPointer();
   videoOn = false; stopWatch(); dropFine();
   cfgState = { quality: 0, fps: 0, scale: 0 };
-  presetFor = null; ease = 0; lag = 0;
-  wantMonitor = null;
+  presetFor = null; fullQuality();
+  wantMonitor = null; noInput = '';
   matchOn = false; matchFor = -1;
   userViewOnly = false; permInput = true;
   view.z = 1;
@@ -273,7 +296,7 @@ export function resumed() {
   frameQ.length = 0;
   releaseAll();
   stopWatch();
-  presetFor = null; ease = 0; lag = 0;
+  presetFor = null; fullQuality();
   matchFor = -1;                      // the host undid it with the old session
   wantMonitor = curMonitor;
 }
@@ -290,6 +313,10 @@ export function handleHello(m) {
   }
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
   hostFits = m.fit === true;
+  hostTouch = m.touch === true;
+  inputMode = modeFor();
+  const no = m.noinput === 'off' || m.noinput === 'none' ? m.noinput : '';
+  if (no !== noInput) { noInput = no; if (no) { releaseHeld(); clearMods(); } syncKeyCapture(); }
   videoOn = !!m.video && !!videoEl.srcObject;
   if (m.video && !videoOn) send({ t: 'novideo' });   // the host sends video we never received
   hostFine = m.fine === true;
@@ -326,14 +353,21 @@ function fit4host() {
 }
 // Match my window: the remote monitor takes the resolution that suits this window best, and its picture is shown pixel by pixel.
 const MATCH_MS = 1500;             // the monitor over there goes black for a moment: not while the window is being dragged
-let matchOn = false, matchFor = -1, matchSize = '', matchTimer = 0;
+let matchOn = false, matchAsked = false, matchFor = -1, matchSize = '', matchTimer = 0;
 export const isMatched = () => matchOn;
 export function setMatch(on) {
-  matchOn = !!on;
+  matchOn = matchAsked = !!on;
   if (matchOn) sendMatch(); else { matchFor = -1; clearTimeout(matchTimer); send({ t: 'res' }); layout(); }
 }
 /** The host's answer, or that it undid it. */
-export function handleMatch(m) { if (m.on !== true) { matchOn = false; matchFor = -1; clearTimeout(matchTimer); } layout(); hooks.renderTools(); }
+export function handleMatch(m) {
+  const mon = monitors.find((x) => x && x.i === curMonitor);
+  if (m.on === true && matchAsked) toast(mon && m.w === mon.w && m.h === mon.h ? 'That screen already has the best resolution for your window. “Fill screen” removes the borders.'
+    : 'The other screen changes its resolution to suit this window. It changes back when you leave.', true);
+  matchAsked = false;
+  if (m.on !== true) { matchOn = false; matchFor = -1; clearTimeout(matchTimer); }
+  layout(); hooks.renderTools();
+}
 /** The window in pixels. On a small, dense screen those are too small to read: count fewer. */
 function windowPixels() { const k = dpr() / Math.max(1, dpr() / 1.5); return { w: Math.round(stage.clientWidth * k), h: Math.round(stage.clientHeight * k) }; }
 function sendMatch() {
@@ -494,7 +528,6 @@ export function layout() {
   wrap.style.height = bh + 'px';
   clampView();
   applyView();
-  placePointer();
   askFit();
   askMatch();
 }
@@ -502,10 +535,12 @@ function clampView() {
   view.z = clamp(view.z, 1, 8);
   const dw = base.w * view.z, dh = base.h * view.z;
   view.ox = dw <= base.sw ? (base.sw - dw) / 2 : clamp(view.ox, base.sw - dw, 0);
-  view.oy = dh <= base.sh ? (base.sh - dh) / 2 : clamp(view.oy, base.sh - dh, 0);
+  // by finger the picture goes to the top: what is free below it is the trackpad
+  view.oy = dh <= base.sh ? (coarse() ? Math.min(notch(), base.sh - dh) : (base.sh - dh) / 2) : clamp(view.oy, base.sh - dh, 0);
   if (view.z === 1) { const d = dpr(); view.ox = Math.round(view.ox * d) / d; view.oy = Math.round(view.oy * d) / d; }   // between two pixels it blurs
 }
-function applyView() { wrap.style.transform = 'translate(' + view.ox + 'px,' + view.oy + 'px) scale(' + view.z + ')'; }
+const notch = () => parseFloat(globalThis.getComputedStyle?.(stage).getPropertyValue('--sat')) || 0;
+function applyView() { wrap.style.transform = 'translate(' + view.ox + 'px,' + view.oy + 'px) scale(' + view.z + ')'; placePointer(); }
 function zoomAt(cx, cy, factor) {
   const r = stage.getBoundingClientRect();
   const fx = cx - r.left, fy = cy - r.top;
@@ -541,6 +576,7 @@ document.addEventListener('gesturechange', (e) => e.preventDefault());
 const pointerEl = el('img', { class: 'remote-pointer', alt: '' });
 pointerEl.hidden = true;
 wrap.appendChild(pointerEl);
+const POINTER_LEAST = 0.4;         // of its real size: about 13 px
 const POINTER_MS = 2000;           // how long a pointer moved by the remote side stays beside the mouse
 const shapes = new Map();
 const pointer = { known: false, byMouse: false, mine: true, timer: 0 };   // known: cursor says where it is
@@ -564,7 +600,10 @@ function placePointer() {
   const inside = cursor.x >= 0 && cursor.x <= 1 && cursor.y >= 0 && cursor.y <= 1;
   pointerEl.hidden = !shape || !pointer.known || !inside || (pointer.mine && pointer.byMouse);
   if (pointerEl.hidden) return;
-  pointerEl.style.transform = 'translate(' + (cursor.x * base.w - shape.hx) + 'px,' + (cursor.y * base.h - shape.hy) + 'px)';
+  // as large as in the picture, but never too small to find on a phone; the zoom enlarges it once more
+  const m = monitors.find((x) => x && x.i === curMonitor);
+  const k = Math.max(base.w * view.z / (m?.w || streamW), POINTER_LEAST) / view.z;
+  pointerEl.style.transform = 'translate(' + (cursor.x * base.w - shape.hx * k) + 'px,' + (cursor.y * base.h - shape.hy * k) + 'px) scale(' + k + ')';
 }
 /** { t:'cur', id, png?, hx, hy }: a shape, known by its id from then on; id 0 = hidden. */
 export function handleCursor(m) {
@@ -575,7 +614,9 @@ export function handleCursor(m) {
   }
   shape = shapes.get(m.id) || null;
   if (shape) pointerEl.src = shape.img.src;
-  wrap.style.cursor = shape ? 'url(' + shape.img.src + ') ' + shape.hx + ' ' + shape.hy + ', default' : '';
+  // drawn: a window is being dragged there, and Windows has put the pointer into the picture
+  wrap.style.cursor = m.drawn === true ? 'none' : shape ? 'url(' + shape.img.src + ') ' + shape.hx + ' ' + shape.hy + ', default' : '';
+  if (m.drawn === true) shape = null;
   placePointer();
 }
 /** { t:'curpos', x, y }: the remote side moved it. */
@@ -870,13 +911,14 @@ export function setDrawing(on) {
   drawing = !!on;
   stage.classList.toggle('drawing', drawing);
 }
-export function clearDrawing() { sendInput({ t: 'draw', clear: true }); }
+const sendDraw = (o) => (userViewOnly || !permInput ? false : sender(o));   // a phone that can't be controlled still shows it
+export function clearDrawing() { sendDraw({ t: 'draw', clear: true }); }
 function sendStroke() {
   strokeTimer = 0;
   if (!stroke || !stroke.pts.length) return;
   const m = { t: 'draw', c: drawColor, p: stroke.pts.splice(0, 64) };
   if (stroke.fresh) { m.new = true; stroke.fresh = false; }
-  sendInput(m);
+  sendDraw(m);
   if (stroke.pts.length) sendStroke();
 }
 const round4 = (v) => Math.round(v * 1e4) / 1e4;
@@ -1065,14 +1107,16 @@ export function choiceList(box, items, cur, pick) {
 export function renderQuality() {
   choiceList($('qualityRow'), Object.keys(QUALITY).map((k) => [k, QUALITY[k].label, QUALITY[k].desc]), ease ? qualityName : presetOf(cfgState), (k) => {
     qualityName = k;
-    ease = 0; lag = 0;
+    fullQuality();
     LS.set('quality', k);
     sendQuality();
     sendFine();
     renderQuality();
   });
   $('fineRow').hidden = !hostFine;
+  $('easeNote').hidden = !ease;
 }
+$('easeUndo').addEventListener('click', () => { fullQuality(); sendQuality(); renderQuality(); hooks.renderTools(); });
 export function renderMonitors() {
   choiceList($('monitorRow'), monitors.map((m) => [m.i, 'Monitor ' + (m.i + 1), m.w + ' × ' + m.h + (m.primary ? ', main screen' : '')]), curMonitor,
     (i) => { send({ t: 'mon', i }); resetView(); });

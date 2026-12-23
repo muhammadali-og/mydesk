@@ -644,13 +644,33 @@ function applyPerm(perm, initial) {
   const prev = c.perm;
   c.perm = { input: !!perm.input, clipboard: !!perm.clipboard, files: !!perm.files };
   viewer.setPermInput(c.perm.input);
-  $('viewBadge').hidden = c.perm.input;
+  renderBadge();
   if (!c.perm.clipboard && openPanel === 'clip') togglePanel('clip');
   if (!c.perm.files && openPanel === 'files') togglePanel('files');
   if (!initial && (prev.input !== c.perm.input || prev.clipboard !== c.perm.clipboard || prev.files !== c.perm.files)) {
     toast('Permissions changed by the PC', true);
   }
   renderTools();
+}
+
+/** The corner says so when nothing can be controlled, and once what would change that. */
+const NO_INPUT = {
+  off: 'You can only watch: control is switched off on that phone. It is switched on there under Settings, Accessibility, MyDesk.',
+  none: 'You can only watch: that phone has the MyDesk app without phone control.',
+};
+function renderBadge() {
+  const no = conn.perm.input ? viewer.getNoInput() : '';
+  $('viewBadge').hidden = conn.perm.input && !no;
+  if (no && no !== conn.noInput) toast(NO_INPUT[no], true);
+  conn.noInput = no;
+}
+
+let lastError = { text: '', at: 0 };
+/** The other device's error, not again for every key and mouse move that causes it. */
+function hostError(text) {
+  if (text === lastError.text && Date.now() - lastError.at < 30000) return;
+  lastError = { text, at: Date.now() };
+  toast(text);
 }
 
 function onSessionMessage(m) {
@@ -665,7 +685,7 @@ function onSessionMessage(m) {
     case 'clipnew': clip.changedThere(m.hidden === true); break;
     case 'sysinfo': renderSystem(m.items); break;
     case 'status': setBanner(typeof m.msg === 'string' ? m.msg : ''); break;
-    case 'error': conn.restarting = false; toast(typeof m.msg === 'string' ? m.msg : 'Error'); break;   // e.g. the restart failed
+    case 'error': conn.restarting = false; hostError(typeof m.msg === 'string' ? m.msg : 'Error'); break;   // e.g. the restart failed
     case 'chat': if (typeof m.text === 'string') addChat(m.text.slice(0, 4000), false); break;
     case 'perm': if (m.perm && typeof m.perm === 'object') applyPerm(m.perm, false); break;
     case 'privacy':
@@ -697,6 +717,11 @@ function onHello(m) {
   onSoundCap(m.audio === true);
   if (Array.isArray(m.macs) && m.macs.length) book.upsert(c.id, { macs: m.macs });   // to wake it later
   viewer.handleHello(m);                 // renders the tools
+  renderBadge();
+  if (viewer.coarse() && viewer.getMode() === 'trackpad' && !viewer.isViewOnly() && !LS.get('padhint', '')) {
+    LS.set('padhint', '1');
+    toast('Slide your finger anywhere to move the pointer, tap to click. You can switch to Touch under Input.', true);
+  }
   renderStatus();
 }
 
@@ -735,7 +760,7 @@ viewer.setHooks({
 });
 // The numbers on the picture, for who wants to watch them.
 let lineOn = LS.get('infoline', '') === '1';
-function showLine() { if (lineOn && conn?.phase === 'session') info.renderLine($('infoLine')); else $('infoLine').hidden = true; }
+function showLine() { if (lineOn && conn?.phase === 'session') { info.renderLine($('infoLine')); placeLine(); } else $('infoLine').hidden = true; }
 $('fineOn').checked = viewer.isFine();
 $('fineOn').addEventListener('change', () => viewer.setFine($('fineOn').checked));
 $('infoOn').checked = lineOn;
@@ -901,7 +926,7 @@ function renderTools() {
   add('refresh', 'Refresh', null, () => { viewer.requestRefresh(); toast('Refreshing', true); });
   if (host && host.hasImmersive()) add('fullscreen', 'Fullscreen', immersive, () => { immersive = !immersive; host.setImmersive(immersive); renderTools(); });
   else if (appWindow() || fullscreenSupported()) add('fullscreen', 'Fullscreen', isFullscreen(), toggleFullscreen);
-  if (caps.res && perm.input) add('match', 'Match my window', viewer.isMatched(), () => { viewer.setMatch(!viewer.isMatched()); renderTools(); if (viewer.isMatched()) toast('The other screen changes its resolution to suit this window. It changes back when you leave.', true); });
+  if (caps.res && perm.input && (!viewer.coarse() || viewer.isMatched())) add('match', 'Match my window', viewer.isMatched(), () => { viewer.setMatch(!viewer.isMatched()); renderTools(); });   // no PC has a screen of a phone's shape
   if (viewer.isStretched() || viewer.hasBorders()) add('stretch', 'Fill screen', viewer.isStretched(), () => { viewer.setStretch(!viewer.isStretched()); renderTools(); });
   if (perm.input) add('eye', 'View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderTools(); }, { warn: true });
 
@@ -1127,46 +1152,49 @@ function stopRecording() {
 }
 
 // ---------------------------------------------------------------- draggable floating button
-let fabPos = { x: 1, y: 0.45 };   // 0..1 of the room it can move in, so it keeps its place when the phone turns or the keyboard opens
-try { const p = JSON.parse(LS.get('fab', 'null')); if (p && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) fabPos = p; } catch { /* ignore */ }
-function fabRoom() {
-  // m keeps the button out of the system edge-swipe (back gesture) zone on phones
-  const m = 28, s = 48, a = $('app');
-  return { m, w: Math.max(1, (a.clientWidth || window.innerWidth) - s - 2 * m), h: Math.max(1, (a.clientHeight || window.innerHeight) - s - 2 * m) };
-}
-function placeFab() {
-  const r = fabRoom();
-  fab.style.left = r.m + fabPos.x * r.w + 'px';
-  fab.style.top = r.m + fabPos.y * r.h + 'px';
-}
-window.addEventListener('resize', placeFab);
-window.visualViewport?.addEventListener('resize', placeFab);
-placeFab();
-(() => {
-  let sx = 0, sy = 0, from = fabPos, dragging = false, pid = -1;
-  fab.addEventListener('pointerdown', (e) => {
+/** Lets the user drag node over the picture; its place is remembered under key. m: the least distance to the edges.
+ *  Returns the function that puts it there again after its own size changed. */
+function movable(node, key, pos, m, onClick) {   // pos: 0..1 of the room it can move in, so it keeps its place when the phone turns or the keyboard opens
+  try { const p = JSON.parse(LS.get(key, 'null')); if (p && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) pos = p; } catch { /* ignore */ }
+  const room = () => {
+    const a = $('app');
+    return { w: Math.max(1, (a.clientWidth || window.innerWidth) - (node.offsetWidth || 48) - 2 * m), h: Math.max(1, (a.clientHeight || window.innerHeight) - (node.offsetHeight || 48) - 2 * m) };
+  };
+  const place = () => {
+    const r = room();
+    node.style.left = m + pos.x * r.w + 'px';
+    node.style.top = m + pos.y * r.h + 'px';
+  };
+  let sx = 0, sy = 0, from = pos, dragging = false, pid = -1;
+  node.addEventListener('pointerdown', (e) => {
     pid = e.pointerId; dragging = false;
-    sx = e.clientX; sy = e.clientY; from = fabPos;
-    try { fab.setPointerCapture(pid); } catch { /* ignore */ }
+    sx = e.clientX; sy = e.clientY; from = pos;
+    try { node.setPointerCapture(pid); } catch { /* ignore */ }
     e.preventDefault();
   });
-  fab.addEventListener('pointermove', (e) => {
+  node.addEventListener('pointermove', (e) => {
     if (e.pointerId !== pid) return;
-    const dx = e.clientX - sx, dy = e.clientY - sy, r = fabRoom();
+    const dx = e.clientX - sx, dy = e.clientY - sy, r = room();
     if (!dragging && Math.hypot(dx, dy) > 6) dragging = true;
-    if (dragging) { fabPos = { x: clamp(from.x + dx / r.w, 0, 1), y: clamp(from.y + dy / r.h, 0, 1) }; placeFab(); }
+    if (dragging) { pos = { x: clamp(from.x + dx / r.w, 0, 1), y: clamp(from.y + dy / r.h, 0, 1) }; place(); }
   });
   const up = (e) => {
     if (e.pointerId !== pid) return;
     pid = -1;
-    if (dragging) LS.set('fab', JSON.stringify(fabPos));
+    if (dragging) LS.set(key, JSON.stringify(pos));
   };
-  fab.addEventListener('pointerup', up);
-  fab.addEventListener('pointercancel', up);
+  node.addEventListener('pointerup', up);
+  node.addEventListener('pointercancel', up);
   // On click, not on pointerup: the click that follows would land on whatever tool the opened toolbar puts under
   // the finger, and switch it (right-click, view only, sound...) without the user knowing.
-  fab.addEventListener('click', () => { if (!dragging) openSheet(); dragging = false; });
-})();
+  node.addEventListener('click', () => { if (!dragging) onClick?.(); dragging = false; });
+  window.addEventListener('resize', place);
+  window.visualViewport?.addEventListener('resize', place);
+  place();
+  return place;
+}
+movable(fab, 'fab', { x: 1, y: 0.45 }, 28, openSheet);   // 28: out of the edge-swipe (back gesture) zone on phones
+const placeLine = movable($('infoLine'), 'infopos', { x: 0, y: 1 }, 8);
 
 // ---------------------------------------------------------------- home screen
 const idInput = $('remoteId');

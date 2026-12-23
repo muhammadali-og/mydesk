@@ -94,10 +94,25 @@ export function initHost(bridge, hooks) {
     if (typeof hooks.onState === 'function') hooks.onState(vm);
   }
 
-  // "Update available": the host only tells us; Download opens the release page in the browser. Notes are plain text.
+  // "Update available": the host only tells us. Notes are plain text.
+  const newest = () => 'You have the newest version, ' + vm.version + '.';
+  const isThere = (v) => 'MyDesk ' + v + ' is available. Choose Update now at the top.';
+  let updError = '', updAsked = -1;                     // updAsked: when the last check had been, as "Check now" was pressed
   function renderUpdate() {
     const up = typeof bridge.openUpdate === 'function' ? vm.update : null;
     $('updNotice').hidden = !up;
+    const us = vm.updateState;
+    if (us) {
+      if (us.error && us.error !== updError) toast(us.error);
+      updError = us.error;
+      $('updGet').disabled = us.busy;
+      $('updGet').textContent = us.busy ? (us.progress ? 'Downloading… ' + us.progress + '%' : 'Downloading…') : 'Update now';
+      if (updAsked >= 0 && us.checked !== updAsked) {
+        updAsked = -1;
+        $('hsUpdCheck').disabled = false;
+        $('hsUpdTxt').textContent = us.checkError || (up ? isThere(up.version) : newest());
+      }
+    }
     if (!up) return;
     $('updTxt').textContent = 'Update available: MyDesk ' + up.version;
     $('updNotes').textContent = up.notes;
@@ -110,6 +125,7 @@ export function initHost(bridge, hooks) {
   });
   $('updGet').addEventListener('click', async () => {
     const b = $('updGet');
+    if (vm.updateState) { run(() => bridge.installUpdate()); return; }   // Android: renderUpdate() follows it
     b.disabled = true;
     b.textContent = 'Downloading…';
     await run(() => bridge.installUpdate(), 'Windows now asks for permission to install the update');
@@ -548,7 +564,7 @@ export function initHost(bridge, hooks) {
       if (document.activeElement !== $('hsName')) $('hsName').value = vm.name;
     }
     const upd = $('hsUpdate');
-    $('hsUpdRow').hidden = $('hsUpdNow').hidden = !(isDesktop && vm.updateCheck !== null);
+    $('hsUpdRow').hidden = $('hsUpdNow').hidden = vm.updateCheck === null || !can('checkUpdate');
     if (document.activeElement !== upd) upd.checked = vm.updateCheck !== false;
     upd.disabled = locked;
     const auto = $('hsAutostart');
@@ -623,8 +639,10 @@ export function initHost(bridge, hooks) {
     b.disabled = true;
     say('Checking…');
     try {
+      const before = vm.updateState && vm.updateState.checked;
       const r = await bridge.checkUpdate();
-      say(r.latest === r.current ? 'You have the newest version, ' + r.current + '.' : 'MyDesk ' + r.latest + ' is available. Choose Update now at the top.');
+      if (r.started) { updAsked = before || 0; poll(); return; }
+      say(r.latest === r.current ? newest() : isThere(r.latest));
       poll();
     } catch (err) { say(err.message); }
     b.disabled = false;
