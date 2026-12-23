@@ -308,7 +308,8 @@ class WebRtcFactory(private val ctx: Context, private val screenCapture: ScreenC
 
         fun fireClosed() {
             if (closedFired.compareAndSet(false, true)) {
-                try { onClose?.invoke() } catch (_: Exception) {}
+                // never on the signaling thread: closing waits for calls that other threads make to it (a deadlock)
+                exec.execute { try { onClose?.invoke() } catch (_: Exception) {} }
             }
         }
 

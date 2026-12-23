@@ -102,7 +102,9 @@ Incoming requests pop up with **Allow full control / Allow viewing only / Reject
 5. Incoming requests show a notification with **Accept / View only / Reject**. Accept requires unlocking the phone. Set an unattended password in Settings to connect without anyone at the phone.
 
 6. **Files:** Settings → *Shared folders* → **Share a folder**. Connected devices reach only the folders you pick; until you add one, file transfer is off.
-7. **Sound** (Android 10+): Android asks for the *microphone* permission, because it covers playback capture too. MyDesk sends only what the phone plays, never the microphone. Apps may refuse to be captured.
+7. **Sound** (Android 10+): Android asks for the *microphone* permission, because it covers playback capture too. MyDesk sends only what the phone plays, never the microphone. Apps may refuse to be captured. With the phone's media volume at 0, nothing is sent.
+8. **Updates:** MyDesk looks once a day and shows *Update available* on Home; tap **Update now**. The first time, Android asks you to allow MyDesk to install apps. Version 3.5.0 and older can't do this: install 3.6.0 by hand once.
+9. **Ending a session:** **Disconnect**, **Stop** in the notification, or swiping MyDesk away from the recent apps. With *Unattended access* on, swiping it away doesn't end the session.
 
 If Android says *App scan recommended* or *unknown app*, choose **Scan app**. That is normal for an app that isn't in the Play Store.
 
@@ -143,7 +145,7 @@ Android limits: after a reboot you must tap **Tap to resume sharing** (Android r
 | Pinch | Zoom |
 | Three-finger tap | Show or hide the keyboard |
 | *Right-click* in the toolbar | Your next tap is a right-click, once |
-| *Input* in the toolbar | *Trackpad* (the default for PCs: slide anywhere, also below the picture, to move the pointer) or *Touch* (tap where you want to click; the default for phones) |
+| *Input* in the toolbar | *Trackpad* (the default when a phone controls a PC: slide anywhere, also below the picture, to move the pointer) or *Touch* (tap where you want to click; the default otherwise) |
 | *Rotation* in the toolbar | Turn the picture to landscape or portrait, whatever the phone's own setting is |
 
 Every button in the toolbar shows its current state, for example *Input: Trackpad*, *Quality: Balanced* or *Sound: On, silent* ("silent": the PC isn't playing anything right now).
