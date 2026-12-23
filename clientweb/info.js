@@ -60,11 +60,11 @@ export function facts(s = last) {
   const h = s.host, out = [['Pictures a second', String(s.fps)]];
   if (s.rtt > 0) out.push(['Delay, there and back', Math.round(s.rtt) + ' ms']);
   out.push(['Data right now', mbit(s.kbs * 8)]);
-  if (h && h.est) out.push(['The connection allows about', mbit(h.est)]);
+  if (h && h.est) out.push(['Possible, about', mbit(h.est)]);
   if (s.loss >= 0) out.push(['Lost on the way', (s.loss * 100).toFixed(s.loss && s.loss < 0.1 ? 1 : 0) + ' %']);
   if (h) out.push(['Processor of that PC', h.cpu + ' %']);
-  if (h && h.sent) out.push(['Preparing a picture there', h.enc + ' ms, ' + (h.hw ? 'graphics chip' : 'processor')]);
-  if (s.decode > 0) out.push(['Showing a picture here', Math.max(1, Math.round(s.decode)) + ' ms']);
+  if (h && h.sent) out.push(['Preparing it there', h.enc + ' ms, ' + (h.hw ? 'graphics chip' : 'processor')]);
+  if (s.decode > 0) out.push(['Showing it here', Math.max(1, Math.round(s.decode)) + ' ms']);
   if (s.w) out.push(['Picture size', s.w + ' × ' + s.h]);
   if (s.route) out.push(['Path', s.route]);
   return out;
