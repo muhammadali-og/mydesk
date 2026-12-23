@@ -231,6 +231,21 @@ func (c *capturer) pixels() ([]byte, error) {
 	return c.pix, c.dd.read(c.pix, c.outW, c.outH)
 }
 
+// pointerDrawn: Windows itself has put the pointer into the picture, as it
+// does while a window is dragged. Only with a button down: at other times the
+// same sign can mean that no pointer is shown at all.
+func (c *capturer) pointerDrawn() bool {
+	if c.dd == nil || !c.dd.ptrDrawn {
+		return false
+	}
+	for _, button := range []uintptr{1, 2} { // VK_LBUTTON, VK_RBUTTON
+		if r, _, _ := pKhAsyncKeyState.Call(button); r&0x8000 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *capturer) drawCursor() {
 	if c.noCursor {
 		return

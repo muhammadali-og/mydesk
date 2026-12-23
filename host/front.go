@@ -73,9 +73,12 @@ func (u *localUI) handleFront(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleFrontQuit: the user is closing the front on purpose, so it isn't
-// started again until the next remote session.
+// started again until the next remote session. It answers once the viewers
+// were told: "Exit completely" stops the service next.
 func (u *localUI) handleFrontQuit(w http.ResponseWriter, r *http.Request) {
 	u.frontQuit.Store(true)
+	u.srv.endAllSessions("MyDesk was closed on this PC")
+	u.srv.waitNoSessions(goodbyeWait)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -96,6 +99,14 @@ func (u *localUI) keepFront(ctx context.Context, pause time.Duration, signedIn f
 		}
 		missing = 0
 		sleepCtx(ctx, time.Second)
+	}
+}
+
+const goodbyeWait = 2 * time.Second // for the viewers to be told
+
+func (s *server) waitNoSessions(most time.Duration) {
+	for end := time.Now().Add(most); len(s.listSessions()) > 0 && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

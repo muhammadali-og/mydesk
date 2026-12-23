@@ -8,6 +8,10 @@ package main
 //	mydesk.exe -service install    copy to Program Files, register, start
 //	mydesk.exe -service uninstall  stop and remove (settings are kept)
 //	mydesk.exe -service run        what the service control manager starts
+//	mydesk.exe -service start      start it again after "Exit completely"
+//
+// "Exit completely" (serviceexit_windows.go) makes the service stop itself and
+// not start with Windows any more, until a person opens MyDesk on this PC.
 //
 // The service (LocalSystem, session 0) owns the device identity, the server
 // registration and the end-to-end MDP crypto. It starts a desktop helper
@@ -58,7 +62,7 @@ const (
 
 var errSessionChanged = errors.New("console session changed")
 
-// serviceCommand handles `-service install|uninstall|run`.
+// serviceCommand handles `-service install|uninstall|run|start`.
 func serviceCommand(cmd, importFrom string) error {
 	if importFrom != "" && cmd != "install" {
 		return errors.New("-import-from goes with -service install")
@@ -68,6 +72,8 @@ func serviceCommand(cmd, importFrom string) error {
 		return installService(importFrom)
 	case "uninstall":
 		return uninstallService()
+	case "start":
+		return turnServiceOn()
 	case "run":
 		isSvc, err := svc.IsWindowsService()
 		if err != nil {
@@ -78,7 +84,7 @@ func serviceCommand(cmd, importFrom string) error {
 		}
 		return svc.Run(svcName, &svcHandler{})
 	}
-	return fmt.Errorf("unknown -service command %q (use install, uninstall or run)", cmd)
+	return fmt.Errorf("unknown -service command %q (use install, uninstall, start or run)", cmd)
 }
 
 // ---------- machine-wide settings ----------
@@ -192,15 +198,20 @@ func (svcHandler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- runServiceHost(ctx) }()
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	// Before any request is read: an exit that comes right now must have the last word.
+	autoErr := setServiceStart(windows.SERVICE_DEMAND_START, windows.SERVICE_AUTO_START)
+	go func() { done <- runServiceHost(ctx, autoErr) }()
 	for {
 		select {
 		case c := <-req:
 			switch c.Cmd {
 			case svc.Interrogate:
 				status <- c.CurrentStatus
-			case svc.Stop, svc.Shutdown:
+			case svcExit, svc.Stop, svc.Shutdown:
+				if c.Cmd == svcExit && setServiceStart(windows.SERVICE_AUTO_START, windows.SERVICE_DEMAND_START) != nil {
+					continue // it would be back after a restart: keep running, the window reports it
+				}
 				status <- svc.Status{State: svc.StopPending}
 				cancel()
 				select {
@@ -219,7 +230,7 @@ func (svcHandler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 }
 
 // runServiceHost is the body of the service until ctx ends.
-func runServiceHost(ctx context.Context) error {
+func runServiceHost(ctx context.Context, autoErr error) error {
 	dir, err := machineConfigDir()
 	if err != nil {
 		return err
@@ -232,6 +243,9 @@ func runServiceHost(ctx context.Context) error {
 		return err
 	}
 	defer lf.Close()
+	if autoErr != nil {
+		logger.Printf("start with Windows: %v", autoErr)
+	}
 	if err := hostService(ctx, dir, logger); err != nil {
 		logger.Printf("FATAL: %v", err)
 		return err
@@ -622,10 +636,18 @@ func installService(importFrom string) error {
 		fmt.Println("  warning: recovery actions:", err)
 	}
 	_ = s.SetRecoveryActionsOnNonCrashFailures(true)
+	if err := allowUsersToStart(s.Handle); err != nil {
+		fmt.Println("  warning: opening MyDesk after \"Exit completely\" will need an administrator:", err)
+	}
 	if err := enableSoftwareSAS(); err != nil {
 		fmt.Println("  warning: could not allow Ctrl+Alt+Del for services:", err)
 	}
-	if err := s.Start(); err != nil {
+	err = s.Start()
+	if errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) { // someone opened MyDesk meanwhile: maybe the old program
+		stopService(s)
+		err = s.Start()
+	}
+	if err != nil {
 		return fmt.Errorf("start service: %w", err)
 	}
 
@@ -771,25 +793,4 @@ func uninstallService() error {
 		fmt.Println("  Settings (ID, password) were kept in", dir, "- delete that folder to remove them.")
 	}
 	return nil
-}
-
-// serviceRunning reports whether the MyDesk service is running (any user may
-// ask).
-func serviceRunning() bool {
-	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
-	if err != nil {
-		return false
-	}
-	defer windows.CloseServiceHandle(m)
-	n, _ := windows.UTF16PtrFromString(svcName)
-	s, err := windows.OpenService(m, n, windows.SERVICE_QUERY_STATUS)
-	if err != nil {
-		return false
-	}
-	defer windows.CloseServiceHandle(s)
-	var st windows.SERVICE_STATUS
-	if err := windows.QueryServiceStatus(s, &st); err != nil {
-		return false
-	}
-	return st.CurrentState == windows.SERVICE_RUNNING || st.CurrentState == windows.SERVICE_START_PENDING
 }

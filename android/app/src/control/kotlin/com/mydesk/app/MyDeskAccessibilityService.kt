@@ -119,6 +119,8 @@ class MyDeskAccessibilityService : AccessibilityService() {
 
 /** The standard APK has false (src/standard). */
 const val CONTROLLABLE = true
+/** What this build's APK has behind its version in the name of the release file. */
+const val APK_SUFFIX = "-phone-control"
 
 /** InputSink backed by the accessibility service. Coordinates arrive in ScreenSource pixels. */
 class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {

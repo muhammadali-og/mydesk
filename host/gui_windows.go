@@ -94,6 +94,13 @@ func (a *guiApp) windowAPI(h http.Handler) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("POST /ui/api/window/exit", func(w http.ResponseWriter, r *http.Request) { // the page asked first
+		if err := a.exit(); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
 	return mux
 }
 
@@ -105,6 +112,7 @@ type guiConfig struct {
 	StartHidden bool
 	QuitLabel   func() string       // tray menu; nil = "Quit"
 	BeforeQuit  func()              // the user chose Quit; may be nil
+	Exit        func() error        // service mode: stop the service for good; nil = quitting already ends everything
 	EndSessions func(sids []string) // the session bar's Disconnect
 	Watch       func(context.Context, func())
 	Logger      *log.Logger
@@ -117,6 +125,8 @@ type guiApp struct {
 	bar      *sessionBar
 	hidden   atomic.Bool
 	quitting atomic.Bool
+	hinted   atomic.Bool   // told the user that X only hides the window
+	sessions atomic.Int32  // connected devices
 	wake     chan struct{} // open the window, or quit before it was ever opened
 	lastTip  string
 }
@@ -158,10 +168,49 @@ func (a *guiApp) quit() {
 }
 
 func (a *guiApp) quitByUser() {
+	if a.cfg.Exit == nil && a.sessions.Load() > 0 && confirmBox("Exit MyDesk?", a.exitText(), exitAskTime) != askYes {
+		return
+	}
 	if a.cfg.BeforeQuit != nil {
 		a.cfg.BeforeQuit()
 	}
 	a.quit()
+}
+
+// exit ends MyDesk so that nobody can connect until a person opens it again.
+func (a *guiApp) exit() error {
+	if a.cfg.BeforeQuit != nil {
+		a.cfg.BeforeQuit()
+	}
+	if a.cfg.Exit != nil {
+		if err := a.cfg.Exit(); err != nil {
+			return err
+		}
+	}
+	a.quit()
+	return nil
+}
+
+func (a *guiApp) exitFromTray() {
+	if confirmBox("Exit MyDesk completely?", a.exitText(), exitAskTime) != askYes {
+		return
+	}
+	if err := a.exit(); err != nil {
+		messageBox("MyDesk", err.Error())
+	}
+}
+
+const exitAskTime = 2 * time.Minute
+
+func (a *guiApp) exitText() string {
+	s := "Nobody can connect to this PC, trusted devices neither, until someone opens MyDesk here again."
+	if a.cfg.Exit != nil {
+		s += " It stays off after a restart too."
+	}
+	if a.sessions.Load() > 0 {
+		s += "\n\nA device is connected right now. It is disconnected and can't come back by itself."
+	}
+	return s
 }
 
 // incoming is called by askUser (via localUI.ensureVisible) for each request.
@@ -175,6 +224,7 @@ func (a *guiApp) incoming(name, ip string) {
 // setSessions updates the bar and the tray's hover text. One caller.
 func (a *guiApp) setSessions(id string, list []frontSession) {
 	a.bar.Set(list)
+	a.sessions.Store(int32(len(list)))
 	if tip := trayTooltip(id, len(list)); tip != a.lastTip {
 		a.lastTip = tip
 		a.tray.SetInfo(tip, id)
@@ -194,9 +244,13 @@ func findAppWindow() uintptr {
 // newGUI creates the tray icon and the session bar; run then shows the window.
 func newGUI(cfg guiConfig) *guiApp {
 	a := &guiApp{cfg: cfg, wake: make(chan struct{}, 1)}
+	var exit func()
+	if cfg.Exit != nil {
+		exit = a.exitFromTray
+	}
 	a.tray = startTray(trayConfig{
 		Tooltip: trayTooltip(cfg.ID, 0), ID: cfg.ID,
-		Open: a.show, Quit: a.quitByUser, QuitLabel: cfg.QuitLabel,
+		Open: a.show, Quit: a.quitByUser, QuitLabel: cfg.QuitLabel, Exit: exit,
 		AutostartGet: autostartEnabled, AutostartSet: setAutostart,
 	})
 	if a.tray == nil {
@@ -254,6 +308,9 @@ func (a *guiApp) run(ctx context.Context) error {
 			}
 			a.hidden.Store(true)
 			runtime.WindowHide(c)
+			if a.hinted.CompareAndSwap(false, true) {
+				a.tray.Notify("MyDesk is still running", "This PC can still be reached. To stop that, right-click the MyDesk icon and choose Exit.")
+			}
 			return true
 		},
 		Windows: &windows.Options{
@@ -269,6 +326,11 @@ func runGUI(ctx context.Context, srv *server, ui *localUI, startHidden bool,
 	idText := formatID(srv.p2pID)
 	a := newGUI(guiConfig{
 		Handler: wailsHandler(ui), ID: idText, StartHidden: startHidden, Watch: watch, Logger: logger,
+		QuitLabel: func() string { return "Exit MyDesk (nobody can connect)" },
+		BeforeQuit: func() {
+			srv.endAllSessions("MyDesk was closed on this PC")
+			srv.waitNoSessions(goodbyeWait)
+		},
 		EndSessions: func(sids []string) {
 			for _, sid := range sids {
 				if ss := srv.findSession(sid); ss != nil {

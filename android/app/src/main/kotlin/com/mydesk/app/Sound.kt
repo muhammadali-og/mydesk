@@ -6,9 +6,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.mydesk.core.SoundOut
@@ -24,8 +27,11 @@ import java.lang.reflect.Field
  *
  * The module is muted (the library then zeroes every buffer before the native side sees it). When its recording
  * thread starts, before its first read, the microphone AudioRecord is swapped for a playback-capture one, and
- * only after that succeeded is the module unmuted. Every other path stays muted: the microphone never reaches a
- * track. The library still opens the microphone for that instant; its samples are never read.
+ * only after that succeeded is the module unmuted ([swapped]). Every other path stays muted: the microphone never
+ * reaches a track. The library still opens the microphone for that instant; its samples are never read.
+ *
+ * Android records before the volume is applied, so a phone whose media volume is off would still be heard: then
+ * the module is muted as well.
  *
  * shortcut: reflection on WebRtcAudioRecord.audioRecord; recheck [supported] and the read loop when the library
  * is updated or minification is switched on.
@@ -38,10 +44,14 @@ internal class PlaybackSound(private val ctx: Context, private val screen: Scree
         .setUseHardwareNoiseSuppressor(false)
         .setAudioRecordStateCallback(object : JavaAudioDeviceModule.AudioRecordStateCallback {
             override fun onWebRtcAudioRecordStart() = swap() // on the recording thread
-            override fun onWebRtcAudioRecordStop() = module.setMicrophoneMute(true)
+            override fun onWebRtcAudioRecordStop() = stopped()
         })
         .createAudioDeviceModule()
 
+    private val audio = ctx.getSystemService(AudioManager::class.java)
+    private val main = Handler(Looper.getMainLooper())
+    private var swapped = false // what is recorded is the playback, not the microphone
+    private var silent = true
     private var recorder: Any? = null
     private var recordField: Field? = null
 
@@ -62,8 +72,27 @@ internal class PlaybackSound(private val ctx: Context, private val screen: Scree
 
     fun available(): Boolean = supported && permitted() && screen.active
 
-    private fun swap() {
+    /** Follows the media volume while recording. */
+    private val followVolume = object : Runnable {
+        override fun run() = synchronized(this@PlaybackSound) {
+            if (!swapped) return
+            val off = audio.isStreamMute(AudioManager.STREAM_MUSIC) || audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+            if (off != silent) module.setMicrophoneMute(off)
+            silent = off
+            main.postDelayed(this, 500)
+            Unit
+        }
+    }
+
+    @Synchronized private fun stopped() {
+        swapped = false
+        silent = true
+        main.removeCallbacks(followVolume)
         module.setMicrophoneMute(true)
+    }
+
+    @Synchronized private fun swap() {
+        stopped()
         if (Build.VERSION.SDK_INT < 29 || !permitted()) return
         val f = recordField ?: return
         var mine: AudioRecord? = null
@@ -79,7 +108,8 @@ internal class PlaybackSound(private val ctx: Context, private val screen: Scree
             mic.stop()
             mic.release()
             check(f.get(recorder) === rec)
-            module.setMicrophoneMute(false)
+            swapped = true
+            followVolume.run() // unmutes
         } catch (e: Exception) {
             android.util.Log.w("MyDesk", "playback capture: $e") // stays muted
         } finally {

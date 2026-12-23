@@ -50,7 +50,7 @@ Install MyDesk on two devices and connect by **ID** over the internet, **free**:
 | Remote restart, then auto-reconnect | ✅ in service mode |
 | Trusted devices (connect with no one present) | ✅ change the time or remove them any time |
 | Device key protected at rest | ✅ Windows DPAPI |
-| Updates | ✅ Windows: a daily check of GitHub Releases, installed with one click |
+| Updates | ✅ Windows and Android: a daily check of GitHub Releases, installed from inside the app |
 | Control an **Android phone** | ✅ Android app (sideload the APK) |
 
 How AnyDesk was reverse-engineered: [docs/ANYDESK_RE.md](docs/ANYDESK_RE.md). Protocols: [docs/PROTOCOL_P2P.md](docs/PROTOCOL_P2P.md), [docs/PROTOCOL_V2.md](docs/PROTOCOL_V2.md).
@@ -84,7 +84,11 @@ The **MyDesk app** then:
 
 While someone is connected, a **bar at the top of the screen** says who it is and has a **Disconnect** button.
 
-Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy my ID, Start with Windows, Quit). **Quit ends every session**, and so does ending MyDesk in the Task Manager: nobody stays connected when nothing on the screen shows it. Incoming requests pop up with **Allow full control / Allow viewing only / Reject**. Without the installer: `dist\mydesk.exe` (GUI) or `dist\mydesk-console.exe -headless` (console).
+Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy my ID, Start with Windows, Quit). **Quit ends every session**, and so does ending MyDesk in the Task Manager: nobody stays connected when nothing on the screen shows it.
+
+**To switch MyDesk off completely,** choose **Exit completely** in the tray menu or under Settings. Nobody can connect any more, not even trusted devices, until you open MyDesk again. In service mode that also holds after a restart of the PC. Ending `mydesk.exe` in the Task Manager is not the same: the service then starts it again, so that the PC stays reachable. Without service mode, *Start with Windows* starts MyDesk again at the next sign-in.
+
+Incoming requests pop up with **Allow full control / Allow viewing only / Reject**. Without the installer: `dist\mydesk.exe` (GUI) or `dist\mydesk-console.exe -headless` (console).
 
 ## 2b. Install on Android (sideload, no Play Store)
 1. Download `MyDesk-<version>.apk` from the [releases](https://github.com/muhammadali-og/mydesk/releases/latest) on the phone and open it, or with USB debugging on run `adb install -r MyDesk-<version>.apk`. Allow *Install unknown apps* for your browser or file manager if asked.
@@ -98,7 +102,9 @@ Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy
 5. Incoming requests show a notification with **Accept / View only / Reject**. Accept requires unlocking the phone. Set an unattended password in Settings to connect without anyone at the phone.
 
 6. **Files:** Settings → *Shared folders* → **Share a folder**. Connected devices reach only the folders you pick; until you add one, file transfer is off.
-7. **Sound** (Android 10+): Android asks for the *microphone* permission, because it covers playback capture too. MyDesk sends only what the phone plays, never the microphone. Apps may refuse to be captured.
+7. **Sound** (Android 10+): Android asks for the *microphone* permission, because it covers playback capture too. MyDesk sends only what the phone plays, never the microphone. Apps may refuse to be captured. With the phone's media volume at 0, nothing is sent.
+8. **Updates:** MyDesk looks once a day and shows *Update available* on Home; tap **Update now**. The first time, Android asks you to allow MyDesk to install apps. Version 3.5.0 and older can't do this: install 3.6.0 by hand once.
+9. **Ending a session:** **Disconnect**, **Stop** in the notification, or swiping MyDesk away from the recent apps. With *Unattended access* on, swiping it away doesn't end the session.
 
 If Android says *App scan recommended* or *unknown app*, choose **Scan app**. That is normal for an app that isn't in the Play Store.
 
@@ -139,18 +145,21 @@ Android limits: after a reboot you must tap **Tap to resume sharing** (Android r
 | Pinch | Zoom |
 | Three-finger tap | Show or hide the keyboard |
 | *Right-click* in the toolbar | Your next tap is a right-click, once |
+| *Input* in the toolbar | *Trackpad* (the default when a phone controls a PC: slide anywhere, also below the picture, to move the pointer) or *Touch* (tap where you want to click; the default otherwise) |
 | *Rotation* in the toolbar | Turn the picture to landscape or portrait, whatever the phone's own setting is |
 
-Every button in the toolbar shows its current state, for example *Input: Touch*, *Quality: Balanced* or *Sound: On, silent* ("silent": the PC isn't playing anything right now).
+Every button in the toolbar shows its current state, for example *Input: Trackpad*, *Quality: Balanced* or *Sound: On, silent* ("silent": the PC isn't playing anything right now).
 
 **On a PC:**
 * ***Fullscreen*** fills the whole monitor: no window frame, no taskbar. Leave it with the round MyDesk button → *Fullscreen*, or with **Ctrl+Alt+Shift+F11**. Esc goes to the remote PC. Ending the session leaves it too.
 * ***Fill screen*** removes the black borders when the two screens have different shapes (the picture is stretched a little). It shows only when there are borders, and MyDesk remembers it.
 * **Quality:** *Balanced* suits most connections. *Sharp* is finest while things move, *Smooth* and *Data saver* use less data. With all four, the picture turns fully sharp a moment after it stops moving.
-* ***Match my window*** changes the resolution of the other screen to the one that suits your window best, so nothing has to be shrunk and text is as sharp as on your own screen. It changes back when you switch it off or leave. Only resolutions that screen offers can be chosen, so a border may remain.
+* ***Match my window*** changes the resolution of the other screen to the shape of your window, so the borders go without stretching the picture. It changes back when you switch it off or leave. Only resolutions that screen offers can be chosen; if none suits better, it stays as it is and MyDesk says so. Not offered on phones: no PC screen has their shape. Use *Fill screen* there.
 * **Extra-sharp text** (under *Quality*, on by default): when the screen rests, small and coloured text is sent once more without any loss.
 
-**Is it the internet or the PC?** Open *Connection* in the toolbar. It says in one sentence what is slow right now (the internet, the other PC or your own device), shows the delay, the speed and the pictures per second, and lists the problems of this session with their time. *Show on the picture* keeps a small line with the numbers in the corner.
+**Is it the internet or the PC?** Open *Connection* in the toolbar. It says in one sentence what is slow right now (the internet, the other PC or your own device), shows the delay, the speed and the pictures per second, and lists the problems of this session with their time. *Show on the picture* keeps a small line with the numbers; drag it to where it suits you.
+
+***Balanced, lowered for now*:** your own device is too busy to show every picture, so MyDesk sends fewer for a while. It goes back to full quality by itself; *Quality* → **Full quality now** does it at once.
 
 ## Service mode (UAC / lock / login screen)
 A normal program can't see or control the **lock screen, the sign-in screen or UAC prompts**: Windows puts them on a separate *secure desktop*. Installed as a service, MyDesk works like an installed AnyDesk, and the PC is reachable from boot, before anyone signs in.
@@ -179,6 +188,7 @@ Afterwards:
 | Set the unattended password | Settings in the window (Windows asks for administrator approval), or elevated: `mydesk.exe -machine -set-password` |
 | Change the name (or the optional relay server) | Settings in the window, or elevated: `mydesk.exe -machine -name "Home PC"` (`-server …`, `-server-key …`) |
 | Trusted devices | Trust a device in the MyDesk prompt on the PC when you allow it (pick 1, 7 or 30 days, or Always). Elevated: `mydesk.exe -machine -trusted` lists them, `-untrust <device ID or key>`, `-untrust-all`, `-trust on\|off`, `-trust-remember on\|off` (`-trust-remember-days 7\|30\|90\|0`) |
+| Switch off until you open MyDesk again | **Exit completely** in the tray menu or Settings (no administrator needed) |
 | Remove | elevated: `mydesk.exe -service uninstall` (settings stay in `C:\ProgramData\MyDesk`; delete that folder to forget the ID) |
 | Logs | `C:\ProgramData\MyDesk\service.log`, `helper.log` |
 

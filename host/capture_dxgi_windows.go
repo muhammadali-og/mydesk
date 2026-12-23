@@ -92,6 +92,8 @@ type dupl struct {
 	w, h    int
 	changed []rect // onGPU: what the last frame changed, in screen pixels; nil = everything
 	meta    []byte
+
+	ptrDrawn bool // Windows gives no pointer apart from the image: hidden, or (window drags) drawn into it
 }
 
 // errNoDesktopFrame: no image yet; read this one through GDI.
@@ -187,6 +189,9 @@ func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current, noCurs
 	case failed(hr):
 		return false, hrErr("AcquireNextFrame", hr) // e.g. access lost: mode change, desktop switch
 	default:
+		if fi.LastMouseUpdateTime != 0 {
+			d.ptrDrawn = fi.PointerVisible == 0
+		}
 		if fi.LastPresentTime != 0 { // else only the pointer moved
 			if err = d.take(res); err == nil {
 				if d.onGPU && d.have && current {

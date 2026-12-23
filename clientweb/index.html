@@ -218,6 +218,11 @@
             <button id="smBtn" type="button" class="btn"></button>
             <p id="smErr" class="err" role="alert"></p>
           </div>
+          <div id="exitRow" class="svc-mode" hidden>
+            <h3>Exit MyDesk</h3>
+            <p class="note">Closing the window keeps MyDesk running, so this PC can still be reached. Exit completely to stop that: nobody can connect, trusted devices neither, until someone opens MyDesk on this PC again.</p>
+            <button id="exitBtn" type="button" class="btn danger">Exit completely</button>
+          </div>
           <p id="hsErr" class="err" role="alert"></p>
 
           <form id="pwForm" class="pw-form" autocomplete="off">
@@ -459,6 +464,10 @@
     </section>
 
     <section id="p-quality" class="panel" hidden>
+      <div id="easeNote" class="ease" role="status" hidden>
+        <p>This device is too busy to show every picture, so MyDesk sends fewer for now. It goes back to full quality by itself.</p>
+        <button id="easeUndo" type="button" class="btn small">Full quality now</button>
+      </div>
       <div class="choices" id="qualityRow" role="group" aria-label="Quality"></div>
       <label class="switch-row" id="fineRow">
         <span class="switch-text"><b>Extra-sharp text</b><small>Small and coloured text is sent once more without any loss when the screen rests. Not with Data saver.</small></span>
@@ -499,7 +508,7 @@
     <section id="p-info" class="panel" hidden>
       <p id="infoVerdict" class="verdict" role="status"></p>
       <label class="switch-row">
-        <span class="switch-text"><b>Show on the picture</b><small>A small line in the corner with the numbers that matter.</small></span>
+        <span class="switch-text"><b>Show on the picture</b><small>A small line with the numbers that matter. Drag it to where it suits you.</small></span>
         <input id="infoOn" type="checkbox" role="switch">
         <span class="switch" aria-hidden="true"></span>
       </label>

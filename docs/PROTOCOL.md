@@ -66,7 +66,7 @@ Coordinates are **normalized floats 0..1** relative to the current monitor.
 | `{"t":"kd","k":"Shift"}` / `{"t":"ku","k":"Shift"}` | key down / up |
 | `{"t":"combo","k":["Control","c"]}` | press keys in order, release in reverse |
 | `{"t":"mon","i":1}` | switch monitor |
-| `{"t":"cfg","quality":60,"fps":15,"scale":0.75}` | stream settings (any subset). quality 10..95, fps 1..30, scale 0.25..1 |
+| `{"t":"cfg","quality":60,"fps":15,"scale":0.75}` | stream settings (any subset). quality 10..95, fps 1..30 (1..60 on a session with a video track), scale 0.25..1 |
 | `{"t":"refresh"}` | force keyframe |
 | `{"t":"clipget"}` | ask for PC clipboard → server replies `clip` |
 | `{"t":"clipset","text":"..."}` | set PC clipboard |
