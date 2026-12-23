@@ -294,6 +294,7 @@ export function desktopBridge(fetchFn) {
     setUpdateCheck: (on) => api('POST', '/update/auto', { on: !!on }),
     // only in the app's window: its frame and the taskbar go too, which a page can't do there
     setFullscreen: globalThis.location?.hostname === 'wails.localhost' ? (on) => api('POST', '/window/fullscreen', { on: !!on }) : null,
+    exitApp: globalThis.location?.hostname === 'wails.localhost' ? () => api('POST', '/window/exit', {}) : null,
     wake: (mac) => api('POST', '/wake', { mac }),
     clip: clipBridge(api, f),
   };

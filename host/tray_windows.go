@@ -67,7 +67,7 @@ const (
 
 	idiApplication = 32512
 
-	trayOpen, trayCopyID, trayAutostart, trayQuit = 1, 2, 3, 4
+	trayOpen, trayCopyID, trayAutostart, trayQuit, trayExit = 1, 2, 3, 4, 5
 )
 
 type notifyIconData struct {
@@ -118,6 +118,7 @@ type trayConfig struct {
 	Open      func()
 	Quit      func()
 	QuitLabel func() string // menu text of Quit (default "Quit")
+	Exit      func()        // service mode: also stop the service; nil = no such item
 	// "Start with Windows" toggle; Get reports the current state
 	AutostartGet func() bool
 	AutostartSet func(on bool) error
@@ -341,6 +342,9 @@ func (t *tray) showMenu() {
 		quit = t.cfg.QuitLabel()
 	}
 	add(mfString, trayQuit, quit)
+	if t.cfg.Exit != nil {
+		add(mfString, trayExit, "Exit completely (nobody can connect)")
+	}
 
 	var pt struct{ X, Y int32 }
 	pTrGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -374,6 +378,10 @@ func (t *tray) command(id int) {
 	case trayQuit:
 		if t.cfg.Quit != nil {
 			go t.cfg.Quit() // off the tray thread, which must keep pumping messages
+		}
+	case trayExit:
+		if t.cfg.Exit != nil {
+			go t.cfg.Exit()
 		}
 	}
 }

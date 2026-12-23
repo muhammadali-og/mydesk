@@ -280,6 +280,20 @@ func main() {
 	// The installed service already hosts this PC (same identity): show its
 	// control window instead of starting a second host. A -profile test
 	// instance has its own identity, so it may run beside the service.
+	if profileName == "" && serviceOff() { // "Exit completely": until a person opens MyDesk
+		if *background || *minimized {
+			logger.Printf("MyDesk was exited completely on this PC; not starting")
+			return
+		}
+		if err := turnServiceOn(); err != nil {
+			logger.Printf("start the service: %v", err)
+			if gui {
+				guiError("MyDesk is switched off on this PC and could not be started: " + err.Error())
+				return
+			}
+			fatal(nil, "start the service: %v", err)
+		}
+	}
 	if serviceRunning() && profileName == "" {
 		if *background {
 			logger.Printf("the MyDesk service is running; not starting a user-mode host")

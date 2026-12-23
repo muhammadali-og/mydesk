@@ -597,6 +597,14 @@ export function initHost(bridge, hooks) {
       renderServiceMode();
     } catch (e) { $('smErr').textContent = e.message || String(e); }
   });
+  $('exitRow').hidden = !can('exitApp');
+  $('exitBtn').addEventListener('click', async () => {
+    if (!confirm('Exit MyDesk completely?\n\nNobody can connect to this PC, trusted devices neither, until someone opens MyDesk here again.' +
+      (vm.sessions.length ? '\n\nA device is connected right now. It is disconnected and can’t come back by itself.' : ''))) return;
+    $('exitBtn').disabled = true;
+    try { await bridge.exitApp(); } catch (e) { fail(e); }
+    $('exitBtn').disabled = false;
+  });
   $('hsName').addEventListener('input', () => { dirty.settings = true; });
   $('hsInteractive').addEventListener('change', (e) => run(() => bridge.saveSettings({ interactive: e.target.checked })));
   $('hsSave').addEventListener('click', async () => {
@@ -840,6 +848,17 @@ export function initHost(bridge, hooks) {
         await new Promise((r) => setTimeout(r, 1000));
       }
       throw new Error('No support code was created.');
+    },
+    /** A phone hosts only while "Share this phone" is on. */
+    sharing: () => !isAndroid || vm.platform.hosting,
+    async startSharing() {
+      await bridge.setHosting(true);
+      for (let i = 0; i < 40; i++) {
+        vm = viewModel(await bridge.getState());
+        if (vm.platform.hosting && vm.online.kind === 'ok') return;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      throw new Error('This phone could not go online. Check its internet connection.');
     },
     clearHistory: () => run(() => bridge.clearHistory(), 'History cleared'),
     setImmersive: (on) => { if (typeof bridge.setImmersive === 'function') bridge.setImmersive(on).catch(() => {}); },

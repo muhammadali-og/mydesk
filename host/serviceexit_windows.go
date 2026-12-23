@@ -1,0 +1,160 @@
+package main
+
+// "Exit completely" in service mode. The service runs as SYSTEM and Windows
+// starts it again after a crash or a restart, so closing the window or ending
+// the task never makes this PC unreachable. This does: the service changes its
+// start type from automatic to manual and stops. "Manual and not running" is
+// the only record of it. Opening MyDesk starts the service, which goes back to
+// automatic.
+//
+// Rights: Windows lets a signed-in user send a service its own control codes
+// (svcExit); installService adds the right to start this one.
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+)
+
+const svcExit = svc.Cmd(200) // 128-255 are a service's own codes
+
+// withService opens the service with just the rights f needs.
+func withService(access uint32, f func(h windows.Handle) error) error {
+	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(m)
+	n, _ := windows.UTF16PtrFromString(svcName)
+	h, err := windows.OpenService(m, n, access)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(h)
+	return f(h)
+}
+
+func serviceState() (state uint32) {
+	_ = withService(windows.SERVICE_QUERY_STATUS, func(h windows.Handle) error {
+		var st windows.SERVICE_STATUS
+		if err := windows.QueryServiceStatus(h, &st); err != nil {
+			return err
+		}
+		state = st.CurrentState
+		return nil
+	})
+	return state // 0: not installed
+}
+
+// serviceRunning reports whether the MyDesk service is running (any user may
+// ask).
+func serviceRunning() bool {
+	st := serviceState()
+	return st == windows.SERVICE_RUNNING || st == windows.SERVICE_START_PENDING
+}
+
+func serviceStartType(h windows.Handle) (uint32, error) {
+	buf := make([]uint64, 1024) // 8 KB, the most Windows returns; aligned for the struct
+	c := (*windows.QUERY_SERVICE_CONFIG)(unsafe.Pointer(&buf[0]))
+	var n uint32
+	err := windows.QueryServiceConfig(h, c, uint32(len(buf)*8), &n)
+	return c.StartType, err
+}
+
+// serviceOff reports whether someone chose "Exit completely" and nobody has
+// opened MyDesk since.
+func serviceOff() bool {
+	off := false
+	_ = withService(windows.SERVICE_QUERY_CONFIG, func(h windows.Handle) error {
+		t, err := serviceStartType(h)
+		off = err == nil && t == windows.SERVICE_DEMAND_START
+		return err
+	})
+	return off && !serviceRunning()
+}
+
+// setServiceStart changes the start type from one to another; any other
+// (disabled by an administrator) stays.
+func setServiceStart(from, to uint32) error {
+	return withService(windows.SERVICE_QUERY_CONFIG|windows.SERVICE_CHANGE_CONFIG, func(h windows.Handle) error {
+		if t, err := serviceStartType(h); err != nil || t != from {
+			return err
+		}
+		return windows.ChangeServiceConfig(h, windows.SERVICE_NO_CHANGE, to, windows.SERVICE_NO_CHANGE, nil, nil, nil, nil, nil, nil, nil)
+	})
+}
+
+// allowUsersToStart lets whoever is signed in start the service.
+func allowUsersToStart(h windows.Handle) error {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_SERVICE, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	old, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	sid, err := windows.CreateWellKnownSid(windows.WinInteractiveSid)
+	if err != nil {
+		return err
+	}
+	acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
+		AccessPermissions: windows.SERVICE_START, AccessMode: windows.GRANT_ACCESS,
+		Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeValue: windows.TrusteeValueFromSID(sid)},
+	}}, old)
+	if err != nil {
+		return err
+	}
+	return windows.SetSecurityInfo(h, windows.SE_SERVICE, windows.DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+}
+
+// turnServiceOff makes the service stop itself for good.
+func turnServiceOff() error {
+	err := withService(windows.SERVICE_USER_DEFINED_CONTROL, func(h windows.Handle) error {
+		var st windows.SERVICE_STATUS
+		return windows.ControlService(h, uint32(svcExit), &st)
+	})
+	if err != nil {
+		return fmt.Errorf("MyDesk could not be stopped: %w", err)
+	}
+	if !waitFor(15*time.Second, serviceOff) {
+		return errors.New("MyDesk could not be stopped: its service is still running.")
+	}
+	return nil
+}
+
+// turnServiceOn starts the service again. Without the right to (it was
+// installed by an older version, or hardened) an administrator is asked.
+func turnServiceOn() error {
+	start := func() error {
+		var err error
+		waitFor(15*time.Second, func() bool { // it may still be stopping
+			err = withService(windows.SERVICE_START, func(h windows.Handle) error { return windows.StartService(h, 0, nil) })
+			if errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) && serviceRunning() {
+				err = nil
+			}
+			return !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) && !errors.Is(err, windows.ERROR_SERVICE_CANNOT_ACCEPT_CTRL)
+		})
+		return err
+	}
+	err := start()
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) && !isElevated() {
+		dir, derr := installDir()
+		if derr != nil {
+			return derr
+		}
+		err = runElevated(0, filepath.Join(dir, "mydesk.exe"), "-service", "start")
+	}
+	if err != nil {
+		return err
+	}
+	if !waitFor(30*time.Second, serviceRunning) {
+		return errors.New("the MyDesk service did not start")
+	}
+	return nil
+}

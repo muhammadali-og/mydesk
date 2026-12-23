@@ -26,6 +26,7 @@ const (
 type cursorFeed struct {
 	handle uintptr // 0 = hidden
 	known  bool    // handle is what the viewer shows
+	drawn  bool    // the picture already has the pointer in it: the viewer shows none
 	shapes map[uint32]bool
 	x, y   int32
 	posAt  time.Time
@@ -34,7 +35,7 @@ type cursorFeed struct {
 
 // send tells the viewer about a new shape, and where the pointer is when it
 // was not the viewer who moved it there.
-func (f *cursorFeed) send(ss *session, mon Monitor) {
+func (f *cursorFeed) send(ss *session, mon Monitor, drawn bool) {
 	var ci cursorInfo
 	ci.Size = uint32(unsafe.Sizeof(ci))
 	if r, _, _ := pGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 {
@@ -44,9 +45,13 @@ func (f *cursorFeed) send(ss *session, mon Monitor) {
 	if ci.Flags&cursorShowing == 0 {
 		h = 0
 	}
-	if !f.known || h != f.handle {
-		f.handle, f.known = h, true
+	drawn = drawn && h != 0
+	if !f.known || h != f.handle || drawn != f.drawn {
+		f.handle, f.known, f.drawn = h, true, drawn
 		m := map[string]any{"t": "cur", "id": 0}
+		if drawn {
+			m["drawn"] = true
+		}
 		if h != 0 {
 			if img, hx, hy := cursorImage(h); img != nil {
 				sum := fnv.New32a()

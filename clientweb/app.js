@@ -985,8 +985,11 @@ function renderSystem(items) {
 
 async function switchSides() {
   const c = conn;
-  if (!confirm('Show your own screen to the person at ' + c.host + '?\n\nThey can then see and control this device until you end the session. This session closes when they accept.')) return;
+  const off = !host.sharing();
+  if (!confirm('Show your own screen to the person at ' + c.host + '?\n\n' + (off ? '“Share this phone” is off, so nobody can see it now. It is turned on when you continue.\n\n' : '') +
+    'They can then see and control this device until you end the session. This session closes when they accept.')) return;
   try {
+    if (off) await host.startSharing();
     const code = await host.supportCode();
     if (conn !== c || !sendJSON({ t: 'switch', id: host.self().id, code })) return;
     sendJSON({ t: 'chat', text: 'I want to show you my screen. Open MyDesk, go to Sessions and choose “See their screen”.' });
