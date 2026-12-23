@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"time"
 	"unsafe"
 
@@ -103,6 +104,9 @@ func allowUsersToStart(h windows.Handle) error {
 	if err != nil {
 		return err
 	}
+	var pin runtime.Pinner // TrusteeValueFromSID hides the pointer from the garbage collector
+	pin.Pin(sid)
+	defer pin.Unpin()
 	acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
 		AccessPermissions: windows.SERVICE_START, AccessMode: windows.GRANT_ACCESS,
 		Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeValue: windows.TrusteeValueFromSID(sid)},

@@ -198,8 +198,10 @@ func (svcHandler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- runServiceHost(ctx) }()
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	// Before any request is read: an exit that comes right now must have the last word.
+	autoErr := setServiceStart(windows.SERVICE_DEMAND_START, windows.SERVICE_AUTO_START)
+	go func() { done <- runServiceHost(ctx, autoErr) }()
 	for {
 		select {
 		case c := <-req:
@@ -228,7 +230,7 @@ func (svcHandler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 }
 
 // runServiceHost is the body of the service until ctx ends.
-func runServiceHost(ctx context.Context) error {
+func runServiceHost(ctx context.Context, autoErr error) error {
 	dir, err := machineConfigDir()
 	if err != nil {
 		return err
@@ -241,6 +243,9 @@ func runServiceHost(ctx context.Context) error {
 		return err
 	}
 	defer lf.Close()
+	if autoErr != nil {
+		logger.Printf("start with Windows: %v", autoErr)
+	}
 	if err := hostService(ctx, dir, logger); err != nil {
 		logger.Printf("FATAL: %v", err)
 		return err
@@ -258,9 +263,6 @@ func hostService(ctx context.Context, dir string, logger *log.Logger) error {
 		logger.Printf("privileges: %v", err)
 	}
 	keepAwake() // stay reachable at the sign-in screen
-	if err := setServiceStart(windows.SERVICE_DEMAND_START, windows.SERVICE_AUTO_START); err != nil {
-		logger.Printf("start with Windows: %v", err)
-	}
 
 	auth := newAuthManager(cfg)
 	srv := newServer(auth, options{}, logger)
@@ -640,7 +642,12 @@ func installService(importFrom string) error {
 	if err := enableSoftwareSAS(); err != nil {
 		fmt.Println("  warning: could not allow Ctrl+Alt+Del for services:", err)
 	}
-	if err := s.Start(); err != nil {
+	err = s.Start()
+	if errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) { // someone opened MyDesk meanwhile: maybe the old program
+		stopService(s)
+		err = s.Start()
+	}
+	if err != nil {
 		return fmt.Errorf("start service: %w", err)
 	}
 

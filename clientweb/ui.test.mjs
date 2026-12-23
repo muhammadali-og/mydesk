@@ -558,17 +558,22 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.deepEqual(bad(7), []); assert.deepEqual(bad(1), [[30, 0.75]]); assert.deepEqual(bad(8), [[30, 0.5]]); assert.deepEqual(bad(30), []);
   // it goes back up by itself, one step after each calm while; when that fails, the next try waits twice as long
   const good = (n, got = 60) => { for (let i = 0; i < n; i++) v.checkLag(s(0, 0, 0), s(got, got, 0)); return sent.splice(0).map((m) => [m.fps, m.scale]); };
-  assert.deepEqual(good(100, 0), []);                               // nothing moved: that proves nothing
-  assert.deepEqual(good(20), [[30, 0.75]]); assert.deepEqual(bad(8), [[30, 0.5]]);
+  assert.deepEqual(good(20, 0), [[30, 0.75]]); assert.deepEqual(bad(8), [[30, 0.5]]);   // a screen at rest gets sharp again too
   assert.deepEqual(good(44), []); assert.deepEqual(good(1), [[30, 0.75]]);
+  assert.deepEqual(good(45), [[30, 1]]); assert.deepEqual(good(45), [[60, 1]]);          // it held: no longer wait
+  good(45); assert.deepEqual(bad(3), [[30, 1]]); assert.deepEqual(good(25), [[60, 1]]);  // and a later dip starts afresh
   v.resumed(); v.handleHello(hello); assert.equal(v.qualityLabel(), 'Balanced');
   sent = [];
 
   // a PC is moved by trackpad, a phone by touch, unless the user chose; a phone that can't be controlled gets no input
-  v.setMode(''); v.handleHello(hello); assert.equal(v.getMode(), 'trackpad');
+  const pc = { ...hello, cursor: true };
+  v.handleHello(pc); v.setMode(''); v.handleHello(pc); assert.equal(v.getMode(), 'touch');                  // a touchscreen laptop
+  globalThis.matchMedia = (q) => ({ matches: q === '(pointer: coarse)' });
+  v.handleHello(pc); assert.equal(v.getMode(), 'trackpad');
+  v.handleHello(hello); v.setMode(''); v.handleHello(hello); assert.equal(v.getMode(), 'touch');   // no pointer to see: an older phone app
   v.handleHello({ ...hello, touch: true }); assert.equal(v.getMode(), 'touch');
-  v.setMode('trackpad'); v.handleHello(hello); v.setMode('touch'); v.handleHello({ ...hello, touch: true }); assert.equal(v.getMode(), 'trackpad');
-  v.handleHello(hello); assert.equal(v.getMode(), 'touch');
+  v.setMode('trackpad'); v.handleHello(pc); v.setMode('touch'); v.handleHello({ ...hello, touch: true }); assert.equal(v.getMode(), 'trackpad');
+  v.handleHello(pc); assert.equal(v.getMode(), 'touch'); delete globalThis.matchMedia;
   assert.equal(v.isViewOnly(), false); v.handleHello({ ...hello, noinput: 'off' }); assert.equal(v.isViewOnly(), true);
   v.handleHello(hello); assert.equal(v.isViewOnly(), false);
 

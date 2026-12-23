@@ -24,13 +24,13 @@ let monitors = [], curMonitor = 0;
 let cfgState = { quality: 0, fps: 0, scale: 0 };
 let presetFor = null;              // videoOn when the quality preset was last sent, null = not yet
 let permInput = true, userViewOnly = false;
-let hostTouch = false;             // the other device is a phone: fingers fit it better than a pointer
+let hostTouch = false;             // the other device is a phone, or shows no pointer: fingers fit it better
 let noInput = '';                  // it can't be controlled right now: 'off' (its user can switch that on) or 'none' (its app can't)
 const modeKey = () => (hostTouch ? 'modephone' : 'mode');   // what the user chose, if anything, for that kind of device
-const modeFor = () => { const m = LS.get(modeKey(), ''); return m === 'touch' || m === 'trackpad' ? m : hostTouch ? 'touch' : 'trackpad'; };
-let inputMode = modeFor();
 /** A phone or tablet: a finger is the main way to point. */
 export const coarse = () => !!globalThis.matchMedia?.('(pointer: coarse)').matches;
+const modeFor = () => { const m = LS.get(modeKey(), ''); return m === 'touch' || m === 'trackpad' ? m : coarse() && !hostTouch ? 'trackpad' : 'touch'; };
+let inputMode = modeFor();
 let qualityName = LS.get('quality', 'balanced');
 const cursor = { x: 0.5, y: 0.5 };
 const view = { z: 1, ox: 0, oy: 0 };
@@ -52,14 +52,14 @@ const preset = () => QUALITY[qualityName] || QUALITY.balanced;
 export const qualityLabel = () => (ease ? preset().label + ', lowered for now' : (QUALITY[presetOf(cfgState)] || { label: 'Custom' }).label);
 
 // A device too weak or too busy to decode the picture asks for less: first fewer frames, then a smaller picture. After a
-// calm while it tries the step before again; when that fails, the next try waits twice as long.
+// calm while (a screen at rest counts) it tries the step before again; when that fails, the next try waits twice as long.
 // shortcut: the limits in fellBehind() are reasoned, not measured; tune them if a phone is lowered for no reason or too late.
 const EASE = [{ fps: 60, scale: 1 }, { fps: 30, scale: 1 }, { fps: 30, scale: 0.75 }, { fps: 30, scale: 0.5 }];
 const LAG_SECONDS = 3, SETTLE_SECONDS = 5, CALM_SECONDS = 20, CALM_MOST = 320;
 let ease = 0, lag = 0;             // lag: bad seconds in a row; below 0 while the last change settles
-let calm = 0, calmWait = CALM_SECONDS;   // good seconds with motion since the last change, and how many a step back up takes
-function fullQuality() { ease = 0; lag = 0; calm = 0; calmWait = CALM_SECONDS; }
-export const isEased = () => ease > 0;
+let calm = 0, calmWait = CALM_SECONDS;   // good seconds in a row, and how many a step back up takes
+let raised = false;                // the last change was a step up that hasn't proved itself yet
+function fullQuality() { ease = 0; lag = 0; calm = 0; calmWait = CALM_SECONDS; raised = false; }
 let paused = false;                // nobody sees the picture: one frame a second
 /** What to ask the host for. fit: the part of the remote screen's size that this window shows. */
 export const wanted = (p, video, level, idle, fit = 1) => ({
@@ -80,11 +80,14 @@ export function checkLag(a, b) {
     if (++lag < LAG_SECONDS || ease === EASE.length - 1) return;
     if (!ease) toast('This device is too busy for the full picture. MyDesk lowers it for now and raises it again by itself.', true);
     ease += !ease && skip ? 2 : 1;
+    if (raised) calmWait = Math.min(calmWait * 2, CALM_MOST);
+    raised = false;
   } else {
     lag = 0;
-    if (!ease || b.got - a.got < 5 || ++calm < calmWait) return;
-    calmWait = Math.min(calmWait * 2, CALM_MOST);
+    if (++calm < calmWait) return;
+    if (!ease) { raised = false; calmWait = CALM_SECONDS; return; }
     ease -= ease === 2 && skip ? 2 : 1;
+    raised = true;
   }
   calm = 0;
   lag = -SETTLE_SECONDS;
@@ -313,7 +316,7 @@ export function handleHello(m) {
   }
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
   hostFits = m.fit === true;
-  hostTouch = m.touch === true;
+  hostTouch = m.touch === true || m.cursor !== true;
   inputMode = modeFor();
   const no = m.noinput === 'off' || m.noinput === 'none' ? m.noinput : '';
   if (no !== noInput) { noInput = no; if (no) { releaseHeld(); clearMods(); } syncKeyCapture(); }

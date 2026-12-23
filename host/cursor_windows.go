@@ -45,7 +45,9 @@ func (f *cursorFeed) send(ss *session, mon Monitor, drawn bool) {
 	if ci.Flags&cursorShowing == 0 {
 		h = 0
 	}
-	drawn = drawn && h != 0
+	x, y := ci.ScreenP.X, ci.ScreenP.Y
+	onMon := int(x) >= mon.X && int(y) >= mon.Y && int(x) < mon.X+mon.W && int(y) < mon.Y+mon.H
+	drawn = drawn && h != 0 && onMon // on another monitor it is in no picture either
 	if !f.known || h != f.handle || drawn != f.drawn {
 		f.handle, f.known, f.drawn = h, true, drawn
 		m := map[string]any{"t": "cur", "id": 0}
@@ -70,7 +72,6 @@ func (f *cursorFeed) send(ss *session, mon Monitor, drawn bool) {
 		}
 		ss.sendJSON(m)
 	}
-	x, y := ci.ScreenP.X, ci.ScreenP.Y
 	if f.placed && x == f.x && y == f.y || time.Since(f.posAt) < cursorPosGap {
 		return
 	}

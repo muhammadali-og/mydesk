@@ -1013,13 +1013,17 @@ async function switchSides() {
   const off = !host.sharing();
   if (!confirm('Show your own screen to the person at ' + c.host + '?\n\n' + (off ? '“Share this phone” is off, so nobody can see it now. It is turned on when you continue.\n\n' : '') +
     'They can then see and control this device until you end the session. This session closes when they accept.')) return;
+  let asked = false;
   try {
     if (off) await host.startSharing();
     const code = await host.supportCode();
-    if (conn !== c || !sendJSON({ t: 'switch', id: host.self().id, code })) return;
+    asked = conn === c && sendJSON({ t: 'switch', id: host.self().id, code });
+    if (!asked) return;
     sendJSON({ t: 'chat', text: 'I want to show you my screen. Open MyDesk, go to Sessions and choose “See their screen”.' });
     toast(c.host + ' was asked to open your screen', true);
-  } catch (e) { toast(e.message); }
+  } catch (e) { toast(e.message); } finally {
+    if (off && !asked) host.stopSharing();                      // as it was
+  }
 }
 
 // ---------------------------------------------------------------- clipboard panel
