@@ -11,7 +11,7 @@ const ctx = canvas.getContext('2d', { alpha: false });
 export { canvas };
 
 let sender = () => false, buffered = () => 0;
-const hooks = { renderTools() {}, onStatus() {}, keyCapture() {}, async beforePaste() {}, copied() {}, waiting() {}, recording: () => false };
+const hooks = { renderTools() {}, onStatus() {}, keyCapture() {}, async beforePaste() {}, copied() {}, waiting() {}, link() {}, recording: () => false };
 export function setSender(fn, waiting) { sender = fn; buffered = waiting; }   // waiting(): bytes not sent yet
 export function setHooks(h) { Object.assign(hooks, h); }
 
@@ -40,8 +40,8 @@ export const QUALITY = {
   high: { label: 'Sharp', desc: 'Finest picture, uses more data', quality: 85, fps: 15, vfps: 60, scale: 1 },
   saver: { label: 'Data saver', desc: 'For slow connections', quality: 35, fps: 8, vfps: 15, scale: 0.5, vscale: 1 },
 };
-/** The preset the host says it uses, or ''. Not by fps: older hosts allow 30 at most. */
-export const presetOf = (c) => Object.keys(QUALITY).find((k) => QUALITY[k].quality === c.quality && [QUALITY[k].scale, QUALITY[k].vscale].includes(c.scale)) || '';
+/** The preset the host says it uses, or ''. Not by fps (older hosts allow 30 at most) nor by scale (it follows the window). */
+export const presetOf = (c) => Object.keys(QUALITY).find((k) => QUALITY[k].quality === c.quality) || '';
 const preset = () => QUALITY[qualityName] || QUALITY.balanced;
 export const qualityLabel = () => (ease ? preset().label + ', reduced' : (QUALITY[presetOf(cfgState)] || { label: 'Custom' }).label);
 
@@ -52,9 +52,9 @@ const EASE = [{ fps: 60, scale: 1 }, { fps: 30, scale: 1 }, { fps: 30, scale: 0.
 const LAG_SECONDS = 3, SETTLE_SECONDS = 5;
 let ease = 0, lag = 0;             // lag: bad seconds in a row; below 0 while the last change settles
 let paused = false;                // nobody sees the picture: one frame a second
-/** What to ask the host for. */
-export const wanted = (p, video, level, idle) => ({
-  quality: p.quality, fps: idle ? 1 : Math.min(video ? p.vfps : p.fps, EASE[level].fps), scale: Math.max(0.25, (video && p.vscale || p.scale) * EASE[level].scale),
+/** What to ask the host for. fit: the part of the remote screen's size that this window shows. */
+export const wanted = (p, video, level, idle, fit = 1) => ({
+  quality: p.quality, fps: idle ? 1 : Math.min(video ? p.vfps : p.fps, EASE[level].fps), scale: Math.max(0.25, Math.min(fit, (video && p.vscale || p.scale) * EASE[level].scale)),
 });
 /** Did decoding fall behind between two samples { got, decoded, dropped }? */
 export function fellBehind(a, b) {
@@ -81,6 +81,30 @@ videoEl.muted = true; videoEl.playsInline = true; videoEl.autoplay = true;
 // keeps the input, the size and the JPEG frames, and gets the video only while a recording reads it.
 videoEl.className = 'remote-video';
 wrap.appendChild(videoEl);
+// Extra-sharp text: parts of a resting screen that the video's halved colours would blur come once more without loss and
+// lie over it until the host says that they changed. Hidden while empty: a layer over the video costs the graphics chip.
+const fineEl = el('canvas', { class: 'remote-fine' });
+fineEl.hidden = true;
+wrap.appendChild(fineEl);
+const fineCtx = fineEl.getContext('2d');
+const fineTiles = new Set();
+let fineOn = LS.get('fine', '1') === '1', hostFine = false;
+export const isFine = () => fineOn;
+export function setFine(on) { fineOn = !!on; LS.set('fine', fineOn ? '1' : '0'); sendFine(); }
+function sendFine() {
+  dropFine();
+  if (!hostFine) return;
+  send({ t: 'fine', on: fineOn && videoOn && qualityName !== 'saver' });
+}
+function dropFine(rects) {
+  if (rects) for (const [x, y, w, h] of rects) {
+    fineCtx.clearRect(x, y, w, h);
+    for (const k of fineTiles) { const [kx, ky] = k.split(','); if (kx >= x && kx < x + w && ky >= y && ky < y + h) fineTiles.delete(k); }
+  } else { fineCtx.clearRect(0, 0, fineEl.width, fineEl.height); fineTiles.clear(); }
+  fineEl.hidden = !fineTiles.size;
+}
+/** { t:'fine', clear: [[x, y, w, h]] }: these changed. In the frames' queue: a tile may still be on its way to the canvas. */
+export function handleFine(m) { if (Array.isArray(m.clear)) { frameQ.push({ gen, clear: m.clear.filter((r) => Array.isArray(r) && r.length === 4 && r.every(Number.isFinite)) }); pump(); } }
 const PAUSE_MS = 10000;             // the page hidden for longer: save data and battery
 const VIDEO_NUDGE_MS = 5000;        // no decoded picture by then: ask for a key frame and go on waiting
 const VIDEO_GIVE_UP_MS = 20000;     // still none: JPEG frames, for the rest of the session
@@ -102,8 +126,9 @@ function watchVideo() {
 function stopWatch() { clearTimeout(videoWatch); videoWatch = 0; hooks.waiting(false); }
 
 /** The connection's incoming video track (or null). Called on every connect and resume. */
-export function setVideo(track, receiver) {
+export function setVideo(track, receiver, stats) {
   showVideo(false);
+  linkStats = stats || null; seen = null;
   videoRx = track ? receiver || null : null;
   videoBytes = -1; decode = null;
   videoEl.srcObject = track ? new MediaStream([track]) : null;
@@ -120,7 +145,9 @@ function showVideo(on) {
 /** Copies the picture to the canvas, for a recording. */
 export function paintVideo() {
   if (!videoShown) return;
-  ctx.drawImage(videoEl, 0, 0);
+  if (Math.abs(videoEl.videoWidth - streamW) <= 1) ctx.drawImage(videoEl, 0, 0);
+  else ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);   // the last picture of the old size, until the new one is here
+  if (fineTiles.size) ctx.drawImage(fineEl, 0, 0);
   if (shape && pointer.known) ctx.drawImage(shape.img, cursor.x * streamW - shape.hx, cursor.y * streamH - shape.hy);
 }   // a padded (even) size is cropped by the canvas
 let presented = 0;                   // the browser shows more frames than it calls us for
@@ -145,14 +172,48 @@ async function videoKbs() {
   if (!videoRx) return 0;
   let total = 0, s = null;
   const g = gen;
-  try { (await videoRx.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') { total = r.bytesReceived || 0; s = { got: r.framesReceived, decoded: r.framesDecoded, dropped: r.framesDropped }; } }); } catch { return 0; }
+  try { (await videoRx.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') { rtp = r; total = r.bytesReceived || 0; s = { got: r.framesReceived, decoded: r.framesDecoded, dropped: r.framesDropped }; } }); } catch { return 0; }
   if (g !== gen) return 0;
   if (document.hidden || paused || !videoEl.videoWidth) s = null;   // a page in the background drops frames on purpose
+  behind = !!(s && decode && fellBehind(decode, s));
   if (s && decode) checkLag(decode, s);
   decode = s;
   const d = videoBytes < 0 ? 0 : total - videoBytes;   // the first sample only sets the baseline
   videoBytes = total;
   return d > 0 ? d : 0;
+}
+
+// For the Connection panel (info.js): the delay and the path of the connection, and what got lost of the video.
+let linkStats = null, rtp = null, seen = null, behind = false;
+const ROUTES = { host: 'Direct, same network', relay: 'Through a relay server' };
+async function measureLink() {
+  const out = { rtt: 0, loss: -1, decode: 0, route: '', behind };
+  behind = false;
+  const pair = {}, cand = {};
+  let used = '';
+  try {
+    (await linkStats()).forEach((r) => {
+      if (r.type === 'transport') used = r.selectedCandidatePairId || used;
+      else if (r.type === 'candidate-pair') { pair[r.id] = r; if (r.selected) used = r.id; }
+      else if (/-candidate$/.test(r.type)) cand[r.id] = r.candidateType;
+    });
+  } catch { return out; }
+  const p = pair[used];
+  if (p) {
+    out.rtt = (p.currentRoundTripTime || 0) * 1000;
+    const types = [cand[p.localCandidateId], cand[p.remoteCandidateId]];
+    out.route = types.includes('relay') ? ROUTES.relay : types.every((t) => t === 'host') ? ROUTES.host : 'Direct, over the internet';
+  }
+  if (rtp) {
+    const d = (k) => Math.max(0, (rtp[k] || 0) - (seen?.[k] || 0));
+    if (seen) {
+      const lost = d('packetsLost'), got = d('packetsReceived'), n = d('framesDecoded');
+      out.loss = lost + got >= 20 ? lost / (lost + got) : 0;
+      if (n) out.decode = d('totalDecodeTime') * 1000 / n;
+    }
+    seen = rtp; rtp = null;
+  }
+  return out;
 }
 
 export const getStats = () => ({ fps: stats.fps, kbs: stats.kbs, w: streamW, h: streamH, video: videoOn });
@@ -185,10 +246,11 @@ export function reset() {
   monitors = []; curMonitor = 0;
   setDrawing(false);
   resetPointer();
-  videoOn = false; stopWatch();
+  videoOn = false; stopWatch(); dropFine();
   cfgState = { quality: 0, fps: 0, scale: 0 };
   presetFor = null; ease = 0; lag = 0;
   wantMonitor = null;
+  matchOn = false; matchFor = -1;
   userViewOnly = false; permInput = true;
   view.z = 1;
   stats.frames = 0; stats.bytes = 0; stats.fps = 0; stats.kbs = 0;
@@ -212,6 +274,7 @@ export function resumed() {
   releaseAll();
   stopWatch();
   presetFor = null; ease = 0; lag = 0;
+  matchFor = -1;                      // the host undid it with the old session
   wantMonitor = curMonitor;
 }
 
@@ -219,29 +282,80 @@ export function resumed() {
 export function handleHello(m) {
   monitors = Array.isArray(m.monitors) ? m.monitors : [];
   curMonitor = Number.isFinite(m.monitor) ? m.monitor : 0;
+  let moving = false;                  // to another monitor: its hello follows
   if (wantMonitor !== null) {
     const want = wantMonitor;
     wantMonitor = null;
-    if (want !== curMonitor && monitors.some((x) => x && x.i === want)) send({ t: 'mon', i: want });
+    if (want !== curMonitor && monitors.some((x) => x && x.i === want)) { moving = true; send({ t: 'mon', i: want }); }
   }
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
+  hostFits = m.fit === true;
   videoOn = !!m.video && !!videoEl.srcObject;
   if (m.video && !videoOn) send({ t: 'novideo' });   // the host sends video we never received
+  hostFine = m.fine === true;
   if (videoOn) { videoEl.play().catch(() => {}); watchVideo(); } else stopWatch();
   if (m.w > 0 && m.h > 0) resizeCanvas(m.w, m.h);
   if (presetFor !== videoOn) {         // first hello, or the picture switched between video and JPEG frames
     presetFor = videoOn;
-    const p = wanted(preset(), videoOn, ease, paused);
+    const p = wish();
     if (p.quality !== m.quality || p.fps !== m.fps || p.scale !== m.scale) sendQuality();
   }
+  if (m.stat === true) send({ t: 'stat' });
+  sendFine();
+  if (matchOn && matchFor !== curMonitor && !moving) sendMatch();
   if (m.cursor === true) send({ t: 'cursor' });          // the pointer's shape instead of a pointer in the picture
   renderMonitors();
   renderQuality();
   hooks.renderTools();
 }
 function sendQuality() {
-  cfgState = wanted(preset(), videoOn, ease, paused);   // shown at once; the next hello confirms it
+  cfgState = wish();                                    // shown at once; the next hello confirms it
   send({ t: 'cfg', ...cfgState });
+}
+// A picture shrunk here is blurry: the browser only blends neighbouring pixels. The host shrinks it better, before it is
+// encoded, and exactly to this window's pixels. Not where the pixels are too small to see, nor for JPEG frames.
+let hostFits = false, fitTimer = 0;
+const FIT_MS = 400;                // a window being dragged asks once
+const dpr = () => window.devicePixelRatio || 1;
+function fit4host() {
+  const m = monitors.find((x) => x && x.i === curMonitor);
+  if (!hostFits || !videoOn || !m?.w || !m?.h || !base.w || dpr() >= 2) return 1;
+  // from the monitor's shape: the picture's is rounded, and asking again for each rounding never came to an end
+  const s = (stretch ? Math.max : Math.min)(base.sw / m.w, base.sh / m.h) * dpr() * view.z;
+  return s > 0.999 ? 1 : s;
+}
+// Match my window: the remote monitor takes the resolution that suits this window best, and its picture is shown pixel by pixel.
+const MATCH_MS = 1500;             // the monitor over there goes black for a moment: not while the window is being dragged
+let matchOn = false, matchFor = -1, matchSize = '', matchTimer = 0;
+export const isMatched = () => matchOn;
+export function setMatch(on) {
+  matchOn = !!on;
+  if (matchOn) sendMatch(); else { matchFor = -1; clearTimeout(matchTimer); send({ t: 'res' }); layout(); }
+}
+/** The host's answer, or that it undid it. */
+export function handleMatch(m) { if (m.on !== true) { matchOn = false; matchFor = -1; clearTimeout(matchTimer); } layout(); hooks.renderTools(); }
+/** The window in pixels. On a small, dense screen those are too small to read: count fewer. */
+function windowPixels() { const k = dpr() / Math.max(1, dpr() / 1.5); return { w: Math.round(stage.clientWidth * k), h: Math.round(stage.clientHeight * k) }; }
+function sendMatch() {
+  const p = windowPixels();
+  if (!p.w || !p.h) return;
+  matchFor = curMonitor; matchSize = p.w + 'x' + p.h;
+  send({ t: 'res', ...p });
+}
+function askMatch() {
+  clearTimeout(matchTimer);
+  if (!matchOn || matchFor < 0) return;
+  matchTimer = setTimeout(() => { const p = windowPixels(); if (matchOn && matchFor >= 0 && matchSize !== p.w + 'x' + p.h && !kbdFocused()) sendMatch(); }, MATCH_MS);
+}
+const wish = () => wanted(preset(), videoOn, ease, paused, fit4host());
+function askFit() {
+  clearTimeout(fitTimer);
+  if (!hostFits) return;
+  fitTimer = setTimeout(() => {
+    if (presetFor === null) return;
+    const m = monitors.find((x) => x && x.i === curMonitor);
+    if (m && Math.abs(wish().scale - cfgState.scale) * m.w >= 2) sendQuality();   // the host rounds to even sizes
+  }, FIT_MS);
 }
 let pauseTimer = 0;
 function setPaused(p) {
@@ -288,17 +402,23 @@ function parseFrame(p) {
 async function drawFrame(p, g) {
   const f = parseFrame(p);
   if (!f) return;
-  if (f.w > 0 && f.h > 0 && (f.w !== canvas.width || f.h !== canvas.height)) resizeCanvas(f.w, f.h);
+  const fine = !!(f.flags & 2);
+  if (!fine && f.w > 0 && f.h > 0 && (f.w !== canvas.width || f.h !== canvas.height)) resizeCanvas(f.w, f.h);
   const decoded = await Promise.all(f.rects.map((r) =>
-    createImageBitmap(new Blob([r.bytes], { type: 'image/jpeg' })).catch(() => null)));
+    createImageBitmap(new Blob([r.bytes], { type: fine ? 'image/png' : 'image/jpeg' })).catch(() => null)));
   if (g !== gen) { for (const b of decoded) if (b) b.close(); return; }
   for (let i = 0; i < decoded.length; i++) {
     const bmp = decoded[i];
     if (!bmp) continue;
+    if (fine) {
+      if (f.w === fineEl.width && f.h === fineEl.height) { fineCtx.drawImage(bmp, f.rects[i].x, f.rects[i].y); fineTiles.add(f.rects[i].x + ',' + f.rects[i].y); }
+      bmp.close();
+      continue;
+    }
     ctx.drawImage(bmp, f.rects[i].x, f.rects[i].y);
     bmp.close();
   }
-  stats.frames++;
+  if (fine) fineEl.hidden = !fineTiles.size; else stats.frames++;
   send({ t: 'ack', seq: f.seq });   // the host keeps at most 2 unacked frames in flight
 }
 
@@ -309,6 +429,7 @@ async function pump() {
     while (frameQ.length) {
       const item = frameQ.shift();
       if (item.gen !== gen) continue;
+      if (item.clear) { dropFine(item.clear); continue; }
       try { await drawFrame(item.p, item.gen); } catch { /* keep going */ }
     }
   } finally { pumping = false; }
@@ -323,6 +444,7 @@ export function handleFrame(p) {
 function resizeCanvas(w, h) {
   streamW = w; streamH = h;
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  if (fineEl.width !== w || fineEl.height !== h) { fineEl.width = w; fineEl.height = h; dropFine(); }
   layout();
   hooks.onStatus();
 }
@@ -363,18 +485,25 @@ export function layout() {
   let bw = sw, bh = sw / ar;
   if (bh > sh) { bh = sh; bw = sh * ar; }
   if (stretch) { bw = sw; bh = sh; }
+  // one pixel of the picture on one pixel of this screen, when it came in this size
+  const d = dpr(), m = matchOn && !stretch && monitors.find((x) => x && x.i === curMonitor);
+  if (m && bw * d > m.w && bw * d < m.w * 1.3) { bw = m.w / d; bh = m.h / d; }   // sharper with a border than blown up a little
+  if (Math.abs(bw * d - streamW) <= 3 && Math.abs(bh * d - streamH) <= 3) { bw = streamW / d; bh = streamH / d; }
   base = { w: bw, h: bh, sw, sh };
   wrap.style.width = bw + 'px';
   wrap.style.height = bh + 'px';
   clampView();
   applyView();
   placePointer();
+  askFit();
+  askMatch();
 }
 function clampView() {
   view.z = clamp(view.z, 1, 8);
   const dw = base.w * view.z, dh = base.h * view.z;
   view.ox = dw <= base.sw ? (base.sw - dw) / 2 : clamp(view.ox, base.sw - dw, 0);
   view.oy = dh <= base.sh ? (base.sh - dh) / 2 : clamp(view.oy, base.sh - dh, 0);
+  if (view.z === 1) { const d = dpr(); view.ox = Math.round(view.ox * d) / d; view.oy = Math.round(view.oy * d) / d; }   // between two pixels it blurs
 }
 function applyView() { wrap.style.transform = 'translate(' + view.ox + 'px,' + view.oy + 'px) scale(' + view.z + ')'; }
 function zoomAt(cx, cy, factor) {
@@ -387,9 +516,10 @@ function zoomAt(cx, cy, factor) {
   view.z = nz;
   clampView();
   applyView();
+  askFit();
 }
 function panBy(dx, dy) { view.ox += dx; view.oy += dy; clampView(); applyView(); }
-export function resetView() { view.z = 1; clampView(); applyView(); }
+export function resetView() { view.z = 1; clampView(); applyView(); askFit(); }
 export const zoomPercent = () => Math.round(view.z * 100);
 
 function toNorm(cx, cy) {
@@ -938,8 +1068,10 @@ export function renderQuality() {
     ease = 0; lag = 0;
     LS.set('quality', k);
     sendQuality();
+    sendFine();
     renderQuality();
   });
+  $('fineRow').hidden = !hostFine;
 }
 export function renderMonitors() {
   choiceList($('monitorRow'), monitors.map((m) => [m.i, 'Monitor ' + (m.i + 1), m.w + ' × ' + m.h + (m.primary ? ', main screen' : '')]), curMonitor,
@@ -952,6 +1084,7 @@ setInterval(async () => {
   const vb = videoOn ? await videoKbs() : 0;
   stats.kbs = Math.round((stats.bytes + vb) / 1024);
   stats.frames = 0; stats.bytes = 0;
+  if (presetFor !== null && !document.hidden) hooks.link({ fps: stats.fps, kbs: stats.kbs, w: streamW, h: streamH, ...(linkStats ? await measureLink() : { rtt: 0, loss: -1, behind: false }) });
   hooks.onStatus();
 }, 1000);
 

@@ -19,6 +19,8 @@ const PATHS = {
   files: 'M3 6h7l2 3h9v10H3z',
   chat: 'M4 5h16v11H11l-4 4v-4H4z',
   record: 'M12 5a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM12 10a2 2 0 1 1 0 4 2 2 0 0 1 0-4z',
+  info: 'M3 12h4l3-7 4 14 3-7h4',
+  match: 'M3 4h18v12H3zM8 20h8M7 12V8h4M17 8v4h-4',
   system: 'M5 3h14v18H5zM9 7h6M9 11h6M9 17h.01',
   power: 'M12 3v9M7 6.5a8 8 0 1 0 10 0',
   privacy: 'M3 4h18v12H3zM8 20h8M3 16L21 4',

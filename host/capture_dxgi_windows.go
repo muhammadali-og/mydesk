@@ -35,6 +35,8 @@ const (
 	vOutputDuplicate      = 22 // IDXGIOutput1::DuplicateOutput
 	vDuplGetDesc          = 7
 	vDuplAcquireNextFrame = 8
+	vDuplDirtyRects       = 9
+	vDuplMoveRects        = 10
 	vDuplReleaseFrame     = 14
 	vDevCreateTexture2D   = 5
 	vCtxMap               = 14
@@ -81,10 +83,15 @@ type mappedSubresource struct {
 
 // dupl duplicates one monitor. Used from one goroutine.
 type dupl struct {
-	dev, ctx, dd comObj // device, its immediate context, IDXGIOutputDuplication
-	staging      comObj // CPU-readable copy of the last desktop image
-	have         bool   // staging holds a real image (the first frame is often black)
-	w, h         int
+	g       *gpuDev
+	dd      comObj // IDXGIOutputDuplication
+	staging comObj // CPU-readable copy of the last desktop image...
+	pic     comObj // ... or this one, that stays on the graphics chip
+	onGPU   bool   // which of the two is the last
+	have    bool   // it is a real image (the first frame is often black)
+	w, h    int
+	changed []rect // onGPU: what the last frame changed, in screen pixels; nil = everything
+	meta    []byte
 }
 
 // errNoDesktopFrame: no image yet; read this one through GDI.
@@ -135,17 +142,15 @@ func duplicate(ad, out comObj, mon Monitor) (_ *dupl, err error) {
 			d.close()
 		}
 	}()
-	const driverUnknown, sdkVersion = 0, 7 // D3D_DRIVER_TYPE_UNKNOWN: the adapter decides
-	if hr, _, _ := pD3D11CreateDevice.Call(uintptr(ad), driverUnknown, 0, 0, 0, 0, sdkVersion,
-		uintptr(unsafe.Pointer(&d.dev)), 0, uintptr(unsafe.Pointer(&d.ctx))); failed(hr) {
-		return nil, hrErr("D3D11CreateDevice", hr)
+	if d.g, err = openGPU(ad); err != nil {
+		return nil, err
 	}
 	var o1 comObj
 	if hr := out.call(vQueryInterface, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&o1))); failed(hr) {
 		return nil, hrErr("IDXGIOutput1", hr)
 	}
 	defer o1.release()
-	if hr := o1.call(vOutputDuplicate, uintptr(d.dev), uintptr(unsafe.Pointer(&d.dd))); failed(hr) {
+	if hr := o1.call(vOutputDuplicate, uintptr(d.g.dev), uintptr(unsafe.Pointer(&d.dd))); failed(hr) {
 		return nil, hrErr("DuplicateOutput", hr)
 	}
 	var dd dxgiDuplDesc
@@ -160,12 +165,17 @@ func duplicate(ad, out comObj, mon Monitor) (_ *dupl, err error) {
 }
 
 // frame waits up to wait for the desktop to change and writes it into dst
-// (dw x dh BGRA), scaled when the sizes differ. When nothing changed, dst is
+// (dw x dh BGRA), scaled when the sizes differ; with dst nil it stays on the
+// graphics chip (pic, changed). When nothing changed, dst is
 // left alone if it is current (holds the last image), else filled again; with
 // noCursor a pointer that moves is no change. Until
 // the first real image arrives (a still screen sends none) it returns
 // errNoDesktopFrame.
 func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current, noCursor bool) (changed bool, err error) {
+	if err := d.hold(dst == nil); err != nil {
+		return false, err
+	}
+	d.changed = nil
 	var fi dxgiFrameInfo
 	var res comObj
 	hr := d.dd.call(vDuplAcquireNextFrame, uintptr(wait.Milliseconds()), uintptr(unsafe.Pointer(&fi)), uintptr(unsafe.Pointer(&res)))
@@ -179,6 +189,9 @@ func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current, noCurs
 	default:
 		if fi.LastPresentTime != 0 { // else only the pointer moved
 			if err = d.take(res); err == nil {
+				if d.onGPU && d.have && current {
+					d.changed = d.changes(int(fi.MetadataSize))
+				}
 				d.have = true
 			}
 		}
@@ -194,38 +207,97 @@ func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current, noCurs
 	if !d.have {
 		return false, errNoDesktopFrame
 	}
+	if dst == nil {
+		return true, nil
+	}
 	return true, d.read(dst, dw, dh)
 }
 
-// take copies the desktop texture into the staging texture.
+// changes lists what the frame just acquired changed; nil when it can't tell.
+func (d *dupl) changes(size int) []rect {
+	if size <= 0 {
+		return nil
+	}
+	if len(d.meta) < size {
+		d.meta = make([]byte, size)
+	}
+	var out []rect
+	add := func(l, t, r, b int32) { out = append(out, rect{int(l), int(t), int(r - l), int(b - t)}) }
+	var n uint32
+	if failed(d.dd.call(vDuplMoveRects, uintptr(size), uintptr(unsafe.Pointer(&d.meta[0])), uintptr(unsafe.Pointer(&n)))) {
+		return nil
+	}
+	for _, m := range unsafe.Slice((*[6]int32)(unsafe.Pointer(&d.meta[0])), n/24) { // DXGI_OUTDUPL_MOVE_RECT
+		add(m[2], m[3], m[4], m[5])
+		add(m[0], m[1], m[0]+m[4]-m[2], m[1]+m[5]-m[3])
+	}
+	if failed(d.dd.call(vDuplDirtyRects, uintptr(size), uintptr(unsafe.Pointer(&d.meta[0])), uintptr(unsafe.Pointer(&n)))) {
+		return nil
+	}
+	for _, r := range unsafe.Slice((*[4]int32)(unsafe.Pointer(&d.meta[0])), n/16) {
+		add(r[0], r[1], r[2], r[3])
+	}
+	return out
+}
+
+// take copies the desktop texture into the one that holds the last image.
 func (d *dupl) take(res comObj) error {
 	var tex comObj
 	if hr := res.call(vQueryInterface, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&tex))); failed(hr) {
 		return hrErr("ID3D11Texture2D", hr)
 	}
 	defer tex.release()
-	if d.staging == 0 {
-		var td texture2DDesc
-		tex.call(vTexGetDesc, uintptr(unsafe.Pointer(&td)))
-		if td.Format != dxgiFormatBGRA || int(td.Width) != d.w || int(td.Height) != d.h {
-			return fmt.Errorf("desktop duplication: texture %dx%d format %d", td.Width, td.Height, td.Format)
-		}
-		td.MipLevels, td.ArraySize, td.SampleCount, td.SampleQuality = 1, 1, 1, 0
-		td.Usage, td.BindFlags, td.CPUAccessFlags, td.MiscFlags = 3, 0, 0x20000, 0 // STAGING, CPU_ACCESS_READ
-		if hr := d.dev.call(vDevCreateTexture2D, uintptr(unsafe.Pointer(&td)), 0, uintptr(unsafe.Pointer(&d.staging))); failed(hr) {
-			return hrErr("CreateTexture2D", hr)
+	var td texture2DDesc
+	tex.call(vTexGetDesc, uintptr(unsafe.Pointer(&td)))
+	if td.Format != dxgiFormatBGRA || int(td.Width) != d.w || int(td.Height) != d.h {
+		return fmt.Errorf("desktop duplication: texture %dx%d format %d", td.Width, td.Height, td.Format)
+	}
+	return d.put(d.onGPU, tex)
+}
+
+// put copies src into pic (gpu) or staging. Both have an even size: the extra
+// column and row of an odd screen repeat the last ones.
+func (d *dupl) put(gpu bool, src comObj) (err error) {
+	dst, usage := &d.staging, uint32(d3dUsageStaging)
+	if gpu {
+		dst, usage = &d.pic, 0
+	}
+	if *dst == 0 {
+		w, h := evenSize(d.w, d.h)
+		if *dst, err = d.g.texture(dxgiFormatBGRA, w, h, usage, nil, 0); err != nil {
+			return err
 		}
 	}
-	d.ctx.call(vCtxCopyResource, uintptr(d.staging), uintptr(tex))
+	for y := 0; y <= d.h&1; y++ {
+		for x := 0; x <= d.w&1; x++ {
+			box := [6]uint32{uint32(x * (d.w - 1)), uint32(y * (d.h - 1)), 0, uint32(d.w), uint32(d.h), 1}
+			d.g.ctx.call(vCtxCopyRegion, uintptr(*dst), 0, uintptr(x*d.w), uintptr(y*d.h), 0, uintptr(src), 0, uintptr(unsafe.Pointer(&box)))
+		}
+	}
 	return nil
+}
+
+// hold moves the last image to where the next ones go.
+func (d *dupl) hold(gpu bool) error {
+	if gpu == d.onGPU {
+		return nil
+	}
+	d.onGPU = gpu
+	if !d.have {
+		return nil
+	}
+	if gpu {
+		return d.put(true, d.staging)
+	}
+	return d.put(false, d.pic)
 }
 
 func (d *dupl) read(dst []byte, dw, dh int) error {
 	var m mappedSubresource
-	if hr := d.ctx.call(vCtxMap, uintptr(d.staging), 0, 1, 0, uintptr(unsafe.Pointer(&m))); failed(hr) { // D3D11_MAP_READ
+	if hr := d.g.ctx.call(vCtxMap, uintptr(d.staging), 0, 1, 0, uintptr(unsafe.Pointer(&m))); failed(hr) { // D3D11_MAP_READ
 		return hrErr("Map", hr)
 	}
-	defer d.ctx.call(vCtxUnmap, uintptr(d.staging), 0)
+	defer d.g.ctx.call(vCtxUnmap, uintptr(d.staging), 0)
 	pitch := int(m.RowPitch)
 	src := unsafe.Slice((*byte)(uptr(m.Data)), pitch*(d.h-1)+d.w*4)
 	if dw == d.w && dh == d.h {
@@ -239,9 +311,13 @@ func (d *dupl) read(dst []byte, dw, dh int) error {
 }
 
 func (d *dupl) close() {
-	for _, o := range []*comObj{&d.staging, &d.dd, &d.ctx, &d.dev} {
+	for _, o := range []*comObj{&d.staging, &d.pic, &d.dd} {
 		o.release()
 		*o = 0
+	}
+	if d.g != nil {
+		d.g.close()
+		d.g = nil
 	}
 }
 
