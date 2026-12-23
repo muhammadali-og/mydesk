@@ -580,6 +580,9 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.equal(nodes.wrap.style.width, '1600px'); assert.equal(v.isMatched(), true); assert.equal(sent.filter((m) => m.t === 'res').length, 0);
   size(1300, 800); assert.deepEqual(sent.find((m) => m.t === 'res'), { t: 'res', w: 1300, h: 800 });
   v.resumed(); sent = []; v.handleHello(small); assert.ok(sent.some((m) => m.t === 'res'));   // the host undid it with the old connection
+  const two = { ...small, monitors: [small.monitors[0], { i: 1, w: 1600, h: 900 }] };        // back on the first monitor: not that one
+  v.handleHello({ ...two, monitor: 1 }); v.resumed(); sent = []; v.handleHello(two); assert.ok(sent.some((m) => m.t === 'mon') && !sent.some((m) => m.t === 'res'));
+  v.handleHello({ ...two, monitor: 1 }); assert.ok(sent.some((m) => m.t === 'res'));
   v.handleMatch({ on: false }); assert.equal(v.isMatched(), false); sent = []; size(1200, 800); assert.ok(!sent.some((m) => m.t === 'res'));
   // extra-sharp text: asked for with each hello, laid over the video, taken away where the screen changed
   const layer = nodes.wrap.kids.find((n) => n.className === 'remote-fine');
@@ -593,7 +596,21 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   v.handleFine({ clear: [[0, 0, 64, 64]] }); await settle(); assert.equal(layer.hidden, false);
   v.handleFine({ clear: [[64, 0, 128, 128]] }); await settle(); assert.equal(layer.hidden, true);
   v.handleFrame(tiles(1600, [0, 0])); await settle(); assert.equal(layer.hidden, true);   // of a size the picture no longer has
+  const shown = async () => { v.handleHello({ ...fits, fine: true }); v.handleFrame(tiles(1920, [0, 0])); await settle(); assert.equal(layer.hidden, false); };
+  await shown(); v.handleHello({ ...fits, video: false }); assert.equal(layer.hidden, true);  // the host went back to JPEG frames
+  await shown(); v.reset(); assert.equal(layer.hidden, true);                                 // never over another PC's screen
+  v.handleHello({ ...fits, fine: true });
   sent = []; v.setFine(false); assert.deepEqual(sent, [{ t: 'fine', on: false }]);
+  // zoomed in: the host's rounded sizes must not make it ask for another one again and again
+  const big = { ...fits, monitors: [{ i: 0, w: 2560, h: 1440 }] }, even = (n) => Math.round(n) & ~1;
+  nodes.stage.getBoundingClientRect ||= () => ({ left: 0, top: 0 });
+  for (let z = 1.01; z < 1.6; z += 0.01) {
+    size(936, 779); v.resetView(); v.handleHello({ ...big, w: 936, h: 526, scale: 936 / 2560 });
+    for (const f of nodes.stage.l.wheel) f({ ctrlKey: true, deltaY: -100 * Math.log(z), clientX: 400, clientY: 300, preventDefault() {} });
+    let asks = 0;
+    for (let i = 0; i < 6; i++) { sent = []; while (timers.length) next(); const c = sent.filter((m) => m.t === 'cfg').pop(); if (!c) break; asks++; v.handleHello({ ...big, w: even(2560 * c.scale), h: even(1440 * c.scale), scale: c.scale }); }
+    assert.ok(asks <= 1, 'zoom ' + z.toFixed(2) + ': asked ' + asks + ' times');
+  }
   v.reset();
   globalThis.setTimeout = realTimeout; globalThis.clearTimeout = realClear;
 }

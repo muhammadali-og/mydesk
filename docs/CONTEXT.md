@@ -1,11 +1,11 @@
 # MyDesk — project context / handoff (read this first)
 
-Last updated 2026-12-22. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
+Last updated 2026-12-23. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
 
 ## What MyDesk is
 The user's own AnyDesk-style remote desktop, **free and serverless**. Devices find each other by a **10-digit ID** through free public MQTT brokers, then connect **directly with WebRTC**. Everything is **end-to-end encrypted** (MDP). Repo: https://github.com/muhammadali-og/mydesk (public, branch `main`). Web app: https://muhammadali-og.github.io/mydesk/ (GitHub Pages; `.github/workflows/pages.yml` publishes `clientweb/` on push).
 
-Status (2026-12-22): **v3.4.1** (Windows installer + exes, two signed Android APKs, relay servers) at https://github.com/muhammadali-og/mydesk/releases. It fixes the owner's two bug lists of 2026-12-22: see the newest progress-log entry, which also says what still needs a real device. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner to apply at SignPath). Next: the "Not tested" list, the open security follow-ups in `docs/ROADMAP.md`, then the look of the app (the owner wants that after everything works).
+Status (2026-12-23): **v3.5.0** (Windows installer + exes, two signed Android APKs, relay servers) at https://github.com/muhammadali-og/mydesk/releases. New: the picture fits the viewer's window pixel by pixel, Match my window, extra-sharp text, the Connection panel (says what a lag comes from), and the video path on the graphics chip. See the newest progress-log entry, which also says what still needs a real device. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner to apply at SignPath). Next: the "Not tested" list, the open security follow-ups in `docs/ROADMAP.md`, then the look of the app (the owner wants that after everything works).
 
 ## Components and key files
 | Area | Path | Notes |
@@ -89,6 +89,18 @@ Status (2026-12-22): **v3.4.1** (Windows installer + exes, two signed Android AP
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-23, v3.5.0: sharp in every window size, and an answer to "why did it lag":**
+  * **The owner's reports:** good in full screen but blurry in the window (the browser shrank the picture); after full screen a maximized window's page stayed too large; a session to a friend's laptop lagged and stopped, with no way to tell why. The normal APK of 3.4.1 installs on the friend's phone after Google's "Scan app".
+  * **Picture fits the window** (`fit` in `hello`, `viewer.js` `fit4host`): the host scales to exactly the window's pixels before encoding, shown 1:1. The wanted scale comes from the monitor's shape, never from the rounded picture (that looped at some zoom levels).
+  * **Window after full screen** (`gui_windows.go`): Wails' last WM_SIZE came before the frame was back, so one more is posted.
+  * **Match my window** (`screenfit_windows.go`): a temporary resolution (CDS_FULLSCREEN), undone at the session's end. Windows refuses changes while the PC is locked or shows UAC, so undoing is retried every 2 s.
+  * **Connection panel** (`info.js`, `linkstat_windows.go`): speed, delay, frame rate, a verdict (internet, that PC, this device), a history, and an optional line on the picture. The message after a lost connection says the likely cause.
+  * **Extra-sharp text** (`fine.go`): parts at rest that 4:2:0 would blur come once more as PNG tiles over the video.
+  * **Video on the graphics chip** (`gpu_windows.go`): capture, scaling, NV12 and encoding without copies. On this laptop 1080p went from 31 to 55 fps and from 27.5 to 3.2 ms of processor time a frame. Falls back to copying, then software, then JPEG.
+  * **Fixed on the way:** about 55 MB leaked at every encoder re-open (in 3.4.1 too; IMFShutdown was missing). A quality change re-opened the encoder. On a busy viewer a new picture size could freeze for seconds: browsers queue 8 frames while the decoder starts, then drop them all and ask again; the host now sends few frames for 600 ms (`videoCalm`).
+  * **Measured** in Chrome against a view-only host on the same laptop: 56 fps received, 51 shown, no freezes; 45 window sizes in a row with two cores busy: at most 1.4 s to the new size, nothing dropped.
+  * **Not tested:** a real resolution change (only CDS_TEST and unit tests), two monitors, AMD and NVIDIA chips, service mode with UAC and lock screen, two real PCs over the internet.
+  * **Test hosts need `-noui`:** without it the control page opens in a browser on the laptop's screen, and its Disconnect ends the test.
 * **2026-12-22 (night), v3.4.1: an APK that friends can install:**
   * **Report:** Play Protect said "App blocked to protect your device" on the phones of the owner and a friend (Android 11 and 12), from every file manager and WhatsApp.
   * **Cause:** Google's rule, not the signature or the Android version: in selected countries a downloaded app that declares an accessibility service, SMS access or a notification listener is refused (https://developers.google.com/android/play-protect/warning-dev-guidance). The dialog text is word for word the one on that page.

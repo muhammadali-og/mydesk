@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -59,6 +60,7 @@ var screenFit struct {
 	owner any     // the session that asked last
 	dev   string  // "" = nothing changed
 	prev  devMode // before the first change
+	retry *time.Timer
 }
 
 // displayDevice names the monitor, "\\.\DISPLAY1".
@@ -128,7 +130,7 @@ func pickMode(modes []devMode, w, h int) (best devMode, ok bool) {
 	return
 }
 
-func changeDisplay(dev string, m *devMode, flags uintptr) error {
+var changeDisplay = func(dev string, m *devMode, flags uintptr) error { // replaced in tests
 	name, _ := syscall.UTF16PtrFromString(dev)
 	r, _, _ := pChangeDisplaySettings.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(m)), 0, flags, 0)
 	if r != 0 {
@@ -164,7 +166,9 @@ func fitScreen(owner any, mon Monitor, w, h int) (int, int, error) {
 		return 0, 0, err
 	}
 	if f.dev != "" && f.dev != dev { // the viewer went to another monitor
-		restoreScreen()
+		if restoreScreen(); f.dev != "" {
+			return 0, 0, errors.New("the other monitor can't get its resolution back right now")
+		}
 	}
 	now, ok := displayMode(dev, enumCurrentSettings)
 	if !ok {
@@ -200,15 +204,37 @@ func unfitScreen(owner any) {
 	}
 }
 
-func restoreScreen() { // with screenFit.mu held
+var restoreGap = 2 * time.Second
+
+// restoreScreen, with screenFit.mu held. Windows refuses while the PC is locked
+// or shows a UAC prompt: it is tried again until it works, unless a session
+// takes the monitor over.
+func restoreScreen() {
 	f := &screenFit
-	if f.dev != "" {
-		if changeDisplay(f.dev, nil, 0) == nil { // the resolution the person set
-			if now, ok := displayMode(f.dev, enumCurrentSettings); ok && (now.W != f.prev.W || now.H != f.prev.H) { // it was a temporary one
-				f.prev.Fields = dmSizeFields
-				_ = changeDisplay(f.dev, &f.prev, cdsFullscreen)
-			}
-		}
+	f.owner = nil
+	if f.dev == "" {
+		return
 	}
-	f.owner, f.dev = nil, ""
+	done := false
+	onInputDesktop(func() {
+		done = changeDisplay(f.dev, nil, 0) == nil                                                                      // the resolution the person set
+		if now, ok := displayMode(f.dev, enumCurrentSettings); done && ok && (now.W != f.prev.W || now.H != f.prev.H) { // it was a temporary one
+			f.prev.Fields = dmSizeFields
+			done = changeDisplay(f.dev, &f.prev, cdsFullscreen) == nil
+		}
+	})
+	if _, there := displayMode(f.dev, enumCurrentSettings); done || !there {
+		f.dev = ""
+		return
+	}
+	if f.retry != nil {
+		f.retry.Stop()
+	}
+	f.retry = time.AfterFunc(restoreGap, func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.owner == nil {
+			restoreScreen()
+		}
+	})
 }

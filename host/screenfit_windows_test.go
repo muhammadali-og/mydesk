@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -28,6 +30,48 @@ func TestPickMode(t *testing.T) {
 	}
 	if _, ok := pickMode(modes[:2], 800, 600); ok {
 		t.Error("a resolution too small for Windows was chosen")
+	}
+}
+
+// Windows refuses while the PC is locked: the old resolution must still come
+// back later. Nothing here changes the real one.
+func TestRestoreScreenTriesAgain(t *testing.T) {
+	mons := listMonitors()
+	if len(mons) == 0 {
+		t.Skip("no monitor")
+	}
+	dev, err := displayDevice(mons[0])
+	if err != nil {
+		t.Skip(err)
+	}
+	change, gap := changeDisplay, restoreGap
+	defer func() { changeDisplay, restoreGap = change, gap }()
+	restoreGap = 5 * time.Millisecond
+	calls, done := 0, make(chan bool)
+	changeDisplay = func(_ string, m *devMode, _ uintptr) error {
+		if calls++; calls <= 3 {
+			return errors.New("locked")
+		}
+		if m != nil {
+			close(done)
+		}
+		return nil
+	}
+	f := &screenFit
+	owner := new(int)
+	f.mu.Lock()
+	f.owner, f.dev, f.prev = owner, dev, devMode{W: 1, H: 1}
+	f.mu.Unlock()
+	unfitScreen(owner)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the resolution was never restored")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dev != "" || f.owner != nil {
+		t.Fatalf("still changed: %q", f.dev)
 	}
 }
 

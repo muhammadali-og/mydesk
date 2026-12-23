@@ -11,6 +11,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -61,6 +62,7 @@ func (c *secureChannel) videoSink() videoWriter {
 
 // videoTrack is the host's sending side of the screen track.
 type videoTrack struct {
+	mu       sync.Mutex // write
 	track    *webrtc.TrackLocalStaticRTP
 	pk       rtp.Packetizer
 	t0       time.Time
@@ -154,8 +156,10 @@ func attachVideo(pc *webrtc.PeerConnection, estimate func() cc.BandwidthEstimato
 
 // write sends one access unit, stamped with the wall clock (90 kHz): screen
 // frames come at irregular times, and the receiver's jitter buffer must see
-// when each one was really taken. Called from one goroutine.
+// when each one was really taken.
 func (v *videoTrack) write(au []byte) error {
+	v.mu.Lock() // an encoder that was replaced may still be sending its last frame
+	defer v.mu.Unlock()
 	ts := uint32(time.Since(v.t0) * 90 / time.Millisecond)
 	for _, p := range v.pk.Packetize(au, 0) {
 		p.Timestamp = ts
