@@ -1,6 +1,7 @@
 package com.mydesk.app
 
 import android.content.Context
+import android.media.MediaCodecList
 import com.mydesk.core.DataChannelLike
 import com.mydesk.core.IceServer
 import com.mydesk.core.RtcEvents
@@ -12,6 +13,7 @@ import com.mydesk.core.opusStereo
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.HardwareVideoEncoderFactory
 import org.webrtc.MediaStreamTrack
 import org.webrtc.RtpTransceiver
 import org.webrtc.IceCandidate
@@ -32,17 +34,31 @@ import java.util.concurrent.atomic.AtomicBoolean
 class WebRtcFactory(private val ctx: Context, private val screenCapture: ScreenCapturer) : RtcFactory {
     private lateinit var playback: PlaybackSound // set with [factory]
     private val factory: PeerConnectionFactory by lazy {
+        // For screen content libwebrtc paces at exactly the estimated rate and lets packets queue for up to 2.9 s.
+        // That is a lag after every big change; the first two numbers are what it uses for camera video, or less.
         PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(ctx.applicationContext).createInitializationOptions(),
+            PeerConnectionFactory.InitializationOptions.builder(ctx.applicationContext)
+                .setFieldTrials("WebRTC-ProbingScreenshareBwe/2.5,500,80,40,-60,3/").createInitializationOptions(),
         )
-        // No EGL context: the hardware encoders take byte-buffer frames. The decoders are only there so that
-        // codec preferences (which are checked against them) can be set; nothing is received.
+        // The decoders are only there so that codec preferences (which are checked against them) can be set;
+        // nothing is received.
         playback = PlaybackSound(ctx, screenCapture)
         PeerConnectionFactory.builder()
             .setAudioDeviceModule(playback.module) // instead of the default one, which records the microphone
-            .setVideoEncoderFactory(DefaultVideoEncoderFactory(null, true, false))
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(screenCapture.egl.eglBaseContext, true, false))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(null))
             .createPeerConnectionFactory()
+    }
+    /** 1920 where a hardware H.264 encoder does that at 60 frames a second; for software (VP8) less is enough work. */
+    private val maxEdge: Int by lazy {
+        val fast = try {
+            HardwareVideoEncoderFactory(screenCapture.egl.eglBaseContext, false, false).supportedCodecs.any { it.name == "H264" } &&
+                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { c ->
+                    c.isEncoder && !c.name.startsWith("OMX.google.") && !c.name.startsWith("c2.android.") && H264 in c.supportedTypes &&
+                        c.getCapabilitiesForType(H264).videoCapabilities.areSizeAndRateSupported(1920, 1080, 60.0)
+                }
+        } catch (_: Exception) { false }
+        if (fast) 1920 else 1280
     }
     private val exec = Executors.newCachedThreadPool { r -> Thread(r, "mydesk-rtc").apply { isDaemon = true } }
 
@@ -56,6 +72,7 @@ class WebRtcFactory(private val ctx: Context, private val screenCapture: ScreenC
         val cfg = PeerConnection.RTCConfiguration(servers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+            enableCpuOveruseDetection = false // takes the time a frame spends in a hardware encoder for load, and halves the frame rate
         }
         val gathered = CountDownLatch(1)
         val closedSent = AtomicBoolean(false)
@@ -109,6 +126,7 @@ class WebRtcFactory(private val ctx: Context, private val screenCapture: ScreenC
             sound?.first?.setOn(false) // before and after: nothing may record until the viewer asks
             await("setLocalDescription") { o -> pc.setLocalDescription(o, ans) }
             sound?.first?.setOn(false)
+            if (video != null) pc.setBitrate(null, START_BITRATE, null) // the default, 300 kbit/s, makes the first seconds poor
             gathered.await(4, TimeUnit.SECONDS) // non-trickle: whatever was gathered by then goes into the SDP
             val sdp = pc.localDescription?.description ?: ans.description
             fun <T> kept(t: Pair<T, RtpTransceiver>?) = t?.takeIf { it.second.currentDirection == RtpTransceiver.RtpTransceiverDirection.SEND_ONLY }?.first
@@ -136,7 +154,7 @@ class WebRtcFactory(private val ctx: Context, private val screenCapture: ScreenC
             source.dispose()
             return null
         }
-        return ScreenVideo(source, t.sender) to t
+        return ScreenVideo(screenCapture, source, t.sender, maxEdge) to t
     }
 
     /** The phone's sound on the viewer's recvonly audio transceiver, unprocessed (no echo/noise/gain control). */
@@ -170,6 +188,11 @@ class WebRtcFactory(private val ctx: Context, private val screenCapture: ScreenC
         if (!latch.await(4, TimeUnit.SECONDS)) throw IllegalStateException("$what timed out")
         err?.let { throw IllegalStateException("$what: $it") }
         return result
+    }
+
+    private companion object {
+        const val H264 = "video/avc"
+        const val START_BITRATE = 4_000_000 // as on Windows
     }
 
     private class Session(

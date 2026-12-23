@@ -14,6 +14,8 @@
     <!-- Saving into Downloads; Android 10 and later need no permission for it. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- "Update" in Settings: Android asks before it installs. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Android requires it for capturing the sound other apps play; the microphone is never sent. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -57,5 +59,6 @@
         </receiver>
 
         <receiver android:name=".AskReceiver" android:exported="false" />
+        <receiver android:name=".UpdateReceiver" android:exported="false" />
     </application>
 </manifest>

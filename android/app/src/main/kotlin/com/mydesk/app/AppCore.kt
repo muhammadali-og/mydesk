@@ -9,9 +9,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.mydesk.core.ClipboardSink
@@ -47,6 +49,7 @@ object AppCore {
     const val MODE_CONNECT = "connect"
     const val MODE_ALWAYS = "always"
     private const val ASK_BASE = 1000
+    private const val CONTROL_HELP = "https://github.com/muhammadali-og/mydesk#control-this-phone"
 
     lateinit var app: Context
         private set
@@ -108,6 +111,7 @@ object AppCore {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_HOST, ctx.getString(R.string.ch_host), NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_REQUESTS, ctx.getString(R.string.ch_requests), NotificationManager.IMPORTANCE_HIGH))
+        Updater.start()
     }
 
     fun deviceName(): String =
@@ -137,7 +141,11 @@ object AppCore {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    private fun postNotice(title: String, text: String) {
+    /** Where the owner lets others control this phone; for an APK that can't, how to get the other one. */
+    fun controlSettings(): Intent =
+        if (CONTROLLABLE) Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS) else Intent(Intent.ACTION_VIEW, Uri.parse(CONTROL_HELP))
+
+    fun postNotice(title: String, text: String) {
         if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
         val n = NotificationCompat.Builder(app, CH_REQUESTS)
             .setSmallIcon(R.drawable.ic_stat)
