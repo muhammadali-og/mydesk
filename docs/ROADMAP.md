@@ -53,14 +53,15 @@ Built 2026-12-21. What is tested and what is not: `docs/CONTEXT.md`, newest log 
 * **Relay through one of your own devices** (a project of its own; until then the TURN field or `server/` covers these networks) for networks where direct P2P fails (strict CGNAT on both ends). A TURN-like role on a PC you trust, end-to-end encrypted.
 * **Remote printing**: high effort, rare need.
 
-## Next (after v3.5.0)
-1. **Test 3.5.0 on the real PCs and phone** (the "Not tested" list in `docs/CONTEXT.md`), service mode first.
+## Next (after v3.6.0)
+1. **Test 3.6.0 on the real PCs and phone** (the "Not tested" list in `docs/CONTEXT.md`), service mode first.
 2. **#17 code signing:** the owner applies at the SignPath Foundation.
 3. **Android installs without warnings (owner):** the standard APK installs after Google's *Scan app* (confirmed by the owner on 2026-12-23). To go further: file a Play Protect appeal for the phone-control APK (https://support.google.com/googleplay/android-developer/contact/protectappeals), and register for Android developer verification before it becomes worldwide (planned for 2027). The Play Store would end the warnings for the standard app.
 4. **The look of the app,** once everything works for the owner.
 5. **The open security points below:** the pre-auth slots first.
 6. **Android as a host:** pictures and files on the clipboard (text only today).
-7. **Ideas:** free window sizes for *Match my window* (needs a signed virtual display driver); start sessions in full screen; warn the viewer before a session when the other PC is very busy.
+7. **iPhone and Mac apps:** the web app already works as a viewer on both. A Mac host needs a Mac to build and test on; an iPhone app needs an Apple developer account ($99 a year) and can show its screen, but Apple allows no app to control an iPhone.
+8. **Ideas:** free window sizes for *Match my window* (needs a signed virtual display driver); start sessions in full screen; warn the viewer before a session when the other PC is very busy.
 
 ## Security follow-ups (from the trusted-devices review, 2026-12-06)
 * ~~Trusted devices in service mode~~: done 2026-12-07 (SYSTEM prompt on a private desktop, admin CLI; verified at the lock screen).
