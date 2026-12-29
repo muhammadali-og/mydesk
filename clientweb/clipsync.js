@@ -145,18 +145,26 @@ export async function beforePaste(dt) {
     if (!native) return;
     try { return await pushLocal(true); } catch { toast('Not pasted: this device\u2019s clipboard can\u2019t be read right now'); return false; }
   }
+  if (remoteNewer && !native) return;
+  const my = life, text = dt.getData('text/plain') || '', some = !!dt.files && dt.files.length > 0, may = caps.files && io.perm().files;
+  const read = some && may ? collect(dt, caps.folders) : Promise.resolve([]);   // now: dt is empty after the first wait
+  read.catch(() => {});
+  let sig = signature(text, []), list = [];
+  if (native && (some || text)) try {
+    const n = await native.seq();
+    if (my !== life) return false;
+    if (seenSeq !== null && n !== seenSeq) { remoteNewer = false; missed = false; }   // copied here without leaving the window (Win+Shift+S)
+    seenSeq = n; sig = 'seq:' + n;
+  } catch { /* compare the content then */ }
   if (remoteNewer) return;
-  const my = life, text = dt.getData('text/plain') || '';
-  let list = [];
-  if (dt.files && dt.files.length) {
-    if (caps.files && io.perm().files) {
-      try { list = await collect(dt, caps.folders); } catch (e) { toast(e.message || 'Can\u2019t read those files'); return false; }
+  if (some) {
+    if (may) {
+      try { list = await read; } catch (e) { toast(e.message || 'Can\u2019t read those files'); return false; }
       if (!list.length && !text) return false;           // collect() has said why
       if (list.length > MAX_FILES) { toast(TOO_MANY); return false; }   // else the host says so after 2000 of them
     } else if (!text) return noFiles();
   }
-  let sig = signature(list.length ? '' : text, list);
-  if (native && sig !== 'text:') try { const n = await native.seq(); if (my === life) seenSeq = n; sig = 'seq:' + n; } catch { /* compare the content then */ }
+  if (list.length && !sig.startsWith('seq:')) sig = signature('', list);
   if (my !== life) return false;
   if (sending && sending.sig === sig && !sending.job.ended) return arrived();
   if (!shouldSend(sig, lastLocal, remoteNewer)) return;

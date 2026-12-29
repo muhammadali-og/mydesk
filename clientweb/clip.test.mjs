@@ -180,6 +180,8 @@ const texts = () => sent.filter((m) => m.t === 'clipset').map((m) => m.text);
   clip.changedThere(); await clip.onClip({ text: 'from there' });
   assert.equal(text, 'from there');
   await back(); await clip.beforePaste(); assert.equal(texts().length, 2);       // and it doesn't travel back
+  clip.changedThere(); await clip.beforePaste(paste('mine')); assert.equal(texts().length, 2);   // newer there
+  seq++; await clip.beforePaste(paste('mine')); assert.equal(texts().at(-1), 'mine');             // copied here since, without leaving the window
   await session(phone);
   await clip.beforePaste(); assert.deepEqual(texts(), ['from there']);           // copied before connecting, pasted by hand
   await session({ ...phone, seq: async () => { throw new Error('no focus'); } });

@@ -164,24 +164,32 @@ func (v *pcViewer) tryPrompt() {
 
 // ---------- the PC ----------
 
-func ps(t *testing.T, script string) string {
+// asUser starts a program as the signed-in user of a normal PC: an
+// administrator whose programs run without those rights.
+func asUser(t *testing.T, cmdLine string) {
 	t.Helper()
-	out, err := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script).CombinedOutput()
-	if err != nil {
-		t.Logf("powershell: %v %s", err, out)
+	p := func(s string) uintptr { u, _ := windows.UTF16PtrFromString(s); return uintptr(unsafe.Pointer(u)) }
+	si := windows.StartupInfo{}
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	r, _, e := windows.NewLazySystemDLL("advapi32.dll").NewProc("CreateProcessWithLogonW").Call(p("mdadm"), p("."), p(os.Getenv("MDT_USERPW")), 1, 0, p(cmdLine),
+		windows.CREATE_NO_WINDOW, 0, p(`C:\Windows`), uintptr(unsafe.Pointer(&si)), uintptr(unsafe.Pointer(&pi)))
+	if r == 0 {
+		t.Errorf("start as mdadm: %v", e)
 	}
-	return strings.TrimSpace(string(out))
 }
+
+const psRun = `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `
 
 // box opens a window with a text field that keeps what is typed in a file.
 func box(t *testing.T, name string, x int, admin bool) {
 	t.Helper()
-	args := fmt.Sprintf(`'-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File','%s\box.ps1','%s','%d'`, pcDir, name, x)
-	cred := "-Credential $c"
-	if admin {
-		cred = ""
+	line := fmt.Sprintf(`%s%s\box.ps1 %s %d`, psRun, pcDir, name, x)
+	if !admin {
+		asUser(t, line)
+	} else if err := exec.Command("cmd", "/c", line).Start(); err != nil {
+		t.Error(err)
 	}
-	ps(t, fmt.Sprintf(`$c=[pscredential]::new("$env:COMPUTERNAME\mdadm",(ConvertTo-SecureString $env:MDT_USERPW -AsPlainText -Force)); Start-Process powershell -WorkingDirectory C:\Windows -ArgumentList %s %s`, args, cred))
 }
 
 func typed(name string) string {
@@ -211,7 +219,7 @@ func askWindows(t *testing.T) (yes func() bool) {
 	t.Helper()
 	f := filepath.Join(pcDir, "elevated.txt")
 	os.Remove(f)
-	go ps(t, `$c=[pscredential]::new("$env:COMPUTERNAME\mdadm",(ConvertTo-SecureString $env:MDT_USERPW -AsPlainText -Force)); Start-Process powershell -WorkingDirectory C:\Windows -Credential $c -ArgumentList '-NoProfile','-WindowStyle','Hidden','-File','C:\mdt\ask.ps1'`)
+	asUser(t, psRun+pcDir+`\ask.ps1`)
 	pcWait(t, "Windows asks", 20*time.Second, consentRuns)
 	time.Sleep(2500 * time.Millisecond)
 	return func() bool { _, err := os.Stat(f); return err == nil }
