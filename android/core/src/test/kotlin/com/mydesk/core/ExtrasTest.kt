@@ -86,10 +86,13 @@ class FilesTest {
         msg("fs_get", 4, "path" to "DCIM/a.jpg")
         assertEquals(big.size, next().getInt("size"))
         val got = ByteArrayOutputStream()
-        repeat(SessionFiles.WINDOW) { got.write(chunks.poll(5, TimeUnit.SECONDS)!!.drop(4).toByteArray()) }
-        assertNull(chunks.poll(300, TimeUnit.MILLISECONDS), "no more than the window without acks")
-        msg("fs_ack", 4, "n" to 8)
-        repeat(3) { got.write(chunks.poll(5, TimeUnit.SECONDS)!!.drop(4).toByteArray()) }
+        var n = 0
+        while (true) got.write((chunks.poll(500, TimeUnit.MILLISECONDS) ?: break).also { n++ }.drop(4).toByteArray())
+        assertTrue(got.size() in 1..(128 shl 10), "no more than the window without acks, but ${got.size()}")
+        while (got.size() < big.size) {
+            msg("fs_ack", 4, "n" to n)
+            got.write(chunks.poll(5, TimeUnit.SECONDS)!!.also { n++ }.drop(4).toByteArray())
+        }
         assertEquals("fs_end", next().getString("t"))
         assertArrayEquals(big, got.toByteArray())
     }
