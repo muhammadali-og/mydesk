@@ -953,6 +953,8 @@ export function initHost(bridge, hooks) {
     stopSharing: () => run(() => bridge.setHosting(false)),
     clearHistory: () => run(() => bridge.clearHistory(), 'The list is empty now'),
     setImmersive: (on, night) => { if (typeof bridge.setImmersive === 'function') bridge.setImmersive(on, night ? 'night' : window.mydeskLook.get()).catch(() => {}); },
+    /** What lies around the page goes with Settings > Look: the title bar of the window, the bars of the phone. */
+    showLook() { if (bridge.setFrame) bridge.setFrame(window.mydeskLook.get()).catch(() => {}); else this.setImmersive(false); },
     hasImmersive: () => typeof bridge.setImmersive === 'function',
   };
 }

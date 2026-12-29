@@ -1904,7 +1904,7 @@ function setLook(k, from) {
     window.mydeskLook.set(k);
     for (const b of $('lookRow').children) b.setAttribute('aria-pressed', String(b.dataset.lookIs === k));
     settingsNav();
-    if (host) host.setImmersive(false);
+    if (host) host.showLook();
   };
   if (calm() || !document.startViewTransition) { change(); return; }
   const r = from.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, far = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
@@ -1993,7 +1993,7 @@ detectBridge().then((bridge) => {
   });
   sessionsTab.hidden = false;
   $('v-home').classList.remove('solo');
-  if (window.mydeskLook.get() !== 'auto') host.setImmersive(false);      // the colours around the page
+  if (window.mydeskLook.get() !== 'auto') host.showLook();
   setTab(currentTab);
 }).catch(() => { $('v-home').classList.add('solo'); });
 document.fonts?.ready.then(() => { moveMark(true); markTopic(true); });

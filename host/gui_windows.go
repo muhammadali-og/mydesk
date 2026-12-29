@@ -98,6 +98,23 @@ func (a *guiApp) windowAPI(h http.Handler) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("POST /ui/api/window/look", func(w http.ResponseWriter, r *http.Request) { // the title bar goes with the page
+		var body struct{ Look string }
+		c := a.ctx.Load()
+		if decodeBody(r, &body) != nil || c == nil {
+			writeErr(w, http.StatusBadRequest, "bad request")
+			return
+		}
+		switch body.Look {
+		case "day":
+			runtime.WindowSetLightTheme(*c)
+		case "night":
+			runtime.WindowSetDarkTheme(*c)
+		default:
+			runtime.WindowSetSystemDefaultTheme(*c)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
 	mux.HandleFunc("POST /ui/api/window/exit", func(w http.ResponseWriter, r *http.Request) { // the page asked first
 		if err := a.exit(); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
