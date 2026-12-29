@@ -8,15 +8,18 @@ import (
 	"unsafe"
 )
 
-func sendMouse(flags uint32, data int32) {
-	in := mouseINPUT{Type: inputMouse, Mi: mouseInputW{Flags: flags, MouseData: uint32(data)}}
-	pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
-}
-
-func sendKey(vk, scan uint16, flags uint32) {
-	in := keybdINPUT{Type: inputKeyboard, Ki: keybdInputW{Vk: vk, Scan: scan, Flags: flags}}
-	pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
-}
+// Variables, so that tests see the input instead of the PC getting it.
+var (
+	sendMouse = func(flags uint32, data int32) {
+		in := mouseINPUT{Type: inputMouse, Mi: mouseInputW{Flags: flags, MouseData: uint32(data)}}
+		pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	}
+	sendKey = func(vk, scan uint16, flags uint32) {
+		in := keybdINPUT{Type: inputKeyboard, Ki: keybdInputW{Vk: vk, Scan: scan, Flags: flags}}
+		pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	}
+	moveMouse = mouseMoveTo
+)
 
 // mouseMoveTo moves the pointer as real mouse input (SendInput, absolute on
 // the virtual desktop). SetCursorPos alone is not mouse input to Windows: a
@@ -71,14 +74,15 @@ func mouseButton(b int, down bool) {
 	sendMouse(f, 0)
 }
 
-func mouseClick(b, n int) {
+// mouseClick stops at the first press that ok refuses.
+func mouseClick(b, n int, ok func() bool) {
 	if n < 1 {
 		n = 1
 	}
 	if n > 3 {
 		n = 3
 	}
-	for i := 0; i < n; i++ {
+	for i := 0; i < n && ok(); i++ {
 		mouseButton(b, true)
 		mouseButton(b, false)
 		if i < n-1 {
@@ -135,7 +139,7 @@ func pressKey(name string) {
 		keyEvent(k, false)
 		return
 	}
-	typeText(name)
+	typeText(name, func() bool { return true })
 }
 
 func keyCombo(names []string) {
@@ -153,9 +157,13 @@ func keyCombo(names []string) {
 	}
 }
 
-// typeText injects text as unicode key events (layout independent).
-func typeText(s string) {
+// typeText injects text as unicode key events (layout independent), up to the
+// first character that ok refuses.
+func typeText(s string, ok func() bool) {
 	for _, r := range s {
+		if !ok() {
+			return
+		}
 		switch r {
 		case '\n':
 			pressKey("Enter")

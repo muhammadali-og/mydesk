@@ -18,7 +18,7 @@ import (
 //
 //	service -> helper: ask {rid,name,ip,device_id,trust}, status {connected,error},
 //	                   reply {rid,ok,found,error}, notice {name,error}, support_code {key}
-//	helper -> service: answer {rid,action,trust_days}, sas,
+//	helper -> service: answer {rid,action,trust_days,admin}, sas,
 //	                   untrust {rid,key}, untrust_all {rid}, history_clear {rid},
 //	                   support {rid}, support_cancel {rid}
 //
@@ -33,6 +33,7 @@ type ctrlMsg struct {
 	Trust     bool   `json:"trust,omitempty"`      // ask: offer trust durations
 	Action    string `json:"action,omitempty"`     // answer
 	TrustDays int    `json:"trust_days,omitempty"` // answer, trust_until: 0, 1, 7, 30, 90 or -1 (no expiry)
+	Admin     bool   `json:"admin,omitempty"`      // answer: with administrator access
 	Key       string `json:"key,omitempty"`        // untrust: trustKey of the entry
 	OK        bool   `json:"ok,omitempty"`         // reply
 	Found     bool   `json:"found,omitempty"`      // reply to untrust: the entry existed
@@ -248,7 +249,7 @@ func (l *svcLink) ask(ctx context.Context, name, ip string, dev *deviceKey) askA
 		if m.Action != "accept" && m.Action != "view" {
 			return reject
 		}
-		ans := askAnswer{action: m.Action}
+		ans := askAnswer{action: m.Action, admin: m.Admin && m.Action == "accept"}
 		switch {
 		case m.TrustDays == 0:
 		case !offer || !validTrustDays(m.TrustDays):
@@ -490,7 +491,7 @@ func serveHelperConn(ctx context.Context, srv *server, pc *pipeConn) error {
 				ans := srv.askRemote(ctx, cleanName(m.Name), cleanAddr(m.IP), m.DeviceID, m.Trust)
 				r := ctrlMsg{T: "answer", Rid: m.Rid, Action: ans.action}
 				if ans.action != "reject" {
-					r.TrustDays = ans.trustDays
+					r.TrustDays, r.Admin = ans.trustDays, ans.admin
 				}
 				_ = pc.sendCtrl(r)
 			}()

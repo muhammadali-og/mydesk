@@ -63,13 +63,13 @@ const (
 var errSessionChanged = errors.New("console session changed")
 
 // serviceCommand handles `-service install|uninstall|run|start`.
-func serviceCommand(cmd, importFrom string) error {
-	if importFrom != "" && cmd != "install" {
-		return errors.New("-import-from goes with -service install")
+func serviceCommand(cmd, importFrom, keepID string) error {
+	if (importFrom != "" || keepID != "") && cmd != "install" {
+		return errors.New("-import-from and -keep-id go with -service install")
 	}
 	switch cmd {
 	case "install":
-		return installService(importFrom)
+		return installService(importFrom, keepID)
 	case "uninstall":
 		return uninstallService()
 	case "start":
@@ -272,7 +272,7 @@ func hostService(ctx context.Context, dir string, logger *log.Logger) error {
 	srv := newServer(auth, options{}, logger)
 	srv.ident = ident
 	srv.p2pID = deriveID(ident.spki)
-	srv.managed = true
+	srv.managed, srv.adminPC = true, true
 	link := newSvcLink(srv, sendSAS)
 	link.power = powerPC
 	srv.forwardSession = link.forward
@@ -562,8 +562,9 @@ func installDir() (string, error) {
 // installService installs or updates the service. importFrom is the desktop
 // app's settings folder to take the ID from (Settings → service mode passes
 // it: the elevated process may run as another account, whose own folder
-// holds a different ID); "" = the current account's.
-func installService(importFrom string) error {
+// holds a different ID); "" = the current account's. With a keepID nothing
+// is changed unless the service will have that ID.
+func installService(importFrom, keepID string) error {
 	if !isElevated() {
 		return errors.New("run this from an elevated (Run as administrator) prompt")
 	}
@@ -576,6 +577,15 @@ func installService(importFrom string) error {
 		return err
 	}
 	target := filepath.Join(idir, "mydesk.exe")
+	if keepID != "" {
+		dir, err := machineConfigDir()
+		if err != nil {
+			return err
+		}
+		if err := checkKeepsID(dir, importFrom, keepID); err != nil {
+			return err
+		}
+	}
 
 	m, err := mgr.Connect()
 	if err != nil {
@@ -692,6 +702,32 @@ func copyExe(src, dst string) error {
 		}
 	}
 	return os.Rename(tmp, dst)
+}
+
+// checkKeepsID: the service would have the ID keepID, from its own settings if
+// it has been here before, else from those in from. Only reads.
+func checkKeepsID(dir, from, keepID string) error {
+	if _, err := os.Stat(filepath.Join(dir, "config.json")); errors.Is(err, os.ErrNotExist) {
+		dir = from
+	}
+	if !filepath.IsAbs(dir) {
+		return errors.New("-keep-id needs -import-from with a full path")
+	}
+	c, err := loadConfig(dir)
+	if err != nil {
+		return err
+	}
+	if ok, err := c.identityKeyReady(); !ok {
+		return fmt.Errorf("no usable device key in %s: %v", dir, err)
+	}
+	ident, err := identityFromPKCS8(c.IdentityKey)
+	if err != nil {
+		return err
+	}
+	if deriveID(ident.spki) != keepID {
+		return errors.New("the service would have another MyDesk ID")
+	}
+	return nil
 }
 
 // importUserConfig copies the desktop app's settings (identity, name,

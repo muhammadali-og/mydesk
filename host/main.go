@@ -38,6 +38,7 @@ func main() {
 		noUI        = flag.Bool("noui", false, "don't open the control window at start")
 		lanMode     = flag.Bool("lan", true, "also serve the v1 LAN web app on -port")
 		svcCmd      = flag.String("service", "", "Windows service mode: install | uninstall (run as administrator); run = started by Windows")
+		keepID      = flag.String("keep-id", "", "internal, with -service install: change nothing unless this PC keeps this ID")
 		importFrom  = flag.String("import-from", "", "with -service install: take the ID from this desktop-app settings folder (full path)")
 		machine     = flag.Bool("machine", false, "with -password/-set-password/-server/-server-key/-name or the trust flags: change the installed service's settings (as administrator)")
 		applyFile   = flag.String("apply", "", "internal, with -machine: a settings change the window prepared")
@@ -51,6 +52,7 @@ func main() {
 		totpSw      = flag.String("totp", "", "two-step codes for the password: on (shows a QR code for your authenticator app) | off; with -machine: for the service")
 		idleMin     = flag.Int("idle-minutes", -1, "end a remote session after this many minutes without activity: 0 (never), 5, 15, 30, 60 or 240 (saved)")
 		lockEnd     = flag.String("lock-on-end", "", "lock this PC when a remote session ends: on | off (saved)")
+		unattAdmin  = flag.String("unattended-admin", "", "the password and trusted devices may answer Windows' own prompts when nobody is there: on | off (saved, default on)")
 		soundSw     = flag.String("sound", "", "let connected devices hear this PC's sound: on | off (saved, default on)")
 		openUI      = flag.Bool("ui", false, "open the control window of the installed MyDesk service")
 		helper      = flag.Bool("service-helper", false, "internal: desktop helper started by the service")
@@ -85,7 +87,7 @@ func main() {
 		}
 		return
 	case *svcCmd != "":
-		if err := serviceCommand(*svcCmd, *importFrom); err != nil {
+		if err := serviceCommand(*svcCmd, *importFrom, *keepID); err != nil {
 			fatal(nil, "%v", err)
 		}
 		return
@@ -214,11 +216,16 @@ func main() {
 	}
 
 	// persistent settings given on the command line
-	settings := *serverURL != "" || *serverKey != "" || *devName != "" || *idleMin >= 0 || *lockEnd != "" || *soundSw != ""
+	settings := *serverURL != "" || *serverKey != "" || *devName != "" || *idleMin >= 0 || *lockEnd != "" || *soundSw != "" || *unattAdmin != ""
 	if *idleMin >= 0 && !idleChoices[*idleMin] {
 		fatal(nil, "-idle-minutes takes 0 (never), 5, 15, 30, 60 or 240")
 	}
-	lockOn, soundOn := false, false
+	lockOn, soundOn, adminOn := false, false, false
+	if *unattAdmin != "" {
+		if adminOn, err = parseOnOff("unattended-admin", *unattAdmin); err != nil {
+			fatal(nil, "%v", err)
+		}
+	}
 	if *soundSw != "" {
 		if soundOn, err = parseOnOff("sound", *soundSw); err != nil {
 			fatal(nil, "%v", err)
@@ -254,6 +261,9 @@ func main() {
 			if *soundSw != "" {
 				c.NoAudio = !soundOn
 			}
+			if *unattAdmin != "" {
+				c.NoUnattendedAdmin = !adminOn
+			}
 			return true, nil
 		})
 		if err != nil {
@@ -278,7 +288,7 @@ func main() {
 	}
 	if *machine {
 		if !settings && !tc.any() {
-			fatal(nil, "-machine needs a setting: -password, -set-password, -server, -server-key, -name, -totp, -idle-minutes, -lock-on-end, -sound, "+
+			fatal(nil, "-machine needs a setting: -password, -set-password, -server, -server-key, -name, -totp, -idle-minutes, -lock-on-end, -sound, -unattended-admin, "+
 				"-trusted, -untrust, -untrust-all, -trust, -trust-remember or -trust-remember-days")
 		}
 		if settings || trustSaved {
@@ -374,6 +384,7 @@ func main() {
 	srv := newServer(auth, options{viewOnly: *viewOnly, noFiles: *noFiles, secureCk: *useTLS}, logger)
 	srv.ident = ident
 	srv.p2pID = deriveID(ident.spki)
+	srv.adminPC = isElevated()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

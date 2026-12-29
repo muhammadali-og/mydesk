@@ -71,6 +71,12 @@ type server struct {
 	lockPC   func()        // locks Windows (tests replace it)
 	idleTick time.Duration // how often sessions check the idle timeout
 
+	// administrator access (admin_windows.go)
+	adminPC     bool                                              // sessions here could reach administrator windows: the helper and an elevated MyDesk
+	elevate     atomic.Pointer[func(leaving func()) error]        // desktop app: switches to service mode (nil: not offered)
+	adminPrompt func(context.Context, string, bool) (bool, error) // tests replace it
+	adminAsking atomic.Bool
+
 	support    supportCode              // one-time support code (support.go)
 	noticeHook func(title, text string) // service: the helper shows notices to the PC user
 	guessLog   *failLogLimiter          // password-guessing notices, one per address and guessNoticeGap
@@ -87,7 +93,7 @@ func newServer(auth *authManager, opts options, logger *log.Logger) *server {
 	}
 	s := &server{auth: auth, opts: opts, hostname: h, logger: logger, ident: id, sessions: map[string]*session{},
 		resume: newResumeStore(), devFail: newFailLogLimiter(deviceLogGap), guessLog: newFailLogLimiter(guessNoticeGap)}
-	s.captureAudio, s.wakeDevice = captureAudio, wakeDevice
+	s.captureAudio, s.wakeDevice, s.adminPrompt = captureAudio, wakeDevice, adminPrompt
 	s.idleTick, s.lockPC = 5*time.Second, func() { onInputDesktop(lockWorkstation) }
 	auth.onSecurityChange = s.resume.clear
 	auth.onTrustChange = s.trustChangedHook
@@ -330,7 +336,7 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	s.runSession(ctx, wsTransport{ws: ws}, sessionInfo{Name: "Browser (LAN)", IP: ip, Perm: fullPerms})
+	s.runSession(ctx, wsTransport{ws: ws}, sessionInfo{Name: "Browser (LAN)", IP: ip, Perm: s.unattendedPerms()})
 	ws.Close(websocket.StatusNormalClosure, "")
 }
 

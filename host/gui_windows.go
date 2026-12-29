@@ -349,6 +349,10 @@ func runGUI(ctx context.Context, srv *server, ui *localUI, startHidden bool,
 		quit := a.quit
 		ui.onServiceOn.Store(&quit)
 		defer ui.onServiceOn.Store(nil)
+		if limitedAdmin() { // else another account approves, which can't read this PC's key: a new ID, out of the viewer's reach
+			f := ui.elevateFor(a.show, quit)
+			srv.elevate.Store(&f)
+		}
 	}
 	notify := func(title, text string) { a.tray.Notify(title, text) }
 	srv.onConnect.Store(&notify)
