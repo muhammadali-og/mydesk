@@ -299,7 +299,8 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
     // ------------------------------------------------------------------ keyboard
 
     private fun focusedEditable(s: AccessibilityService): AccessibilityNodeInfo? =
-        s.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+        s.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?.takeIf { it.refresh() && it.isEditable } // the text as it is now: several edits can come at once
 
     private class Edit(val node: AccessibilityNodeInfo, val text: String, val start: Int, val end: Int)
 
