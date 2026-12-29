@@ -59,7 +59,7 @@ h1, h2, h3, h4 { text-wrap: balance; overflow-wrap: break-word; min-width: 0; }
 h1 { font-size: 26px; line-height: 32px; font-weight: 700; }
 h2 { font-size: 18px; line-height: 24px; font-weight: 600; }
 h3, h4 { font-size: 16px; line-height: 24px; font-weight: 600; }
-h4:focus { outline: none; }
+h4:focus, #authWait:focus { outline: none; }
 p { text-wrap: pretty; overflow-wrap: break-word; }
 code, .mono { font-family: var(--mono); }
 code { font-size: 14px; }
@@ -624,6 +624,7 @@ option { background: var(--card); color: var(--ink); }
   .own-in { padding: 10px 12px; }
   .bigid { font-size: 26px; line-height: 36px; letter-spacing: -.02em; }
   .own-do .btn { padding: 0 12px; }
+  #supCancel { order: 1; margin-top: 4px; }
   .go { padding: 12px; }
   .go h2 { font-size: 16px; }
   #recentRow.places, #recentRow.rows { display: flex; flex-direction: column; gap: 8px; }

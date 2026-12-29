@@ -7,7 +7,7 @@ Every device is a place. The fingerprint of a device's key draws a landscape: on
 
 - It appears on Home, in the Address book, while connecting and signing in, and in the warning about a changed key.
 - It never appears on a request to connect, in Settings or over a running session.
-- It helps to recognise a device. It proves nothing: there are 1536 views. The app compares keys, people compare the fingerprint.
+- It helps to recognise a device. It proves nothing: there are 1536 views. The app compares keys, people compare the fingerprint, and Home says where to find it: "Fingerprint" stands on this device's own picture.
 - `place.js` is frozen: a change there gives every device a new look. `place.test.mjs` watches it.
 
 ## 2. Colour
@@ -53,6 +53,8 @@ Only `transform` and `opacity`. Nothing moves for decoration, nothing holds up t
 
 ## 8. Words
 Short sentences a person would say. Name the device, say what happened, then what to do. "Leave" ends a session you started, "Disconnect" throws out a visitor. No "error", no "failed", no abbreviations, except where Settings needs the exact term.
+
+A name that a stranger chose never begins a sentence and stands in quotes: "Someone can see and control this PC: “Pat”". What they write never replaces the words about who is here. A question that lets somebody in takes a yes only after it has been on screen for 0.7 s, and never changes under the pointer.
 
 ## 9. Do not
 No glass, no gradients, no glow, no coloured side stripes, no pills, no icons without a word, no picture as decoration, no yellow for "press here", no third typeface, no third-party request.
