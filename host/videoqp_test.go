@@ -39,6 +39,21 @@ func TestQPControl(t *testing.T) {
 		t.Errorf("slow link: QP %d after %d steps, want %d", q.last, steps, rest)
 	}
 
+	// ... in few steps when it took less than feared: each one is visible
+	q = qpControl{}
+	qp = q.move(now, 60, slow, 60, page)
+	q.sent(size(qp, 0.3), page, qp)
+	steps = 0
+	for ok := true; ok; steps++ {
+		_, ok = q.sharpen(60, slow, page)
+	}
+	if steps > 5 {
+		t.Errorf("a page of text on a slow link: %d steps", steps)
+	}
+	if qp > qpLegible {
+		t.Errorf("a new page at QP %d can't be read", qp)
+	}
+
 	// a caret that blinks right after that page doesn't bring all of it at once
 	q = qpControl{}
 	qp = q.move(now, 60, slow, 60, page)

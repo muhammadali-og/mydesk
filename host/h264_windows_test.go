@@ -131,3 +131,16 @@ func TestBGRAToNV12(t *testing.T) {
 		t.Errorf("red = %d %d %d, want 63 102 240", y, u, v)
 	}
 }
+
+func TestWithoutFiller(t *testing.T) {
+	filler := "\x00\x00\x00\x01\x0c\xff\xff\xff\x80"
+	sps, idr, more := "\x00\x00\x00\x01\x67abc", "\x00\x00\x01\x65de\x00\x03f", "\x00\x00\x00\x01\x41xyz"
+	for in, want := range map[string]string{
+		"": "", "abc": "abc", sps + idr: sps + idr, sps + idr + filler: sps + idr,
+		filler + sps + idr: sps + idr, sps + filler + idr + filler + filler + more: sps + idr + more, filler: "",
+	} {
+		if got := string(withoutFiller([]byte(in))); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}

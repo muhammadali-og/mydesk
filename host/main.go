@@ -38,6 +38,7 @@ func main() {
 		noUI        = flag.Bool("noui", false, "don't open the control window at start")
 		lanMode     = flag.Bool("lan", true, "also serve the v1 LAN web app on -port")
 		svcCmd      = flag.String("service", "", "Windows service mode: install | uninstall (run as administrator); run = started by Windows")
+		keepID      = flag.String("keep-id", "", "internal, with -service install: change nothing unless this PC keeps this ID")
 		importFrom  = flag.String("import-from", "", "with -service install: take the ID from this desktop-app settings folder (full path)")
 		machine     = flag.Bool("machine", false, "with -password/-set-password/-server/-server-key/-name or the trust flags: change the installed service's settings (as administrator)")
 		applyFile   = flag.String("apply", "", "internal, with -machine: a settings change the window prepared")
@@ -51,6 +52,7 @@ func main() {
 		totpSw      = flag.String("totp", "", "two-step codes for the password: on (shows a QR code for your authenticator app) | off; with -machine: for the service")
 		idleMin     = flag.Int("idle-minutes", -1, "end a remote session after this many minutes without activity: 0 (never), 5, 15, 30, 60 or 240 (saved)")
 		lockEnd     = flag.String("lock-on-end", "", "lock this PC when a remote session ends: on | off (saved)")
+		unattAdmin  = flag.String("unattended-admin", "", "the password and trusted devices may answer Windows' own prompts when nobody is there: on | off (saved, default on)")
 		soundSw     = flag.String("sound", "", "let connected devices hear this PC's sound: on | off (saved, default on)")
 		openUI      = flag.Bool("ui", false, "open the control window of the installed MyDesk service")
 		helper      = flag.Bool("service-helper", false, "internal: desktop helper started by the service")
@@ -59,7 +61,7 @@ func main() {
 		headless    = flag.Bool("headless", false, "console mode without the desktop window and tray (the classic behaviour)")
 		minimized   = flag.Bool("minimized", false, "desktop app: start hidden in the tray (used by Start with Windows)")
 		profile     = flag.String("profile", "", "run an isolated instance (own config, window and UI port; no autostart) for testing; letters, digits, _ -")
-		autostart   = flag.String("autostart", "", "Start with Windows for the current user: on | off (used by the installer), then exit")
+		autostart   = flag.String("autostart", "", "Start with Windows for the current user: on | off, or keep (on unless it was switched off) | remove (both used by the installer), then exit")
 		notifyMsg   = flag.String("notify", "", "internal: show a notification (title, newline, text) for the service, then exit")
 		svcSwitch   = flag.String("service-switch", "", "internal: turn service mode off from its control window (asks for administrator approval)")
 	)
@@ -85,7 +87,7 @@ func main() {
 		}
 		return
 	case *svcCmd != "":
-		if err := serviceCommand(*svcCmd, *importFrom); err != nil {
+		if err := serviceCommand(*svcCmd, *importFrom, *keepID); err != nil {
 			fatal(nil, "%v", err)
 		}
 		return
@@ -108,10 +110,20 @@ func main() {
 		}
 		return
 	case *autostart != "":
-		if *autostart != "on" && *autostart != "off" {
-			fatal(nil, "-autostart takes on or off")
+		var err error
+		switch *autostart {
+		case "on", "off":
+			err = setAutostart(*autostart == "on")
+		case "keep":
+			if !autostartOff() {
+				err = setAutostart(true)
+			}
+		case "remove":
+			err = removeAutostart()
+		default:
+			fatal(nil, "-autostart takes on, off, keep or remove")
 		}
-		if err := setAutostart(*autostart == "on"); err != nil {
+		if err != nil {
 			fatal(nil, "start with Windows: %v", err)
 		}
 		return
@@ -204,11 +216,16 @@ func main() {
 	}
 
 	// persistent settings given on the command line
-	settings := *serverURL != "" || *serverKey != "" || *devName != "" || *idleMin >= 0 || *lockEnd != "" || *soundSw != ""
+	settings := *serverURL != "" || *serverKey != "" || *devName != "" || *idleMin >= 0 || *lockEnd != "" || *soundSw != "" || *unattAdmin != ""
 	if *idleMin >= 0 && !idleChoices[*idleMin] {
 		fatal(nil, "-idle-minutes takes 0 (never), 5, 15, 30, 60 or 240")
 	}
-	lockOn, soundOn := false, false
+	lockOn, soundOn, adminOn := false, false, false
+	if *unattAdmin != "" {
+		if adminOn, err = parseOnOff("unattended-admin", *unattAdmin); err != nil {
+			fatal(nil, "%v", err)
+		}
+	}
 	if *soundSw != "" {
 		if soundOn, err = parseOnOff("sound", *soundSw); err != nil {
 			fatal(nil, "%v", err)
@@ -244,6 +261,9 @@ func main() {
 			if *soundSw != "" {
 				c.NoAudio = !soundOn
 			}
+			if *unattAdmin != "" {
+				c.NoUnattendedAdmin = !adminOn
+			}
 			return true, nil
 		})
 		if err != nil {
@@ -268,7 +288,7 @@ func main() {
 	}
 	if *machine {
 		if !settings && !tc.any() {
-			fatal(nil, "-machine needs a setting: -password, -set-password, -server, -server-key, -name, -totp, -idle-minutes, -lock-on-end, -sound, "+
+			fatal(nil, "-machine needs a setting: -password, -set-password, -server, -server-key, -name, -totp, -idle-minutes, -lock-on-end, -sound, -unattended-admin, "+
 				"-trusted, -untrust, -untrust-all, -trust, -trust-remember or -trust-remember-days")
 		}
 		if settings || trustSaved {
@@ -280,13 +300,20 @@ func main() {
 	// The installed service already hosts this PC (same identity): show its
 	// control window instead of starting a second host. A -profile test
 	// instance has its own identity, so it may run beside the service.
-	if profileName == "" && serviceOff() { // "Exit completely": until a person opens MyDesk
-		if *background || *minimized {
-			logger.Printf("MyDesk was exited completely on this PC; not starting")
+	if profileName == "" && *minimized && autostartOff() && !serviceRunning() { // the logon task doesn't know the switch
+		logger.Printf("Start with Windows is off; not starting")
+		return
+	}
+	if profileName == "" && serviceOff() { // "Exit MyDesk": until a person opens it, or signs in with Start with Windows on
+		if *background || *minimized && !autostartEnabled() {
+			logger.Printf("MyDesk was exited on this PC; not starting")
 			return
 		}
-		if err := turnServiceOn(); err != nil {
+		if err := turnServiceOn(!*minimized); err != nil {
 			logger.Printf("start the service: %v", err)
+			if *minimized {
+				return
+			}
 			if gui {
 				guiError("MyDesk is switched off on this PC and could not be started: " + err.Error())
 				return
@@ -301,9 +328,14 @@ func main() {
 		}
 		if gui { // the service hosts this PC; this process is its window, tray icon and session bar
 			logger.Printf("the MyDesk service is running; this is its window (pid %d, minimized=%v)", os.Getpid(), *minimized)
+			go migrateAutostart(true, logger.Printf)
 			if err := runServiceFront(context.Background(), *minimized, showSignal, logger); err != nil {
 				logger.Printf("window: %v", err)
 				guiError("MyDesk could not open its window: " + err.Error() + webView2Hint)
+			}
+			if openAgain.Load() {
+				singleRelease()
+				_ = startApp()
 			}
 			return
 		}
@@ -352,6 +384,7 @@ func main() {
 	srv := newServer(auth, options{viewOnly: *viewOnly, noFiles: *noFiles, secureCk: *useTLS}, logger)
 	srv.ident = ident
 	srv.p2pID = deriveID(ident.spki)
+	srv.adminPC = isElevated()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -383,13 +416,13 @@ func main() {
 			return
 		}
 		logger.Printf("window starting (pid %d, minimized=%v)", os.Getpid(), *minimized)
-		go migrateAutostart(logger.Printf)
+		go migrateAutostart(false, logger.Printf)
 		if err := runGUI(ctx, srv, srv.ui, *minimized, showSignal, logger); err != nil {
 			logger.Printf("window: %v", err)
 			guiError("MyDesk could not open its window: " + err.Error() + webView2Hint)
 		}
 		logger.Printf("window closed, exiting")
-		if serviceRunning() && profileName == "" { // service mode was just switched on: come back as its window
+		if profileName == "" && (serviceRunning() || openAgain.Load()) { // service mode was just switched on: come back as its window
 			singleRelease()
 			if err := startApp(); err != nil {
 				logger.Printf("restart: %v", err)

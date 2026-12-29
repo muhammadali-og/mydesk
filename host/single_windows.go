@@ -7,6 +7,7 @@ import (
 	"context"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -16,6 +17,18 @@ var (
 	singleMutexName = `Local\MyDesk.App`
 	singleEventName = `Local\MyDesk.App.Show`
 )
+
+// singleAccess lets a normal copy find and call one that runs as administrator:
+// two would share one web engine's data folder, which ends in a crash.
+func singleAccess() *windows.SecurityAttributes {
+	sd, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;IU)(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NW;;;ME)")
+	if err != nil {
+		return nil
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	return sa
+}
 
 // singleRelease lets another process become the first instance. Only for the
 // very end of this one.
@@ -40,14 +53,18 @@ func acquireSingleInstance(show bool) (first bool, watch func(ctx context.Contex
 	if profileName != "" {
 		muStr, evStr = muStr+"."+profileName, evStr+"."+profileName
 	}
+	sa := singleAccess()
 	evName, _ := syscall.UTF16PtrFromString(evStr)
 	// the event first, so a racing second launch can always find it
-	ev, err := windows.CreateEvent(nil, 0, 0, evName)
+	ev, err := windows.CreateEvent(sa, 0, 0, evName)
+	if err == windows.ERROR_ACCESS_DENIED { // one started as administrator is running
+		return false, nil
+	}
 	if err != nil && err != windows.ERROR_ALREADY_EXISTS {
 		return true, func(context.Context, func()) {} // cannot guard: run anyway
 	}
 	muName, _ := syscall.UTF16PtrFromString(muStr)
-	mu, err := windows.CreateMutex(nil, false, muName)
+	mu, err := windows.CreateMutex(sa, false, muName)
 	if err != nil && err != windows.ERROR_ALREADY_EXISTS {
 		return true, func(context.Context, func()) {}
 	}

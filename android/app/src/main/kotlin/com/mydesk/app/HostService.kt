@@ -26,11 +26,13 @@ import java.util.concurrent.ConcurrentHashMap
 /** Foreground service that keeps MyDeskHost listening while the UI is closed. */
 class HostService : Service() {
     private var wake: PowerManager.WakeLock? = null
+    private var lit: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
     private val listener: (String) -> Unit = { refresh() }
     @Volatile private var lastNotif = ""
     @Volatile private var stopping = false
     private val notifLock = Any()
+    private val inTurn = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val askedControl = ConcurrentHashMap.newKeySet<String>() // sessions askForControl was called for
     private var prevSessions = 0
@@ -44,7 +46,7 @@ class HostService : Service() {
     private val unlocked = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (!active() || AppCore.capturer.active || AppCore.captureDeclined) return
-            if (curSessions > 0) askForCapture("$curWho is connected — tap to share your screen")
+            if (curSessions > 0) askForCapture("Connected: $curWho — tap to share your screen")
             else if (AppCore.captureMode == AppCore.MODE_ALWAYS) askForCapture("Screen sharing stopped — tap to allow it again")
         }
     }
@@ -66,6 +68,14 @@ class HostService : Service() {
             ACTION_STOP -> {
                 stopHosting()
                 return START_NOT_STICKY
+            }
+            ACTION_END -> {
+                if (!AppCore.hostingEnabled) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                AppCore.io.execute { AppCore.host.endSessions() }
+                return START_STICKY
             }
             ACTION_PROJECTION -> {
                 AppCore.hostingEnabled = true
@@ -200,19 +210,20 @@ class HostService : Service() {
         }
         val wantCapture = !capturing && (sessions > 0 || always)
         val pi = PendingIntent.getActivity(this, 1, openIntent(wantCapture), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val stop = PendingIntent.getService(
-            this, 2, Intent(this, HostService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        fun service(req: Int, action: String) = PendingIntent.getService(
+            this, req, Intent(this, HostService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, AppCore.CH_HOST)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text)) // all the names
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(pi)
-            .addAction(0, "Stop hosting", stop)
+            .apply { if (sessions > 0) addAction(0, "Disconnect", service(5, ACTION_END)) }
+            .addAction(0, "Stop sharing", service(2, ACTION_STOP))
             .build()
     }
 
@@ -288,11 +299,11 @@ class HostService : Service() {
         if (!active()) return
         AppCore.io.execute {
             if (!active()) return@execute
-            try {
+            try { synchronized(inTurn) { // or an older state, handled last, takes the wake locks again after the session
                 val st = JSONObject(AppCore.host.stateJson())
                 val sessions = st.optJSONArray("sessions")
                 val n = sessions?.length() ?: 0
-                val who = if (n > 0) sessions!!.getJSONObject(0).optString("name") else ""
+                val who = (0 until n).joinToString(", ") { sessions!!.getJSONObject(it).optString("name") }
                 val id = st.optString("id")
                 val resuming = st.optInt("resuming")
                 val allResumed = n > 0 && (0 until n).all { sessions!!.getJSONObject(it).optBoolean("resumed") }
@@ -324,6 +335,7 @@ class HostService : Service() {
                 prevResuming = resuming
                 val key = "$id|$capturing|$n|$who|${AppCore.captureMode}|$resuming|$resumeWho"
                 if (n > 0 || resuming > 0) acquireWake() else releaseWake()
+                keepLit((n > 0 || resuming > 0) && capturing) // let go during a short break, the screen would go dark at once
                 if (key != lastNotif) {
                     synchronized(notifLock) {
                         if (!active()) return@execute
@@ -331,13 +343,13 @@ class HostService : Service() {
                         nm.notify(NOTIF_ID, buildNotification(id, capturing, n, who))
                     }
                 }
-            } catch (_: Exception) {}
+            } } catch (_: Exception) {}
         }
     }
 
     @Synchronized
     private fun acquireWake() {
-        if (wake?.isHeld == true) return
+        if (!active() || wake?.isHeld == true) return
         val pm = getSystemService(PowerManager::class.java)
         wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MyDesk:session").apply {
             setReferenceCounted(false)
@@ -351,8 +363,24 @@ class HostService : Service() {
         }
     }
 
+    /** The screen stays on, dimmed, while someone watches it: a dark phone shows nothing, and locked it ends the capture on Android 15. */
+    @Synchronized
+    private fun keepLit(on: Boolean) {
+        if (!on || !active()) {
+            lit?.release()
+            lit = null
+        } else if (lit?.isHeld != true) {
+            @Suppress("DEPRECATION") // the flag that replaces it needs a window
+            lit = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE, "MyDesk:watched").apply {
+                setReferenceCounted(false)
+                acquire(6 * 60 * 60 * 1000L)
+            }
+        }
+    }
+
     @Synchronized
     private fun releaseWake() {
+        keepLit(false)
         try { if (wake?.isHeld == true) wake?.release() } catch (_: Exception) {}
         wake = null
         try { wifi?.release() } catch (_: Exception) {}
@@ -362,6 +390,7 @@ class HostService : Service() {
     companion object {
         const val ACTION_START = "com.mydesk.app.START"
         const val ACTION_STOP = "com.mydesk.app.STOP"
+        const val ACTION_END = "com.mydesk.app.END"
         const val ACTION_PROJECTION = "com.mydesk.app.PROJECTION"
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"

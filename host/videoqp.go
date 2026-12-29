@@ -13,11 +13,14 @@ import (
 // against 42 dB this way, for the same traffic.)
 
 const (
-	qpRef     = 26   // the QP costs are compared at
-	qpDouble  = 8.0  // this many steps finer doubles a frame's size (measured on text pages)
-	qpNewArea = 1.0  // bits per pixel at qpRef that never-seen text and pictures take
-	qpWorst   = 46   // text is still recognisable
-	qpShare   = 0.75 // of the link: the rest is for input, files, sound and resends
+	qpRef       = 26  // the QP costs are compared at
+	qpDouble    = 8.0 // this many steps finer doubles a frame's size (measured on text pages)
+	qpNewArea   = 1.0 // bits per pixel at qpRef that never-seen text and pictures take
+	qpLeastArea = 0.3 // ... and that a page which was cheap so far may take when it gets finer
+	qpWorst     = 46  // text is still recognisable...
+	qpLegible   = 40  // ... and here readable: a new page rather takes a little longer, unless the link is really slow
+	qpFastEst   = 3_000_000
+	qpShare     = 0.75 // of the link: the rest is for input, files, sound and resends
 
 	qpRest       = 120 * time.Millisecond // the screen rests: time to sharpen it
 	qpBurstMove  = 130 * time.Millisecond // the most link time a frame may take while things move...
@@ -39,24 +42,27 @@ func qpFloor(quality int) (move, rest int) {
 	return move, max(move-6, 16)
 }
 
-func qpFor(bits, room float64, floor int) int {
+func qpFor(bits, room float64, worst, floor int) int {
 	qp := qpRef + qpDouble*math.Log2(max(bits, 1)/max(room, 1))
-	return clampInt(int(math.Ceil(qp)), floor, max(qpWorst, floor))
+	return clampInt(int(math.Ceil(qp)), floor, max(worst, floor))
 }
 
 // move is the QP for a frame of which area pixels changed, on a link of est bits/s.
 func (q *qpControl) move(now time.Time, quality, est, fps int, area float64) int {
 	since := now.Sub(q.moved)
-	d := q.density
+	d, worst := q.density, qpWorst
 	if d == 0 || since > qpBurstMove { // nothing to go by: it may all be new
 		d = qpNewArea
+		if est >= qpFastEst {
+			worst = qpLegible
+		}
 	}
 	since = min(max(since, time.Second/time.Duration(max(fps, 1))), qpBurstMove)
 	floor, rest := qpFloor(quality)
 	room := float64(est) * qpShare * since.Seconds()
-	qp := qpFor(d*area, room, floor)
+	qp := qpFor(d*area, room, worst, floor)
 	if q.rough > 0 { // a finer frame also redoes everything that is still coarse
-		qp = max(qp, min(q.last-1, qpFor(d*area+qpNewArea*q.rough, room, floor)))
+		qp = max(qp, min(q.last-1, qpFor(d*area+qpNewArea*q.rough, room, worst, floor)))
 	}
 	q.last = qp
 	q.moved = now
@@ -74,7 +80,11 @@ func (q *qpControl) sharpen(quality, est int, whole float64) (qp int, ok bool) {
 		return rest, false
 	}
 	q.rough = min(q.rough, whole)
-	qp = qpFor(qpNewArea*q.rough, float64(est)*qpShare*qpBurstSharp.Seconds(), rest)
+	d := qpNewArea // what the last frames took says how much this one will: a page of text is far from all new
+	if q.density > 0 {
+		d = min(max(q.density, qpLeastArea), qpNewArea)
+	}
+	qp = qpFor(d*q.rough, float64(est)*qpShare*qpBurstSharp.Seconds(), qpWorst, rest)
 	// Always a step, or it would never end. Three at a time cost 200 to 400 ms
 	// at 4 Mbit/s, but most of a second at 1 Mbit/s.
 	if step := clampInt(est/1_300_000, 1, 3); qp > q.last-step {

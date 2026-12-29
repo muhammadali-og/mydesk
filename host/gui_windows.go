@@ -114,8 +114,7 @@ type guiConfig struct {
 	Handler     http.Handler // the window's pages and API
 	ID          string       // "1 234 567 890"; "" = not known yet
 	StartHidden bool
-	QuitLabel   func() string       // tray menu; nil = "Quit"
-	BeforeQuit  func()              // the user chose Quit; may be nil
+	BeforeQuit  func()              // the user chose Exit; may be nil
 	Exit        func() error        // service mode: stop the service for good; nil = quitting already ends everything
 	EndSessions func(sids []string) // the session bar's Disconnect
 	Watch       func(context.Context, func())
@@ -129,11 +128,15 @@ type guiApp struct {
 	bar      *sessionBar
 	hidden   atomic.Bool
 	quitting atomic.Bool
+	leaving  atomic.Bool   // exit has begun
 	hinted   atomic.Bool   // told the user that X only hides the window
 	sessions atomic.Int32  // connected devices
 	wake     chan struct{} // open the window, or quit before it was ever opened
 	lastTip  string
 }
+
+// openAgain: start MyDesk again once this process is done.
+var openAgain atomic.Bool
 
 // show brings the window to the front (from the tray, the bar, a second
 // launch, or an incoming request).
@@ -171,23 +174,18 @@ func (a *guiApp) quit() {
 	}
 }
 
-func (a *guiApp) quitByUser() {
-	if a.cfg.Exit == nil && a.sessions.Load() > 0 && confirmBox("Exit MyDesk?", a.exitText(), exitAskTime) != askYes {
-		return
-	}
-	if a.cfg.BeforeQuit != nil {
-		a.cfg.BeforeQuit()
-	}
-	a.quit()
-}
-
 // exit ends MyDesk so that nobody can connect until a person opens it again.
 func (a *guiApp) exit() error {
+	a.leaving.Store(true)
 	if a.cfg.BeforeQuit != nil {
 		a.cfg.BeforeQuit()
 	}
 	if a.cfg.Exit != nil {
 		if err := a.cfg.Exit(); err != nil {
+			a.leaving.Store(false)
+			if openAgain.Swap(false) {
+				a.show()
+			}
 			return err
 		}
 	}
@@ -196,7 +194,8 @@ func (a *guiApp) exit() error {
 }
 
 func (a *guiApp) exitFromTray() {
-	if confirmBox("Exit MyDesk completely?", a.exitText(), exitAskTime) != askYes {
+	asks := a.cfg.Exit != nil || a.sessions.Load() > 0 // else opening it again undoes everything
+	if asks && confirmBox("Exit MyDesk?", a.exitText(), exitAskTime) != askYes {
 		return
 	}
 	if err := a.exit(); err != nil {
@@ -207,9 +206,9 @@ func (a *guiApp) exitFromTray() {
 const exitAskTime = 2 * time.Minute
 
 func (a *guiApp) exitText() string {
-	s := "Nobody can connect to this PC, trusted devices neither, until someone opens MyDesk here again."
-	if a.cfg.Exit != nil {
-		s += " It stays off after a restart too."
+	s := "Nobody can connect to this PC, trusted devices neither, until MyDesk is opened here again."
+	if autostartEnabled() {
+		s += "\n\nStart with Windows is on, so MyDesk also starts the next time you sign in."
 	}
 	if a.sessions.Load() > 0 {
 		s += "\n\nA device is connected right now. It is disconnected and can't come back by itself."
@@ -248,13 +247,9 @@ func findAppWindow() uintptr {
 // newGUI creates the tray icon and the session bar; run then shows the window.
 func newGUI(cfg guiConfig) *guiApp {
 	a := &guiApp{cfg: cfg, wake: make(chan struct{}, 1)}
-	var exit func()
-	if cfg.Exit != nil {
-		exit = a.exitFromTray
-	}
 	a.tray = startTray(trayConfig{
 		Tooltip: trayTooltip(cfg.ID, 0), ID: cfg.ID,
-		Open: a.show, Quit: a.quitByUser, QuitLabel: cfg.QuitLabel, Exit: exit,
+		Open: a.show, Exit: a.exitFromTray,
 		AutostartGet: autostartEnabled, AutostartSet: setAutostart,
 	})
 	if a.tray == nil {
@@ -275,7 +270,13 @@ func (a *guiApp) run(ctx context.Context) error {
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if a.cfg.Watch != nil {
-		go a.cfg.Watch(wctx, a.show)
+		go a.cfg.Watch(wctx, func() {
+			if a.leaving.Load() || a.quitting.Load() { // opened again while this one still says goodbye
+				openAgain.Store(true)
+				return
+			}
+			a.show()
+		})
 	}
 	if a.cfg.StartHidden { // only the tray icon until the window is wanted: saves a whole browser engine
 		select {
@@ -313,7 +314,7 @@ func (a *guiApp) run(ctx context.Context) error {
 			a.hidden.Store(true)
 			runtime.WindowHide(c)
 			if a.hinted.CompareAndSwap(false, true) {
-				a.tray.Notify("MyDesk is still running", "This PC can still be reached. To stop that, right-click the MyDesk icon and choose Exit.")
+				a.tray.Notify("MyDesk is still running", "This PC can still be reached. To stop that, right-click the MyDesk icon and choose Exit MyDesk.")
 			}
 			return true
 		},
@@ -342,7 +343,6 @@ func runGUI(ctx context.Context, srv *server, ui *localUI, startHidden bool,
 	idText := formatID(srv.p2pID)
 	a := newGUI(guiConfig{
 		Handler: wailsHandler(ui), ID: idText, StartHidden: startHidden, Watch: watch, Logger: logger,
-		QuitLabel: func() string { return "Exit MyDesk (nobody can connect)" },
 		BeforeQuit: func() {
 			srv.endAllSessions("MyDesk was closed on this PC")
 			srv.waitNoSessions(goodbyeWait)
@@ -371,6 +371,10 @@ func runGUI(ctx context.Context, srv *server, ui *localUI, startHidden bool,
 		quit := a.quit
 		ui.onServiceOn.Store(&quit)
 		defer ui.onServiceOn.Store(nil)
+		if limitedAdmin() { // else another account approves, which can't read this PC's key: a new ID, out of the viewer's reach
+			f := ui.elevateFor(a.show, quit)
+			srv.elevate.Store(&f)
+		}
 	}
 	notify := func(title, text string) { a.tray.Notify(title, text) }
 	srv.onConnect.Store(&notify)

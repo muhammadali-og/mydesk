@@ -35,7 +35,7 @@ export function toast(msg, info) {
   const box = $('toasts');
   const t = el('div', { class: 'toast' + (info ? '' : ' bad'), text: String(msg) });
   box.appendChild(t);
-  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 180); }, Math.max(3500, String(msg).length * 65));     // long enough to read
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 180); }, clamp(t.textContent.length * 65, 3500, 9000));     // long enough to read
   while (box.children.length > 3) box.firstChild.remove();
 }
 /** What was said about a session has no place after it. */
@@ -98,9 +98,12 @@ export function timeAgo(ts) {
   return d === 1 ? 'yesterday' : d + ' days ago';
 }
 
-let saver = null;
-/** The Android app writes into the phone's Downloads itself: a WebView can't download what the page holds. */
-export function setSaver(fn) { saver = fn || null; }
+let saver = null, opener = null;
+/** The Android app writes into the phone's Downloads itself: a WebView can't download what the page holds. open: part by part. */
+export function setSaver(fn, open) { saver = fn || null; opener = open || null; }
+/** { write(bytes), end(), drop() } for a new file in the phone's Downloads; null when only saveBlob can save here. */
+export const openSave = async (name) => (opener ? opener(name) : null);
+export const savesInParts = () => !!opener;
 
 /** Save a file on this device. Returns true when a message about it follows by itself. */
 export function saveBlob(blob, name) {

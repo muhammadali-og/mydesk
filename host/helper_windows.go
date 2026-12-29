@@ -72,7 +72,7 @@ func runHelper(pipeName string, svcPID int) error {
 		srv.ident = id                // public part only matters here (fingerprint display)
 		srv.p2pID = deriveID(id.spki) // the ID the control window shows (the service owns P2P)
 	}
-	srv.managed = true
+	srv.managed, srv.adminPC = true, true
 	srv.userFS = func() (fsWorker, error) { return startUserWorker(session) }
 	srv.rv = newRendezvous(srv) // status mirror; the service owns the connection
 	go auth.watchConfig(ctx)

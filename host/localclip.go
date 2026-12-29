@@ -7,6 +7,7 @@ package main
 // reads whatever files the clipboard names.
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ const localClipChunk = 1 << 20 // largest body of one /data request
 type localClip struct {
 	mu    sync.Mutex
 	items []clipItem // as last listed
+	list  uint32     // the clipboard they are from
 	id    int        // of the group being received
 	grp   *clipGroup
 	seq   uint32 // the clipboard when the group began
@@ -34,46 +36,61 @@ func (c *localClip) routes(mux *http.ServeMux, wrap func(http.HandlerFunc) http.
 	mux.HandleFunc("POST /ui/api/clip/{id}/file", wrap(c.receive(c.newFile)))
 	mux.HandleFunc("POST /ui/api/clip/{id}/data", wrap(c.receive(c.data)))
 	mux.HandleFunc("POST /ui/api/clip/{id}/commit", wrap(c.receive(c.commit)))
+	mux.HandleFunc("POST /ui/api/clip/{id}/cancel", wrap(c.receive(func(*http.Request) (map[string]any, error) {
+		c.drop()
+		return map[string]any{}, nil
+	})))
 }
 
 // handleRead: ?brief=1 gives only the number that changes with every copy.
 func (c *localClip) handleRead(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{"seq": clipSeq()}
+	seq := clipSeq()
+	out := map[string]any{}
 	if r.URL.Query().Get("brief") == "" && !clipConcealed() {
-		text, _ := getClipboardText()
-		out["text"] = text
-		if text == "" {
-			items, tooMany := listClip()
+		out = readClip(true, listClip)
+		if out["why"] != clipBusy {
+			seq = clipReadSeq.Load()
+		}
+		if items, ok := out["files"].([]clipItem); ok {
 			c.mu.Lock()
-			c.items = items
+			c.items, c.list = items, seq
 			c.mu.Unlock()
-			out["files"], out["tooMany"] = items, tooMany
 		}
 	}
+	out["seq"] = seq
 	writeJSON(w, http.StatusOK, out)
 }
 
+// handleFile gives "len" bytes from "at" on of file n of the list read at "seq".
 func (c *localClip) handleFile(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
 	n, err := strconv.Atoi(r.PathValue("n"))
-	c.mu.Lock()
-	items := c.items
-	c.mu.Unlock()
-	if err != nil || n < 0 || n >= len(items) {
-		writeErr(w, http.StatusNotFound, "no longer on the clipboard")
+	seq, err1 := strconv.ParseUint(q.Get("seq"), 10, 32)
+	at, err2 := strconv.ParseInt(q.Get("at"), 10, 64)
+	size, err3 := strconv.ParseInt(q.Get("len"), 10, 64)
+	if errors.Join(err, err1, err2, err3) != nil || at < 0 || size < 0 {
+		writeErr(w, http.StatusBadRequest, "bad request")
 		return
+	}
+	c.mu.Lock()
+	items, list := c.items, c.list
+	c.mu.Unlock()
+	if n < 0 || n >= len(items) || uint32(seq) != list {
+		writeErr(w, http.StatusNotFound, "something else was copied on this PC")
+		return
+	}
+	var src io.ReaderAt = bytes.NewReader(items[n].data)
+	if items[n].data == nil {
+		f, err := os.Open(items[n].path)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "the file can't be opened")
+			return
+		}
+		defer f.Close()
+		src = f
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	if items[n].data != nil {
-		_, _ = w.Write(items[n].data)
-		return
-	}
-	f, err := os.Open(items[n].path)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "cannot open file")
-		return
-	}
-	defer f.Close()
-	_, _ = io.Copy(w, f)
+	_, _ = io.Copy(w, io.NewSectionReader(src, at, size))
 }
 
 func (c *localClip) handleText(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +107,7 @@ func (c *localClip) handleText(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"seq": clipSeq()})
 }
 
+// handleBegin: ?since= is the number an interrupted copy began with, when it starts over.
 func (c *localClip) handleBegin(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -101,7 +119,10 @@ func (c *localClip) handleBegin(w http.ResponseWriter, r *http.Request) {
 	}
 	c.id++
 	c.grp, c.seq = g, clipSeq()
-	writeJSON(w, http.StatusOK, map[string]any{"id": c.id})
+	if n, err := strconv.ParseUint(r.URL.Query().Get("since"), 10, 32); err == nil {
+		c.seq = uint32(n)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": c.id, "seq": c.seq})
 }
 
 // drop forgets an unfinished group. Call with mu held.
@@ -174,12 +195,12 @@ func (c *localClip) closeFile() error {
 }
 
 // commit puts the group on the clipboard, unless the user copied something
-// else here in the meantime ("kept").
-func (c *localClip) commit(*http.Request) (map[string]any, error) {
+// else here in the meantime ("kept"). ?force=1: they asked for it, so it does anyway.
+func (c *localClip) commit(r *http.Request) (map[string]any, error) {
 	if err := c.closeFile(); err != nil {
 		return nil, err
 	}
-	if clipSeq() != c.seq {
+	if r.URL.Query().Get("force") == "" && clipSeq() != c.seq {
 		c.drop()
 		return map[string]any{"kept": true}, nil
 	}

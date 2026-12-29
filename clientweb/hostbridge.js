@@ -51,6 +51,7 @@ export function permSummary(perm) {
   else out.push('View only');
   if (p.clipboard) out.push('Clipboard');
   if (p.files) out.push('Files');
+  if (p.admin) out.push('Administrator');
   return out;
 }
 
@@ -156,7 +157,7 @@ export function fmtLastUsed(ts, nowSec) {
 
 const deviceIdOf = (v) => { const d = typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\D/g, '') : ''; return /^[1-9]\d{9}$/.test(d) ? d : ''; };
 const unixOrNull = (v) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
-const permOf = (p) => { const o = p && typeof p === 'object' ? p : {}; return { input: !!o.input, clipboard: !!o.clipboard, files: !!o.files }; };
+export const permOf = (p) => { const o = p && typeof p === 'object' ? p : {}; return { input: !!o.input, clipboard: !!o.clipboard, files: !!o.files, admin: !!o.admin }; };
 
 /** Normalise any bridge's state JSON to a predictable shape the UI can render without guards. */
 export function viewModel(raw) {
@@ -229,6 +230,8 @@ export function viewModel(raw) {
     idleMinutes: typeof s.idle_minutes === 'number' ? s.idle_minutes : null,
     folders: Array.isArray(s.folders) ? s.folders.filter((x) => typeof x === 'string') : null,   // null = this host has no such setting
     audio: typeof s.audio === 'boolean' ? s.audio : null,
+    admin: typeof s.admin === 'boolean' ? s.admin : null,   // administrator access means something on this host
+    unattendedAdmin: typeof s.unattended_admin === 'boolean' ? s.unattended_admin : null,
     lockOnEnd: typeof s.lock_on_end === 'boolean' ? s.lock_on_end : null,
     totp: totp && { enabled: !!totp.enabled, backupLeft: Number(totp.backup_left) || 0 },
     support: sup && { code: supportCodeOf(sup.code), expiresIn: Math.max(0, Number(sup.expires_in) || 0) },
@@ -241,7 +244,7 @@ export function viewModel(raw) {
     serviceSwitch: { available: !!sw.available, busy: !!sw.busy, error: str(sw.error).slice(0, 300) },
     platform: {
       capture: !!plat.capture, accessibility: !!plat.accessibility, controllable: plat.controllable !== false, hosting: !!plat.hosting,
-      batteryExempt: !!plat.batteryExempt, autostart: !!plat.autostart, service: !!plat.service,
+      batteryExempt: !!plat.batteryExempt, notifications: !!plat.notifications, autostart: !!plat.autostart, service: !!plat.service,
       captureMode: plat.captureMode === 'always' ? 'always' : 'connect',
       // a key being present tells the UI the platform reports it (so "unknown" is not shown as "off")
       has: Object.keys(plat),
@@ -309,19 +312,21 @@ function clipBridge(api, f) {
   return {
     seq: async () => (await api('GET', '/clip?brief=1')).seq,
     read: () => api('GET', '/clip'),
-    file: async (n) => {
-      const r = await f('/ui/api/clip/file/' + n, { credentials: 'same-origin', cache: 'no-store' });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+    /** The bytes from..to of file n in the list that read() gave with seq. */
+    file: async (n, seq, from, to) => {
+      const r = await f('/ui/api/clip/file/' + n + '?seq=' + seq + '&at=' + from + '&len=' + (to - from), { credentials: 'same-origin', cache: 'no-store' });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
       return r.arrayBuffer();
     },
     setText: (text) => api('POST', '/clip/text', { text }),
-    begin: () => api('POST', '/clip/begin', {}),
+    begin: (since) => api('POST', '/clip/begin' + (since ? '?since=' + since : ''), {}),
     newFile: (id, name, sub) => api('POST', at(id, 'file') + '?name=' + encodeURIComponent(name) + '&sub=' + encodeURIComponent(sub), {}),
     data: async (id, bytes) => {
       const r = await f('/ui/api' + at(id, 'data'), { method: 'POST', credentials: 'same-origin', body: bytes.slice(), headers: { 'Content-Type': 'application/octet-stream' } });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
     },
-    commit: (id) => api('POST', at(id, 'commit'), {}),
+    commit: (id, force) => api('POST', at(id, 'commit') + (force ? '?force=1' : ''), {}),
+    cancel: (id) => api('POST', at(id, 'cancel'), {}),
   };
 }
 
@@ -355,11 +360,19 @@ export function androidBridge(native) {
     openAccessibilitySettings: () => call('openAccessibilitySettings', {}),
     setHosting: (on) => call('setHosting', { on: !!on }),
     requestBatteryExemption: () => call('requestBatteryExemption', {}),
+    openNotificationSettings: () => call('openNotificationSettings', {}),
     setCaptureMode: (mode) => call('setCaptureMode', { mode: mode === 'always' ? 'always' : 'connect' }),
     wake: (mac) => call('wake', { mac }),
     pickFolder: () => call('pickFolder', {}),
     removeFolder: (name) => call('removeFolder', { name }),
     setImmersive: (on, night) => call('setImmersive', { on: !!on, night: !!night }),   // night: a session is always dark, also around the page
+    /** How far the round corners of the phone's screen reach into the page: [left, top, right, bottom] in px. */
+    corners() {
+      try { const c = JSON.parse(native.corners()); if (Array.isArray(c) && c.length === 4 && c.every(Number.isFinite)) return c; } catch { /* an older app */ }
+      return null;
+    },
+    /** A session with the device called name is open here: the screen stays on, and the connection survives another app in front. */
+    setSession: (on, name) => call('setSession', { on: !!on, name: name || '' }),
     /** 'landscape' or 'portrait' whatever the phone's auto-rotate says, 'auto' = back to the phone's setting. */
     setOrientation: (mode) => call('setOrientation', { mode }),
     clearHistory: () => call('clearHistory', {}),
@@ -373,15 +386,24 @@ export function androidBridge(native) {
       read: (all) => call('clip', { read: true, all: !!all }),
       setText: (text) => call('setClip', { text }),
     },
-    /** Write a file into the phone's Downloads. Resolves to the folder's name. */
-    async saveFile(blob, name) {
+    /** A new file in the phone's Downloads, written part by part. end() resolves to the folder's name. */
+    async openFile(name) {
       let r = await call('saveBegin', { name });
       while (r.asking) { await new Promise((ok) => setTimeout(ok, 300)); r = await call('saveBegin', { name }); }   // old phones ask their user first
       const id = r.id;
+      return {
+        write: (bytes) => call('saveData', { id, data: b64encode(bytes) }),
+        end: async () => (await call('saveEnd', { id })).where,
+        drop: () => { call('saveDrop', { id }).catch(() => {}); },
+      };
+    },
+    /** Write a file into the phone's Downloads. Resolves to the folder's name. */
+    async saveFile(blob, name) {
+      const f = await bridge.openFile(name);
       try {
-        for (let o = 0; o < blob.size; o += SAVE_CHUNK) await call('saveData', { id, data: b64encode(await blob.slice(o, o + SAVE_CHUNK).arrayBuffer()) });
-        return (await call('saveEnd', { id })).where;
-      } catch (e) { call('saveDrop', { id }).catch(() => {}); throw e; }
+        for (let o = 0; o < blob.size; o += SAVE_CHUNK) await f.write(await blob.slice(o, o + SAVE_CHUNK).arrayBuffer());
+        return await f.end();
+      } catch (e) { f.drop(); throw e; }
     },
     /** Subscribe to push events from the native side. Returns an unsubscribe function. */
     onEvent(fn) {

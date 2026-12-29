@@ -60,7 +60,7 @@ func TestFrontEndEndsSessions(t *testing.T) {
 	ss.ctx, ss.stop = context.WithCancel(context.Background())
 	go func() { <-ss.ctx.Done(); close(ended) }()
 	u.srv.addSession(ss)
-	if st := next(); len(st.Sessions) != 1 || st.Sessions[0] != (frontSession{"s1", "Phone", true}) {
+	if st := next(); len(st.Sessions) != 1 || st.Sessions[0] != (frontSession{"s1", "Phone", true, false}) {
 		t.Fatalf("state with a session = %+v", st)
 	}
 
@@ -76,7 +76,7 @@ func TestFrontEndEndsSessions(t *testing.T) {
 }
 
 // Closing the front on purpose answers only once the viewers were told:
-// "Exit completely" stops the service right after.
+// Exit stops the service right after.
 func TestFrontQuitSaysGoodbye(t *testing.T) {
 	u := testUI(t)
 	msgs := make(chan map[string]any, 8)
@@ -160,8 +160,9 @@ func TestBarTexts(t *testing.T) {
 		who, what string
 	}{
 		{nil, "", ""},
-		{[]frontSession{{"1", "Phone", false}}, "Phone", "can see this PC"},
-		{[]frontSession{{"1", "Phone", false}, {"2", "Laptop", true}}, "Phone and 1 more", "can see and control this PC"},
+		{[]frontSession{{"1", "Phone", false, false}}, "Phone", "can see this PC"},
+		{[]frontSession{{"1", "Phone", false, false}, {"2", "Laptop", true, false}}, "Phone and 1 more", "can see and control this PC"},
+		{[]frontSession{{"2", "Laptop", true, true}}, "Laptop", "can see and control this PC as administrator"},
 	} {
 		if who, what := barTexts(c.list); who != c.who || what != c.what {
 			t.Errorf("%v: %q %q", c.list, who, what)

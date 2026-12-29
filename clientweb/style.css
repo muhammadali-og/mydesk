@@ -491,8 +491,11 @@ option { background: var(--card); color: var(--ink); }
 #banner { pointer-events: none; z-index: 21; }
 #armed { pointer-events: none; padding-right: 4px; font-weight: 600; }
 #armedTxt { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#armed .btn { pointer-events: auto; min-height: 44px; border-color: transparent; }
-#banner:not([hidden]) ~ #armed { margin-top: 56px; }
+#adminBar { z-index: 26; padding-right: 4px; }
+#armed .btn, #adminBar .btn { flex: none; pointer-events: auto; min-height: 44px; }
+#armed .btn { border-color: transparent; }
+.tool[aria-disabled="true"] > * { opacity: .55; }
+#banner:not([hidden]) ~ #armed, #banner:not([hidden]) ~ #adminBar { margin-top: 56px; }
 #reconn { position: absolute; inset: 0; z-index: 25; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(0, 0, 0, .72); text-align: center; animation: fade .3s ease-out; }
 .lost { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px; background: var(--card); border-radius: 4px; }
 #padHint.away { visibility: hidden; }
@@ -570,6 +573,7 @@ option { background: var(--card); color: var(--ink); }
 .strip #p-keys { padding: 0; }
 .strip #p-keys, .strip #p-keys .row { display: flex; flex-flow: row nowrap; gap: 4px; }
 .strip #p-keys .btn { min-width: 48px; padding: 0 10px; }
+.strip #shortcutNote { display: none; }
 .wide.strip #stage { right: 0; }
 .wide.strip #bar, .wide.strip #mark { display: none; }
 
@@ -596,14 +600,18 @@ option { background: var(--card); color: var(--ink); }
 .frow.dir .ico::after { content: ""; position: absolute; left: 0; top: 1px; width: 9px; height: 4px; background: var(--ink-2); }
 .frow .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .frow .sz { flex: 0 0 auto; color: var(--ink-2); font-size: 14px; }
-.xfers { display: flex; flex-direction: column; gap: 8px; }
+/* the cards of running copies, over the picture and the toolbar */
+.xfers { position: absolute; left: 50%; top: calc(var(--over, 56px) + var(--sat)); transform: translateX(-50%); z-index: 27; display: flex; flex-direction: column; gap: 8px; width: 480px; max-width: calc(100% - var(--sal) - var(--sar) - 24px); max-height: 50%; overflow-y: auto; }
+#banner:not([hidden]) ~ .xfers, #armed:not([hidden]) ~ .xfers, #adminBar:not([hidden]) ~ .xfers { margin-top: 64px; }
+.desk #sheet:not([hidden]) ~ .xfers { left: calc((100% - 344px) / 2); max-width: calc(100% - 368px); }
 .xfers:empty { display: none; }
-.xfer { display: flex; gap: 8px; align-items: center; }
-.prog { position: relative; flex: 1 1 auto; min-width: 0; padding-bottom: 6px; }
+.xfer { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px 12px; align-items: center; padding: 8px 8px 8px 16px; background: var(--card); border-radius: 4px; box-shadow: var(--shadow); animation: come .24s var(--ease); }
+.prog { position: relative; flex: 1 1 200px; min-width: 0; padding-bottom: 6px; }
 .prog::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--line); }
 .prog .xbar { position: absolute; left: 0; bottom: 0; z-index: 1; width: 100%; height: 3px; background: var(--ink); transform: scaleX(0); transform-origin: 0 50%; }
-.prog .xtxt { display: block; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.xfer.bad .xtxt { color: var(--bad); font-weight: 600; white-space: normal; }
+.prog .xtxt { display: block; font-size: 14px; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: pre-line; overflow-wrap: anywhere; }
+.prog .xbar[role=progressbar] + .xtxt { white-space: pre; }   /* a long name must not make the card jump */
+.xfer.bad .xtxt { color: var(--bad); font-weight: 600; }
 .xfer.bad .xbar { background: var(--bad); }
 
 /* messages that pass */

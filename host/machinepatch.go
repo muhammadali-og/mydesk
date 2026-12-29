@@ -129,8 +129,8 @@ func (m *machineSettings) routes(mux *http.ServeMux) {
 // save checks p, has it applied and answers ok when it was.
 func (m *machineSettings) save(w http.ResponseWriter, p *machinePatch, ok any) bool {
 	// A viewer can click the UAC prompt too: a helper for one session must not
-	// leave with a password that lasts.
-	if p.Settings == nil && m.inUse() {
+	// leave with a password that lasts, or with more rights for one it knows.
+	if (p.Settings == nil || p.Settings.UnattendedAdmin != nil && *p.Settings.UnattendedAdmin) && m.inUse() {
 		writeErr(w, http.StatusConflict, "Someone is connected to this PC. Disconnect them first, then change this.")
 		return false
 	}

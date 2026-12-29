@@ -17,7 +17,7 @@ import { wake } from './wake.js';
 import { icon } from './icons.js';
 import { scene, words, traits } from './place.js';
 import * as stage from './stage.js';
-import { detectBridge, visibleTabs, supportCodeOf } from './hostbridge.js';
+import { detectBridge, visibleTabs, supportCodeOf, permOf } from './hostbridge.js';
 import { initHost } from './host.js';
 
 const hasCrypto = !!(globalThis.crypto && globalThis.crypto.subtle);
@@ -68,6 +68,7 @@ function dropConnection() {
 
 /** msg: "What happened\n\nWhat to do". */
 function goHome(msg, reconnectId) {
+  keyBridge?.setSession?.(false).catch(() => {});
   if (host) host.setImmersive(false);           // also from the sign-in screen after a session that was lost
   if (rotation !== 'auto') setRotation('auto');
   setAppFull(false);
@@ -75,7 +76,10 @@ function goHome(msg, reconnectId) {
   viewer.setVideo(null);                        // an ended stream still counts as playing: the phone's screen would stay on
   attachSound(null);
   const left = conn ? conn.id : lastId, ran = currentScreen === 'app' && !msg;
+  adminHide();
   dropConnection();
+  awake?.release();
+  if (history.state?.session) history.back();   // the entry that kept Back in the session
   clearTimeout(liftTimer);
   clearToasts();
   closeAsk();
@@ -112,8 +116,8 @@ function showConnecting(text) {
 
 /**
  * @param {string} id
- * @param {{noTrust?:boolean, notice?:string}} [opts] noTrust: skip the trusted-device sign-in (used for the
- *   one automatic retry after not_trusted); notice: message shown at the sign-in form.
+ * @param {{noTrust?:boolean, notice?:string, ask?:boolean}} [opts] ask: send the request to accept at once; noTrust: skip the
+ *   trusted-device sign-in (used for the one automatic retry after not_trusted); notice: message shown at the sign-in form.
  */
 async function connectTo(id, opts = {}) {
   if (!hasCrypto) return;                       // the page says why
@@ -129,7 +133,7 @@ async function connectTo(id, opts = {}) {
   if (!stage.isUp()) stage.open(entry?.fp, stateOf(id) !== 'on', viewOf(id), () => { if (currentScreen !== 'home') $('home').hidden = true; });
 
   const abort = new AbortController();
-  const c = { id, abort, channel: null, hello: null, th: null, fp: '', phase: 'connecting', perm: { input: false, clipboard: false, files: false }, host: 'the other device', ending: false, authMode: '', sentDevice: false, deviceId: '', noTrust: !!opts.noTrust };
+  const c = { id, abort, channel: null, hello: null, th: null, fp: '', phase: 'connecting', perm: permOf(null), host: 'the other device', ending: false, authMode: '', sentDevice: false, deviceId: '', noTrust: !!opts.noTrust };
   conn = c;
   // Bound "Finding device…": short when presence already says offline, else a little under the handshake's own 25 s.
   const wasOffline = online[id] === false;
@@ -171,6 +175,7 @@ async function connectTo(id, opts = {}) {
   if (entry && entry.trustedUntil !== null && !book.trustActive(entry.trustedUntil)) book.setTrusted(id, null);   // expired
   else if (!c.noTrust && au.device === true && entry && entry.pub && book.trustActive(entry.trustedUntil)) { trustedAuth(c); return; }
   c.support = opts.support && au.support ? opts.support : '';
+  c.ask = !!opts.ask && !!au.interactive;
   showAuth(opts.notice || '');
 }
 
@@ -316,6 +321,7 @@ function showForm(notice) {
   const c = conn, au = c.hello.auth || {};
   if (!au.password && !au.interactive && !au.support) { authView('fail', (notice ? notice + ' ' : '') + 'This device lets nobody in: it takes neither requests nor a password.'); return; }
   authView('form', notice || '');
+  if (c.ask) { c.ask = false; $('authReq').click(); return; }
   if (c.support) { $('authPw').value = c.support; c.support = ''; $('authForm').requestSubmit(); return; }
   if (au.password || au.support) { try { $('authPw').focus({ preventScroll: true }); } catch { /* ignore */ } }
 }
@@ -380,8 +386,7 @@ function onAuthMessage(m) {
   if (m.t === 'auth_ok') {
     if (c.phase !== 'authwait' || !isMatched(c)) return;       // nobody asked: a device must not let us in past the comparison
     c.ticket = ticketOf(m);
-    const p = m.perm && typeof m.perm === 'object' ? m.perm : {};
-    c.perm = { input: !!p.input, clipboard: !!p.clipboard, files: !!p.files };
+    c.perm = permOf(m.perm);
     if (typeof m.host === 'string' && m.host) c.host = m.host; else c.host = c.hello.name || c.host;
     const trusted = trustedOf(m);
     const old = book.findEntry(c.id);
@@ -393,9 +398,9 @@ function onAuthMessage(m) {
     if (c.sentDevice) patch.trustedUntil = trusted;
     book.upsert(c.id, patch);
     startSession();
-    const granted = ['input', 'clipboard', 'files'].filter((k) => c.perm[k]).map((k) => ({ input: 'control', clipboard: 'clipboard', files: 'files' }[k]));
+    const granted = ['input', 'clipboard', 'files', 'admin'].filter((k) => c.perm[k]).map((k) => ({ input: 'control', clipboard: 'clipboard', files: 'files', admin: 'administrator access' }[k]));
     if (c.authMode !== 'device' && trusted !== null && c.sentDevice) toast(c.host + ' lets this device in without asking, ' + fmtTrust(trusted), true);
-    else if (granted.length < 3) toast(c.perm.input ? 'You may use: ' + granted.join(', ') : 'You can watch, not control', true);
+    else if (!['input', 'clipboard', 'files'].every((k) => c.perm[k])) toast(c.perm.input ? 'You may use: ' + granted.join(', ') : 'You can watch, not control', true);
   } else if (m.t === 'auth_fail') {
     const r = m.reason;
     if (r === 'not_trusted') { onNotTrusted(c); return; }
@@ -526,22 +531,33 @@ function showReconnecting(text) {
 function startReconnect(c, lostMsg, restart = false) {
   c.phase = 'reconnecting';
   c.channel = null;
-  c.lostMsg = restart ? (c.host || 'The other device') + ' did not come back after the restart\n\n' : lostMsg;
+  adminHide(); renderTools();
+  const admin = c.restarting === 'admin', name = (c.host || 'The other device');
+  c.lostMsg = admin ? name + ' did not come back as a service\n\n' : restart ? name + ' did not come back after the restart\n\n' : lostMsg;
   c.resumeTry = 0;
   c.resumeCloses = 0;
   if (!restart) { c.lostMsg += info.cause() && ' ' + info.cause(); info.note('lost'); }
   viewer.suspend();
   files.reset();
-  showReconnecting(restart ? (c.host || 'The other device') + ' is restarting. MyDesk connects again when it is back. That can take a few minutes.'
-    : 'The connection to ' + (c.host || 'the other device') + ' is lost. Trying again');
+  showReconnecting(admin ? 'MyDesk on ' + name + ' starts again as a service. This session comes back by itself.'
+    : restart ? name + ' is restarting. MyDesk connects again when it is back. That can take a few minutes.'
+      : 'The connection to ' + name + ' is lost. Trying again');
   renderWho();
+  armDeadline(c);
+  scheduleResume(c, admin ? 6000 : restart ? RESTART_FIRST_MS : 0);
+}
+function armDeadline(c) {
   clearTimeout(c.resumeDeadlineTimer);
-  c.resumeDeadlineTimer = setTimeout(() => { if (conn === c && c.phase !== 'session') giveUpResume(c, ''); }, restart ? RESTART_TOTAL_MS : RESUME_TOTAL_MS);
-  scheduleResume(c, restart ? RESTART_FIRST_MS : 0);
+  c.parked = false;
+  c.resumeDeadlineTimer = setTimeout(() => {
+    if (conn !== c || c.phase === 'session') return;
+    if (document.hidden) c.parked = true; else giveUpResume(c, '');   // nobody is looking: rest, and go on when someone does
+  }, c.restarting ? RESTART_TOTAL_MS : RESUME_TOTAL_MS);
 }
 
 function scheduleResume(c, delay) {
   clearTimeout(c.resumeTimer);
+  if (c.parked) return;
   c.resumeTimer = setTimeout(() => { resumeAttempt(c); }, delay);
 }
 
@@ -619,13 +635,14 @@ function resumeSession(perm) {
 }
 
 // signInAgain replaces a lost session with a fresh connection (trusted device: no form).
+// After a switch to service mode nobody is trusted there any more: ask again.
 function signInAgain(c) {
   clearTimeout(c.resumeTimer);
   clearTimeout(c.resumeDeadlineTimer);
   closeAsk();                                    // a question about the old session
   showReconnecting('');
   viewer.reset();
-  connectTo(c.id);
+  connectTo(c.id, c.restarting === 'admin' ? { noTrust: true, ask: true } : {});
 }
 
 function giveUpResume(c, why) {
@@ -640,6 +657,18 @@ $('reconnCancel').addEventListener('click', () => {
 window.addEventListener('online', () => {
   const c = conn;
   if (c && c.phase === 'reconnecting' && !c.abort) { c.resumeTry = 0; scheduleResume(c, 0); }
+});
+// Back from another app or a phone call: try at once, with the full time again. An attempt from before is stuck: phones freeze hidden pages.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  const c = conn;
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (!c || (c.phase !== 'reconnecting' && c.phase !== 'resumewait')) return;
+  const first = c.restarting && !c.resumeTry && !c.parked;   // still shutting down
+  armDeadline(c);
+  if (c.phase !== 'reconnecting' || first) return;
+  c.resumeTry = 0;
+  if (!c.abort) scheduleResume(c, 0); else if (Date.now() - hiddenAt > 5000) c.abort.abort();
 });
 
 function sendJSON(o) {
@@ -668,6 +697,8 @@ function startSession() {
   const c = conn;
   c.phase = 'session';
   viewer.reset();
+  viewer.setDevice(c.id);
+  soundOn = viewer.remembered('sound', LS.get('sound', '1') === '1');
   info.reset();
   clip.reset();
   bindFiles(c);
@@ -685,26 +716,51 @@ function startSession() {
   viewer.focusStage();
   immersive = true;
   if (host) host.setImmersive(true, true);
+  keyBridge?.setSession?.(true, conn.host).catch(() => {});
+  keepAwake();
+  if (!keyBridge && !history.state?.session) history.pushState({ session: true }, '');   // never in the apps: theirs asks __mydeskBack
 }
+
+// The screen of this device stays on during a session (the Android app does that itself).
+let awake = null;
+async function keepAwake() {
+  if (awake || document.hidden || currentScreen !== 'app') return;
+  try {
+    const l = awake = await navigator.wakeLock.request('screen');
+    l.addEventListener('release', () => { if (awake === l) awake = null; });   // the browser takes it back when the page is hidden
+    if (currentScreen !== 'app') l.release();
+  } catch { /* not here, or the battery is low */ }
+}
+document.addEventListener('visibilitychange', keepAwake);
+
+// A browser's Back is the toolbar's, as in the Android app. It skips an entry made without a tap since the last one: then it asks.
+window.addEventListener('popstate', () => {
+  if (keyBridge || currentScreen !== 'app') return;
+  history.pushState({ session: true }, '');
+  window.__mydeskBack();
+});
+window.addEventListener('beforeunload', (e) => { if (!keyBridge && currentScreen === 'app' && viewer.coarse()) { e.preventDefault(); e.returnValue = true; } });
 
 function bindFiles(c) {
   files.reset();
   files.bind({
     sendJSON: (o) => sendJSON(o),
     sendChunk: (payload) => { if (c.channel && !c.channel.closed) c.channel.send(INNER_CHUNK, payload).catch(() => {}); },
-    buffered: () => (c.channel ? c.channel.bufferedAmount : 0),
   });
 }
 
 function applyPerm(perm, initial) {
   const c = conn;
   const prev = c.perm;
-  c.perm = { input: !!perm.input, clipboard: !!perm.clipboard, files: !!perm.files };
+  c.perm = permOf(perm);
+  if (c.perm.admin || !c.perm.input) adminHide();
   viewer.setPermInput(c.perm.input);
+  if ((prev.files && !c.perm.files) || (prev.clipboard && !c.perm.clipboard && c.caps?.clipfiles)) files.stopAll('Access was switched off there');   // the host has dropped them all, without a word
   renderBadge();
   if (!c.perm.clipboard && openPanel === 'clip') togglePanel('clip');
   if (!c.perm.files && openPanel === 'files') togglePanel('files');
-  if (!initial && (prev.input !== c.perm.input || prev.clipboard !== c.perm.clipboard || prev.files !== c.perm.files)) {
+  if (!initial && c.perm.admin && !prev.admin) toast('You have administrator access now', true);
+  else if (!initial && (prev.admin !== c.perm.admin || prev.input !== c.perm.input || prev.clipboard !== c.perm.clipboard || prev.files !== c.perm.files)) {
     toast('What you may use there has changed', true);
   }
   renderTools();
@@ -715,12 +771,44 @@ const NO_INPUT = {
   off: 'You can only watch: control is switched off on that phone. It is switched on there under Settings, Accessibility, MyDesk.',
   none: 'You can only watch: that phone has the MyDesk app without phone control.',
 };
+/** Why nothing can be controlled right now, or ''. */
+const noControl = () => (!conn.perm.input ? (conn.host || 'The other device') + ' lets you watch only.' : NO_INPUT[viewer.getNoInput()]
+  || (viewer.isUserViewOnly() ? 'You switched on “View only”. Switch it off to control that device.' : ''));
+function toggleViewOnly() {
+  if (!conn.perm.input) { toast(noControl()); return; }
+  viewer.setUserViewOnly(!viewer.isUserViewOnly());
+  renderBadge();
+  viewer.layout();
+  renderTools();
+}
 function renderBadge() {
   const no = conn.perm.input ? viewer.getNoInput() : '';
-  $('viewBadge').hidden = conn.perm.input && !no && !viewer.isUserViewOnly();
+  $('viewBadge').hidden = !viewer.isViewOnly();
   if (no && no !== conn.noInput) toast(NO_INPUT[no], true);
   conn.noInput = no;
 }
+
+// ---------------------------------------------------------------- administrator access
+// The host refused something that needs it, or answers our wish for it: its words, and the way to ask.
+let adminTimer = 0;
+const adminOffered = () => !!(conn?.caps?.admin && conn.perm.input && !conn.perm.admin);
+function adminNotice(text, waiting = false) {
+  clearTimeout(adminTimer);
+  $('adminTxt').textContent = text;
+  $('adminAsk').hidden = waiting || !adminOffered();
+  $('adminBar').hidden = false;
+  if (!waiting) adminTimer = setTimeout(adminHide, 10000);
+}
+function adminHide() { clearTimeout(adminTimer); $('adminBar').hidden = true; }
+async function askAdmin() {
+  if (!adminOffered()) return;
+  if (conn.caps.elevate && !await ask('Ask for administrator access?\n\nMyDesk on ' + conn.host + ' has to become a Windows service for that. The person there says yes to MyDesk and then to Windows. ' +
+    'This session then ends, MyDesk connects again by itself, and they accept you once more.', 'Ask them')) { viewer.focusStage(); return; }
+  if (adminOffered() && sendJSON({ t: 'askadmin' })) adminNotice('Waiting for the person at that PC. If a Windows prompt is open there, they have to answer it first.', true);
+  viewer.focusStage();   // the button goes: the keyboard belongs to the picture again
+}
+$('adminAsk').addEventListener('click', askAdmin);
+$('adminKey').addEventListener('click', askAdmin);
 
 let lastError = { text: '', at: 0 };
 /** The other device's error, not again for every key and mouse move that causes it. */
@@ -742,8 +830,11 @@ function onSessionMessage(m) {
     case 'clipnew': clip.changedThere(m.hidden === true); break;
     case 'sysinfo': renderSystem(m.items); break;
     case 'status': setBanner(typeof m.msg === 'string' ? m.msg : ''); break;
-    case 'error': conn.restarting = false; hostError(typeof m.msg === 'string' ? m.msg : 'Error'); break;   // e.g. the restart failed
+    case 'error':
+      if (m.admin === true && typeof m.msg === 'string') { adminNotice(m.msg); break; }
+      conn.restarting = false; hostError(typeof m.msg === 'string' ? m.msg : 'Error'); break;   // e.g. the restart failed
     case 'chat': if (typeof m.text === 'string') addChat(m.text.slice(0, 4000), false); break;
+    case 'elevating': conn.restarting = 'admin'; adminHide(); break;   // MyDesk there comes back as a service
     case 'perm': if (m.perm && typeof m.perm === 'object') applyPerm(m.perm, false); break;
     case 'privacy':
       if (!!m.on !== !!conn.privacy) toast(m.on ? 'Their screen is black now, and their keyboard and mouse are blocked' : 'Their screen, keyboard and mouse work again', true);
@@ -766,7 +857,8 @@ function onSessionMessage(m) {
 function onHello(m) {
   const c = conn;
   c.caps = {
-    privacy: m.privacy === true, draw: m.draw === true, sysinfo: m.sysinfo === true, switch: m.switch === true, res: m.res === true,
+    clipfiles: m.clipfiles === true,   // a Windows PC: without the clipboard right it drops every transfer
+    admin: m.admin === true || m.elevate === true, elevate: m.elevate === true, privacy: m.privacy === true, draw: m.draw === true, sysinfo: m.sysinfo === true, switch: m.switch === true, res: m.res === true,
     power: Array.isArray(m.power) ? m.power.filter((k) => k in POWER) : m.restart === true ? ['restart'] : [],
   };
   if (typeof m.host === 'string' && m.host) c.host = m.host;
@@ -774,6 +866,7 @@ function onHello(m) {
   onSoundCap(m.audio === true);
   if (Array.isArray(m.macs) && m.macs.length) book.upsert(c.id, { macs: m.macs });   // to wake it later
   viewer.handleHello(m);                 // renders the tools
+  if (openPanel === 'power') renderPower();
   renderBadge();
   if (viewer.coarse() && !c.hinted) {              // how the pad works, in the first three sessions
     c.hinted = true;
@@ -838,6 +931,7 @@ $('infoOn').checked = lineOn;
 $('infoOn').addEventListener('change', () => { lineOn = $('infoOn').checked; LS.set('infoline', lineOn ? '1' : ''); showLine(); });
 viewer.setSender((o) => sendJSON(o), () => (conn && conn.channel ? conn.channel.bufferedAmount : 0));
 clip.bind({ send: (o) => sendJSON(o), perm: () => (conn && conn.phase === 'session' ? conn.perm : {}), host: () => (conn && conn.host) || 'the remote device' });
+$('xfers').addEventListener('click', () => { if (document.activeElement === document.body) viewer.focusStage(); });   // its button may be gone, and the keyboard with it
 clip.initDrop($('app'), () => showTool('files'));
 $('clipAuto').checked = clip.enabled();
 $('clipAuto').addEventListener('change', () => { clip.setEnabled($('clipAuto').checked); renderTools(); });
@@ -874,7 +968,7 @@ $('bar').addEventListener('pointerenter', () => clearTimeout(barTimer));
 $('bar').addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && shell.classList.contains('open')) barSoon(false, 600); });
 $('stage').addEventListener('focus', () => { if (stageSheet.hidden) openBar(false); });      // the keyboard is back at the picture
 $('stage').addEventListener('pointerdown', () => { if (shell.classList.contains('open') && stageSheet.hidden) openBar(false); }, true);
-$('armedOff').addEventListener('click', viewer.cancelPending);
+$('armedOff').addEventListener('click', () => { viewer.cancelPending(); if (openPanel === 'draw') togglePanel('draw'); });
 $('sheetClose').addEventListener('click', () => { if (autoKeys && viewer.kbdFocused()) viewer.toggleKeyboard(); else closeSheet(); });
 $('sheetClose').appendChild(icon('close'));
 $('panelBack').addEventListener('click', () => { if (openPanel) togglePanel(openPanel); });
@@ -934,13 +1028,24 @@ async function setAppFull(on) {
   renderTools();
 }
 const isFullscreen = () => appFull || !!(document.fullscreenElement || document.webkitFullscreenElement);
+// With Ctrl+Alt+Shift, listed in the Keys panel. Neither the press nor the release goes to the other device.
+const step = (d) => { const n = viewer.stepMonitor(d); toast(n ? 'Monitor ' + n : 'That device has only one monitor.', true); };
+const SHORTCUTS = {
+  f11: toggleFullscreen,
+  f12: () => { viewer.releaseHeld(); openBar(shell.classList.contains('float')); fab.focus(); },       // the way from the picture to the tools without a mouse
+  i: toggleViewOnly, p: takePicture,
+  s: () => { if (!conn.audioCap) toast('That device sends no sound.'); else { toggleSound(); toast(soundOn ? 'Sound on' : 'Sound off', true); } },
+  arrowright: () => step(1), arrowdown: () => step(1), arrowleft: () => step(-1), arrowup: () => step(-1),
+};
+const keptKeys = new Set();
 document.addEventListener('keydown', (e) => {
-  if ((e.key !== 'F11' && e.key !== 'F12') || !e.ctrlKey || !e.altKey || !e.shiftKey || conn?.phase !== 'session') return;
+  const run = conn?.phase === 'session' && SHORTCUTS[viewer.shortcutOf(e)];
+  if (!run) { keptKeys.delete(e.code); return; }          // its release may have gone to another window
   e.preventDefault(); e.stopPropagation();
-  if (e.repeat) return;
-  if (e.key === 'F11') toggleFullscreen();
-  else { viewer.releaseHeld(); openBar(shell.classList.contains('float')); fab.focus(); }       // the way from the picture to the tools without a mouse
+  keptKeys.add(e.code);
+  if (!e.repeat) run();
 }, true);
+document.addEventListener('keyup', (e) => { if (keptKeys.delete(e.code)) { e.preventDefault(); e.stopPropagation(); } }, true);
 function toggleFullscreen() {
   if (appWindow()) { setAppFull(!appFull); return; }
   const d = document.documentElement;
@@ -956,7 +1061,8 @@ const INPUT_MODES = [
   ['touch', 'Touch', 'Tap where you want to click. Hold and lift: right-click. Hold and move: drag.'],
   ['trackpad', 'Trackpad', 'Slide to move the pointer, tap to click. Tap, then slide at once: drag.'],
 ];
-function renderInput() { viewer.choiceList($('inputRow'), INPUT_MODES, viewer.getMode(), (m) => { viewer.setMode(m); renderInput(); renderTools(); }); }
+const PHONE_TOUCH = 'Tap and swipe as if you held that phone. Hold and lift: long press.';
+function renderInput() { viewer.choiceList($('inputRow'), INPUT_MODES.map((m) => (viewer.isPhone() && m[0] === 'touch' ? [m[0], m[1], PHONE_TOUCH] : m)), viewer.getMode(), (m) => { viewer.setMode(m); renderInput(); renderTools(); }); }
 
 // Rotation of this phone's screen, whatever its own auto-rotate setting says. The Android app does it natively;
 // a mobile browser only in fullscreen, and some not at all.
@@ -989,10 +1095,12 @@ function renderRotation() { viewer.choiceList($('rotateRow'), ROTATIONS, rotatio
 
 /** What the next tap or key will do, when it isn't the usual thing: shown on the picture. */
 function renderArmed() {
-  const mods = viewer.heldMods(), long = viewer.isLongHeld();
-  const text = long ? 'Lift: right-click. Move: drag' : viewer.isRightNext() ? 'Next tap: right-click' : mods ? mods + ' + your next key or tap' : '';
+  const mods = viewer.heldMods(), long = viewer.isLongHeld(), right = viewer.isPhone() ? 'long press' : 'right-click';
+  const draws = viewer.isDrawing() && (stageSheet.hidden || openPanel !== 'draw');   // the open panel says it too
+  const text = long ? 'Lift: ' + right + (viewer.isPhone() ? '' : '. Move: drag') : draws ? 'Drawing on their screen' : viewer.isRightNext() ? 'Next tap: ' + right : mods ? mods + ' + your next key or tap' : '';
   $('armed').hidden = !text;
   $('armedOff').hidden = long;
+  $('armedOff').textContent = draws ? 'Stop' : 'Cancel';
   if ($('armedTxt').textContent !== text) $('armedTxt').textContent = text;
 }
 
@@ -1015,15 +1123,21 @@ function swap(live, nodes) {
 function renderTools() {
   if (!conn || conn.phase !== 'session') { $('armed').hidden = true; return; }
   renderArmed();
+  $('adminRow').hidden = !adminOffered();
   const perm = conn.perm, caps = conn.caps || {}, all = new Map();
   let group = '';
   // on: true/false for something that is switched on or off, null for a button that just does something.
-  // sub: the current state, never what a tap would change it to.
-  const add = (pic, label, on, fn, { sub = on === null ? '' : on ? 'On' : 'Off', badge = 0 } = {}) => all.set(pic, { pic, label, on, fn, sub, badge, group });
+  // sub: the current state, never what a tap would change it to. off(): why it can't be used now, or '': shown grey, and a tap says why.
+  const add = (pic, label, on, fn, { sub = on === null ? '' : on ? 'On' : 'Off', badge = 0, off = () => '', offSub = 'Not allowed' } = {}) => {
+    const no = !!off();
+    all.set(pic, { pic, label, on: no ? null : on, no, fn: () => { const why = off(); if (why) toast(why, true); else fn(); }, sub: no ? offSub : sub, badge, group });
+  };
   const panel = (pic, label, name, opts) => { add(pic, label, null, () => pressTool(name), opts); all.get(pic).panel = name; };
 
   group = 'Do together';
-  if (perm.files) panel('files', 'Files', 'files');
+  const control = { off: noControl, offSub: perm.input ? viewer.isUserViewOnly() ? 'View only' : 'Not possible' : 'Not allowed' };
+  const refused = (what, ok) => ({ off: () => (conn.perm[ok] ? '' : (conn.host || 'The other device') + ' does not share its ' + what + ' in this session.') });
+  panel('files', 'Files', 'files', refused('files', 'files'));
   panel('chat', 'Chat', 'chat', { badge: unread });
   if (perm.clipboard) panel('clip', 'Clipboard', 'clip', { sub: clip.enabled() ? 'Shared' : 'By hand' });
   if (perm.input && caps.draw) add('draw', 'Draw', viewer.isDrawing(), toggleDrawing);
@@ -1045,7 +1159,7 @@ function renderTools() {
   group = 'That device';
   panel('info', 'Connection', 'info', { sub: info.label() });
   if (caps.sysinfo) panel('system', 'System', 'system');
-  if (perm.input) panel('power', 'Power', 'power');
+  panel('power', 'Power', 'power', control);
   if (perm.input && caps.privacy) add('privacy', 'Black screen', !!conn.privacy, () => sendJSON({ t: 'privacy', on: !conn.privacy }));
   if (caps.switch && host) add('swap', 'Switch sides', null, switchSides);
 
@@ -1059,7 +1173,7 @@ function renderTools() {
       add('rightclick', 'Right-click', right, () => { viewer.setRightNext(!viewer.isRightNext()); if (viewer.isRightNext()) closeSheet(); }, { sub: right ? 'Next tap' : '' });
       panel(touch ? 'touch' : 'trackpad', 'Input', 'input', { sub: touch ? 'Touch' : 'Trackpad' });
     }
-    add('eye', 'View only', viewer.isUserViewOnly(), () => { viewer.setUserViewOnly(!viewer.isUserViewOnly()); renderBadge(); viewer.layout(); renderTools(); });
+    add('eye', 'View only', viewer.isUserViewOnly(), toggleViewOnly);
   }
 
   const shown = !stageSheet.hidden;
@@ -1067,6 +1181,7 @@ function renderTools() {
     const text = el('span', { text: t.label });
     if (t.sub) text.appendChild(el('small', { text: t.sub }));
     const b = el('button', { type: 'button', class: 'tool', 'data-tool': t.pic }, [icon(t.pic), text]);
+    if (t.no) b.setAttribute('aria-disabled', 'true');
     if (t.on !== null) b.setAttribute('aria-pressed', String(!!t.on));
     if (t.panel) b.setAttribute('aria-expanded', String(shown && openPanel === t.panel));
     if (t.badge) b.appendChild(el('i', { class: 'bdg', text: String(t.badge) }));
@@ -1111,7 +1226,7 @@ viewer.DRAW_COLORS.forEach((name, i) => {
   $('drawRow').appendChild(b);
 });
 $('drawClear').addEventListener('click', () => viewer.clearDrawing());
-$('drawDone').addEventListener('click', () => { if (viewer.isDrawing()) toggleDrawing(); });
+$('drawDone').addEventListener('click', () => { viewer.setDrawing(false); togglePanel('draw'); });
 
 const POWER = {
   lock: { label: 'Lock', ask: (h) => 'Lock ' + h + '?' },
@@ -1123,7 +1238,7 @@ function renderPower() {
   const row = $('powerRow');
   row.textContent = '';
   for (const kind of ['lock', 'signout', 'restart', 'shutdown']) {
-    if (kind !== 'lock' && !conn.caps.power.includes(kind)) continue;
+    if (kind !== 'lock' && !conn.caps?.power.includes(kind)) continue;
     const b = el('button', { type: 'button', class: 'btn' + (kind === 'shutdown' ? ' danger' : ''), text: POWER[kind].label });
     b.addEventListener('click', async () => {
       const c = conn;
@@ -1137,7 +1252,7 @@ function renderPower() {
     });
     row.appendChild(b);
   }
-  $('powerNote').hidden = conn.caps.power.length > 0;
+  $('powerNote').hidden = conn.caps?.power.length > 0 || viewer.isPhone();
 }
 
 function renderSystem(items) {
@@ -1228,7 +1343,7 @@ function soundState() {
 function toggleSound() {
   if (soundStuck()) { playSound(); return; }
   soundOn = !soundOn;
-  LS.set('sound', soundOn ? 1 : 0);
+  viewer.remember('sound', soundOn);
   applySound();
   renderTools();
 }
@@ -1246,6 +1361,15 @@ function pickMime(sound) {   // VP8 first: a phone encodes VP9 so slowly that a 
     try { if (MediaRecorder.isTypeSupported(m)) return m; } catch { /* ignore */ }
   }
   return '';
+}
+function fileName(id, ext) {
+  const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+  return 'MyDesk-' + id + '-' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds()) + '.' + ext;
+}
+function takePicture() {
+  const name = fileName(conn.id, 'png');
+  viewer.paintVideo();
+  viewer.canvas.toBlob((b) => { if (!b) toast('Couldn’t save the picture'); else if (!saveBlob(b, name)) toast('Picture of that screen saved', true); });
 }
 function toggleRecording() { if (recorder) stopRecording(); else startRecording(); }
 function startRecording() {
@@ -1265,9 +1389,7 @@ function startRecording() {
       if (!chunks.length) { toast('Nothing was recorded'); return; }
       const type = rec.mimeType || recMime || 'video/webm';
       const ext = type.startsWith('video/mp4') ? 'mp4' : 'webm';
-      const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
-      const ts = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
-      if (!saveBlob(new Blob(chunks, { type }), 'MyDesk-' + id + '-' + ts + '.' + ext)) toast('Recording saved', true);
+      if (!saveBlob(new Blob(chunks, { type }), fileName(id, ext))) toast('Recording saved', true);
     };
     rec.start(1000);
     recorder = rec;
@@ -1288,18 +1410,18 @@ function stopRecording() {
 }
 
 // ---------------------------------------------------------------- buttons on the picture that can be moved
-/** Lets the user drag node over the picture; its place is remembered under key. m: the least distance to the edges.
+/** Lets the user drag node over the picture; its place is remembered under key. m(): the least distance to the edges.
  *  Returns the function that puts it there again after its own size changed. */
 function movable(node, key, pos, m, onClick) {   // pos: 0..1 of the room it can move in, so it keeps its place when the phone turns or the keyboard opens
   try { const p = JSON.parse(LS.get(key, 'null')); if (p && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) pos = p; } catch { /* ignore */ }
   const room = () => {
     const a = $('stage');                          // the picture's part: not under the bars
-    return { w: Math.max(1, (a.clientWidth || window.innerWidth) - (node.offsetWidth || 48) - 2 * m), h: Math.max(1, (a.clientHeight || window.innerHeight) - (node.offsetHeight || 48) - 2 * m) };
+    return { w: Math.max(1, (a.clientWidth || window.innerWidth) - (node.offsetWidth || 48) - 2 * m()), h: Math.max(1, (a.clientHeight || window.innerHeight) - (node.offsetHeight || 48) - 2 * m()) };
   };
   const place = () => {
     const r = room();
-    node.style.left = $('stage').offsetLeft + m + pos.x * r.w + 'px';
-    node.style.top = $('stage').offsetTop + m + pos.y * r.h + 'px';
+    node.style.left = $('stage').offsetLeft + m() + pos.x * r.w + 'px';
+    node.style.top = $('stage').offsetTop + m() + pos.y * r.h + 'px';
   };
   let sx = 0, sy = 0, from = pos, dragging = false, pid = -1;
   node.addEventListener('pointerdown', (e) => {
@@ -1330,8 +1452,8 @@ function movable(node, key, pos, m, onClick) {   // pos: 0..1 of the room it can
   place();
   return place;
 }
-movable($('mark'), 'mark', { x: 0.5, y: 0 }, 8, (e) => { openBar(true); if (!e.detail) fab.focus(); });       // pressed with the keyboard: it goes on in the bar
-const placeLine = movable($('infoLine'), 'infopos', { x: 0, y: 1 }, 8);
+movable($('mark'), 'mark', { x: 0.5, y: 0 }, () => 8, (e) => { openBar(true); if (!e.detail) fab.focus(); });       // pressed with the keyboard: it goes on in the bar
+const placeLine = movable($('infoLine'), 'infopos', { x: 0, y: 1 }, () => 8 + viewer.getCorner());
 
 // ---------------------------------------------------------------- home screen
 const idInput = $('remoteId');
@@ -1493,6 +1615,7 @@ function deviceMenu(id) {
       if (!await ask('Remove ' + name + '?\n\nIts saved key, and the key that lets this device in there without a password, are forgotten too.', 'Remove', true)) return;
       book.removeEntry(id);
       devicekey.forget(id);
+      viewer.forgetDevice(id);
       renderHome();
     }, 'danger'));
   $('menuDlg').showModal();
@@ -1735,7 +1858,8 @@ detectBridge().then((bridge) => {
   if (!bridge) return;
   keyBridge = bridge;
   clip.setNative(bridge.clip);
-  setSaver(bridge.saveFile);
+  setSaver(bridge.saveFile, bridge.openFile);
+  if (bridge.corners) viewer.setCorners(bridge.corners);
   const sessionsTab = document.querySelector('.tab[data-tab="sessions"]');
   host = initHost(bridge, {
     onSwitch: (id, code) => connectTo(id, { support: code }),

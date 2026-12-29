@@ -142,8 +142,12 @@ func (s *server) newSupportCode() error {
 			s.support.asking = false
 			s.support.mu.Unlock()
 		}()
-		if messageBoxAsk("MyDesk - support code", "Create a code that lets one person control this PC once?\n\n"+
-			"Only do this if you asked someone you trust for help. The code works for 10 minutes.", supportPromptFor) != askYes || len(s.listSessions()) > 0 {
+		button, err := 0, error(nil)
+		plainPrompt(func() { button, _, _, err = supportDialog.show(supportPromptFor) })
+		if err != nil {
+			s.logf("support code: %v", err)
+		}
+		if button != tpAllow || len(s.listSessions()) > 0 {
 			return
 		}
 		if _, err := op("support", "", 0); err != nil { // the code comes back as its own message (serveHelperConn)

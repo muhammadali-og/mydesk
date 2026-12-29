@@ -3,7 +3,7 @@
 ; Expects ..\dist\mydesk.exe (the GUI build, see scripts\build.ps1).
 
 #define AppName "MyDesk"
-#define AppVersion "3.6.0"
+#define AppVersion "3.7.0"
 #define AppExe "mydesk.exe"
 
 [Setup]
@@ -38,7 +38,7 @@ CloseApplications=no
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 Name: "autostart"; Description: "Start MyDesk with &Windows (minimized in the tray)"; GroupDescription: "Options:"
 Name: "firewall"; Description: "Allow MyDesk through the Windows &Firewall (needed for direct peer-to-peer connections)"; GroupDescription: "Options:"
-Name: "service"; Description: "Install as Windows &service (control the lock screen and UAC prompts)"; GroupDescription: "Options:"; Flags: unchecked
+Name: "service"; Description: "&Reach this PC when nobody is at it: also at the lock screen and after a restart (runs as a Windows service)"; GroupDescription: "Options:"; Flags: unchecked
 
 [Files]
 Source: "..\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -48,9 +48,9 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
-; Start with Windows: the app creates a logon task for the installing user, the same
-; thing its own "Start with Windows" switch does (it no longer uses the HKCU Run key)
-Filename: "{app}\{#AppExe}"; Parameters: "-autostart on"; Flags: runhidden waituntilterminated runasoriginaluser; \
+; Start with Windows: an entry in the installing user's list of startup apps, the same
+; thing the app's own "Start with Windows" switch does
+Filename: "{app}\{#AppExe}"; Parameters: "-autostart keep"; Flags: runhidden waituntilterminated runasoriginaluser; \
     Tasks: autostart; StatusMsg: "Setting up Start with Windows..."
 ; firewall rule for direct P2P (inbound UDP/TCP for the program, any profile)
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"" program=""{app}\{#AppExe}"""; \
@@ -65,7 +65,7 @@ Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait pos
 
 [UninstallRun]
 Filename: "{app}\{#AppExe}"; Parameters: "-service uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveService"
-Filename: "{app}\{#AppExe}"; Parameters: "-autostart off"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutostart"
+Filename: "{app}\{#AppExe}"; Parameters: "-autostart remove"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutostart"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden waituntilterminated; RunOnceId: "KillApp"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"" program=""{app}\{#AppExe}"""; \
     Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewall"
@@ -119,9 +119,12 @@ begin
 end;
 
 // User data (ID, password, address book) is kept on purpose; only startup entries go.
-// (-autostart off above removes the logon task; this catches a Run entry left by old versions.)
+// (-autostart remove above does it for the user who uninstalls; this is the same for an elevated uninstall.)
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
+  begin
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#AppName}');
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', '{#AppName}');
+  end;
 end;

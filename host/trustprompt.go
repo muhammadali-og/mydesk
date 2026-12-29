@@ -54,6 +54,7 @@ var (
 const (
 	trustPromptTitle  = "MyDesk - incoming connection"
 	trustPromptFooter = "A trusted device connects later without anyone accepting, even at the sign-in screen. Only trust your own devices."
+	adminCheckText    = "Also give administrator access (Windows' own prompts, programs run as administrator)"
 	trustAlwaysText   = "Trust this device with no expiry?\n\n" +
 		"It will connect without anyone accepting, even at the sign-in screen, until you remove it in MyDesk."
 )
@@ -65,9 +66,63 @@ func trustPromptTexts(name, ip, deviceID string, left time.Duration) (instructio
 	if addr := promptAddr(ip); addr != "" {
 		content = "Address: " + addr + "\n"
 	}
-	secs := int((left + time.Second - 1) / time.Second)
-	content += "Device ID " + formatID(deviceID) + "\n\n" + fmt.Sprintf("Rejecting automatically in %d s.", max(secs, 0))
-	return instruction, content
+	if deviceID != "" {
+		content += "Device ID " + formatID(deviceID) + "\n"
+	}
+	return instruction, content + "\n" + fmt.Sprintf("Rejecting automatically in %d s.", secondsLeft(left))
+}
+
+func secondsLeft(left time.Duration) int { return max(int((left+time.Second-1)/time.Second), 0) }
+
+// taskDialog is one prompt of MyDesk itself (shown by trustprompt_windows.go).
+// Its last button is the default one and what the timeout presses.
+type taskDialog struct {
+	title, instruction, footer string
+	content                    func(left time.Duration) string
+	buttons, radios            []tpChoice
+	check                      string      // a box to tick, off at first; "" = none
+	gone                       func() bool // nobody waits for the answer any more; nil = never
+}
+
+var allowOrDeny = []tpChoice{{tpAllow, "Allow"}, {tpReject, "Deny"}}
+
+var supportDialog = &taskDialog{title: "MyDesk - support code", instruction: "Create a code that lets one person control this PC once?",
+	content: func(time.Duration) string {
+		return "Only do this if you asked someone you trust for help. The code works for 10 minutes."
+	},
+	buttons: []tpChoice{{tpAllow, "Create the code"}, {tpReject, "Cancel"}}}
+
+// incomingDialog is the prompt for a new connection. trust: offer to trust
+// its device; admin: offer administrator access.
+func incomingDialog(name, ip, deviceID string, trust, admin bool) *taskDialog {
+	instruction, _ := trustPromptTexts(name, ip, deviceID, 0)
+	d := &taskDialog{title: trustPromptTitle, instruction: instruction, buttons: trustPromptButtons,
+		content: func(left time.Duration) string {
+			_, c := trustPromptTexts(name, ip, deviceID, left)
+			return c
+		}}
+	if trust {
+		d.radios, d.footer = trustPromptRadios, trustPromptFooter
+	}
+	if admin {
+		d.check = adminCheckText
+	}
+	return d
+}
+
+// adminDialog asks for administrator access for a running session; install:
+// that needs MyDesk as a Windows service first.
+func adminDialog(who string, install bool) *taskDialog {
+	text := "Until this session ends they can answer Windows' own prompts and use programs that run as administrator."
+	if install {
+		text = "For that, MyDesk is installed as a Windows service, and stays one until you switch it off in Settings. Windows asks you about it next.\n\n" +
+			"Every session ends and this device connects again: you are asked once more then. This PC's MyDesk password and trusted devices are removed."
+	}
+	return &taskDialog{title: "MyDesk - administrator access", instruction: "Give " + who + " administrator access?",
+		footer: "Only allow it if you know this person.", buttons: allowOrDeny,
+		content: func(left time.Duration) string {
+			return text + "\n\n" + fmt.Sprintf("Denying automatically in %d s.", secondsLeft(left))
+		}}
 }
 
 // trustDialogAnswer maps the closed prompt (button pressed, radio button

@@ -4,6 +4,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.NetworkInterface
+import kotlin.math.hypot
 
 /** Viewers' pointer drawings (PROTOCOL_V2 B4a "draw"), in 0..1 screen coordinates, each session's own. */
 class DrawBoard(private val clock: () -> Long = { System.nanoTime() / 1_000_000L }) {
@@ -50,6 +51,28 @@ class DrawBoard(private val clock: () -> Long = { System.nanoTime() / 1_000_000L
         const val MAX_STROKES = 200
         const val MAX_POINTS = 4000
         const val MAX_PER_MESSAGE = 64
+    }
+}
+
+/** Wheel steps that wait to become a swipe, in pixels of the screen: many small steps are one swipe. Not thread-safe. */
+class OwedScroll {
+    private var x = 0f
+    private var y = 0f
+
+    fun add(dx: Float, dy: Float, w: Float, h: Float) {
+        if (!dx.isFinite() || !dy.isFinite()) return
+        x = (x + dx * w * NOTCH).coerceIn(-w * MAX, w * MAX)
+        y = (y + dy * h * NOTCH).coerceIn(-h * MAX, h * MAX)
+    }
+
+    /** Everything owed, or null while it is less than [min]: Android would take so short a swipe for a tap. */
+    fun take(min: Float): Pair<Float, Float>? = if (hypot(x, y) < min) null else (x to y).also { clear() }
+
+    fun clear() { x = 0f; y = 0f }
+
+    private companion object {
+        const val NOTCH = 0.12f // of the screen, for one step of a wheel
+        const val MAX = 0.6f
     }
 }
 

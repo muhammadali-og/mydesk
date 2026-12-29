@@ -1,13 +1,15 @@
 // Clipboard between this device and the remote one: Ctrl+V sends what was copied here, Ctrl+C there
 // brings it back. Also dropping files on the session. docs/PROTOCOL_V2.md B4a "clipboard", "upload".
-import { $, el, LS, toast, fmtSize, saveBlob } from './util.js';
+import { $, el, LS, toast, fmtSize, savesInParts } from './util.js';
 import * as files from './files.js';
 
 const COPY_WAIT_MS = 300;              // the remote program needs a moment to fill its clipboard
 const NEWS_WAIT_MS = 1500;             // no news by then: that Ctrl+C copied nothing
 const ANSWER_MS = 5000;                // a later answer must not replace this device's clipboard
+const LIST_MS = 30000;                 // ... but listing a big folder there takes its time
 const MAX_AUTO_PICTURE = 32 * 1024 * 1024;
-const MAX_AUTO_FILES = 20 * 1024 * 1024;   // more than this only travels when asked for
+const MAX_AUTO_FILES = 20 * 1024 * 1024;   // more than this only goes there when asked for
+const MAX_AUTO_FETCH = 100 * 1024 * 1024;  // ... and only comes here when asked for
 const MAX_FILES = 2000;                // as clipMaxFiles in host/clipfiles.go
 const NO_FOLDERS = 'Folders can\u2019t be sent to this device. Zip them first.';
 const TOO_MANY = 'That is more than ' + MAX_FILES + ' files. Zip them first.';
@@ -18,13 +20,17 @@ let life = 0;                          // counts up with every connection: what 
 let caps = { files: false, downloads: false, folders: false, news: false };
 let lastLocal = null;                  // what this device's clipboard held when both sides were last equal
 let seenSeq = null;                    // the apps: this device's clipboard when we last looked at it
-let sending = null;                    // { sig, done } while files of a copy are on their way there
+let sending = null;                    // { sig, done, job } while files of a copy are on their way there
 let remoteNewer = false;               // something was copied there since: don't overwrite it
 let missed = false;                    // ... while this window was in the background
 let blurredAt = 0;
+let answers = 0;                       // counts up with every answer to them
 let asks = [];                         // the "clipget"s still to be answered, in order: { byUser, at }
 let copyTimer = 0, before = false;     // before: remoteNewer until the Ctrl+C that may turn out to have copied nothing
-let bringing = 0;                      // counts up: a newer copy there makes the one being fetched worthless
+let taking = null;                     // { sig, job, again, asked, seq } while files are fetched from there. again: starts over after a lost connection;
+                                       // asked: by the user, with a button; seq: this device's clipboard when it began
+let retry = null;                      // the taking that the lost connection ended: it starts again when it is back
+let offered = null;                    // { sig, card }: the card that asks before a big copy
 
 export const enabled = () => LS.get('clipsync', '1') === '1';
 export function setEnabled(on) { LS.set('clipsync', on ? 1 : 0); }
@@ -34,13 +40,23 @@ export function bind(x) { io = x; }
 export function setNative(n) { native = n || null; }
 /** The same session on a new connection: transfers are gone, what we know about both clipboards still holds. */
 export function resumed() {
-  life++; bringing++;
-  sending = null; asks = [];
+  life++;
+  if (taking) { if (taking.again) lost(taking); else taking.job.finish(files.LOST, false); }
+  taking = null; sending = null; asks = [];
   stopCopyTimer();
+  if ((retry || (offered && !offered.card.gone)) && io.perm().clipboard) ask(false);   // the new connection knows no numbers yet
+}
+/** shortcut: it starts again at the first file; keep what has arrived if big copies over bad lines matter. */
+function lost(t) {
+  retry = t;
+  t.job.finish('The connection was lost. The copy starts again when it is back.', false);
 }
 function stopCopyTimer() { clearTimeout(copyTimer); copyTimer = 0; }
 export function reset() {
+  if (taking) taking.job.finish(files.LOST, false);
+  taking = null; retry = null; offered = null;
   resumed();
+  $('xfers').textContent = '';
   caps = { files: false, downloads: false, folders: false, news: false };
   lastLocal = null; seenSeq = null; remoteNewer = false; missed = false;
   $('dropZone').hidden = true;
@@ -62,6 +78,7 @@ export function signature(text, list) {
 export function shouldSend(sig, last, newerThere) { return !newerThere && sig !== 'text:' && sig !== last; }
 
 const count = (list) => (list.length === 1 ? list[0].name : list.length + ' files');
+const listSig = (items) => signature('', items.map((f) => ({ name: f.name, sub: f.sub, size: f.size, lastModified: f.mod })));
 const total = (list) => list.reduce((n, f) => n + (Number(f.size) || 0), 0);
 
 async function walk(entry, sub, out) {
@@ -81,33 +98,35 @@ async function walk(entry, sub, out) {
 }
 
 /** The files of a paste or drop, those inside folders too. Reads dt before it first waits: afterwards dt is empty. */
-export async function collect(dt, folders) {
+export async function collect(dt, folders, say = toast) {
   const plain = Array.from(dt.files || []);
   const entries = Array.from(dt.items || []).filter((i) => i.kind === 'file').map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null));
   if (!entries.some((e) => e && e.isDirectory)) return plain;
-  if (!folders) { toast(NO_FOLDERS); return plain.filter((_, i) => !(entries[i] && entries[i].isDirectory)); }
+  if (!folders) { say(NO_FOLDERS); return plain.filter((_, i) => !(entries[i] && entries[i].isDirectory)); }
   const out = [];
   for (const e of entries) if (e) await walk(e, '', out);
-  if (!out.length) toast('That folder is empty');
+  if (!out.length) say('That folder is empty');
   return out;
 }
 
-/** load: reads the files first (null: no longer wanted). Resolves to true when all of them arrived. */
-async function sendFiles(list, sig, load = async () => list) {
-  toast('Copying ' + count(list) + ' to ' + io.host() + '\u2026', true);
-  const my = life;
-  const done = load().then((l) => !!l && my === life && files.uploadAll('@clipboard', l)).catch(() => false);
-  sending = { sig, done };
-  const ok = await done;
-  if (sending && sending.done === done) sending = null;
+/** Resolves to true when all of them arrived. */
+async function sendFiles(list, sig) {
+  const my = life, job = files.startJob('Copying ' + count(list) + ' to ' + io.host(), list);
+  const me = sending = { sig, job, done: files.uploadAll('@clipboard', list, job, 'Copied to ' + io.host()).catch(() => false) };
+  const ok = await me.done;
+  if (sending === me) sending = null;
   if (ok) lastLocal = sig;
+  if (native && my === life && document.hasFocus()) pushLocal().catch(() => { /* the clipboard is busy */ });   // it waited for this one
   return ok;
 }
 
-/** For a paste that waits for files: false, and why, when they didn't arrive. */
-async function arrived(done) {
-  const my = life, ok = await done;
-  if (!ok && my === life) toast('Not pasted: the files didn\u2019t reach ' + io.host());
+/** For a paste that waits for the files being sent: false when it must not go out, and why when they didn't arrive. */
+async function arrived() {
+  const my = life, { done, job } = sending;
+  if (sending.pasting) return false;                     // Ctrl+V again out of impatience: the first one pastes it
+  sending.pasting = true;
+  const ok = await done;
+  if (!ok && my === life && !job.cancelled) toast('Not pasted: the files didn\u2019t reach ' + io.host());
   return ok;
 }
 function noFiles() {
@@ -126,21 +145,31 @@ export async function beforePaste(dt) {
     if (!native) return;
     try { return await pushLocal(true); } catch { toast('Not pasted: this device\u2019s clipboard can\u2019t be read right now'); return false; }
   }
+  if (remoteNewer && !native) return;
+  const my = life, text = dt.getData('text/plain') || '', some = !!dt.files && dt.files.length > 0, may = caps.files && io.perm().files, said = [];
+  const read = some && may ? collect(dt, caps.folders, (m) => said.push(m)) : Promise.resolve([]);   // now: dt is empty after the first wait
+  read.catch(() => {});
+  let sig = signature(text, []), list = [];
+  if (native && (some || text)) try {
+    const n = await native.seq();
+    if (my !== life) return false;
+    if (seenSeq !== null && n !== seenSeq) { remoteNewer = false; missed = false; }   // copied here without leaving the window (Win+Shift+S)
+    seenSeq = n; sig = 'seq:' + n;
+  } catch { /* compare the content then */ }
   if (remoteNewer) return;
-  const my = life, text = dt.getData('text/plain') || '';
-  let list = [];
-  if (dt.files && dt.files.length) {
-    if (caps.files && io.perm().files) {
-      try { list = await collect(dt, caps.folders); } catch (e) { toast(e.message || 'Can\u2019t read those files'); return false; }
+  if (some) {
+    if (may) {
+      try { list = await read; } catch (e) { toast(e.message || 'Can\u2019t read those files'); return false; }
+      said.forEach((m) => toast(m));
       if (!list.length && !text) return false;           // collect() has said why
+      if (list.length > MAX_FILES) { toast(TOO_MANY); return false; }   // else the host says so after 2000 of them
     } else if (!text) return noFiles();
   }
-  let sig = signature(list.length ? '' : text, list);
-  if (native && sig !== 'text:') try { const n = await native.seq(); if (my === life) seenSeq = n; sig = 'seq:' + n; } catch { /* compare the content then */ }
+  if (list.length && !sig.startsWith('seq:')) sig = signature('', list);
   if (my !== life) return false;
-  if (sending && sending.sig === sig) return arrived(sending.done);
+  if (sending && sending.sig === sig && !sending.job.ended) return arrived();
   if (!shouldSend(sig, lastLocal, remoteNewer)) return;
-  if (list.length) return arrived(sendFiles(list, sig));
+  if (list.length) { sendFiles(list, sig); return arrived(); }
   if (io.send({ t: 'clipset', text })) lastLocal = sig;
 }
 
@@ -150,34 +179,33 @@ export async function beforePaste(dt) {
  */
 async function pushLocal(pasting) {
   if (!native || !on() || !io.perm().input) return;
-  const my = life, seq = await native.seq(), sig = 'seq:' + seq;
+  if (sending && !pasting) return;                       // reading the clipboard anew would end that copy: its files have numbers
+  const my = life, seq = await native.seq();
+  let sig = 'seq:' + seq;
   if (my !== life) return false;
   if (seenSeq === null && !pasting) { seenSeq = seq; return; }   // only what is copied from now on goes there by itself
-  if (sending && sending.sig === sig) return pasting ? arrived(sending.done) : undefined;
+  if (sending && sending.sig === sig && !sending.job.ended) return pasting ? arrived() : undefined;
   if (seenSeq !== null && seq !== seenSeq) { remoteNewer = false; missed = false; }
   else if (!pasting || !shouldSend(sig, lastLocal, remoteNewer)) return;
-  seenSeq = seq;
   const c = await native.read(pasting);
   if (my !== life) return false;
-  if (c.seq !== seq || sig === lastLocal || !on()) return;
+  seenSeq = c.seq; sig = 'seq:' + c.seq;                 // reading can change the number
+  if (sig === lastLocal || !on()) return;
   if (c.text) { if (io.send({ t: 'clipset', text: c.text })) lastLocal = sig; return; }
   if (pasting && typeof c.text !== 'string') { toast('Not pasted: what you copied here is hidden (a password)'); return false; }
   if (pasting && c.tooMany === true) { toast(TOO_MANY); return false; }
   const list = Array.isArray(c.files) ? c.files : [];
-  if (!list.length) return;
+  if (!list.length) {
+    if (!pasting || !c.why) return;
+    toast('Not pasted: ' + c.why);
+    return false;
+  }
   if (!caps.files || !io.perm().files) return pasting ? noFiles() : undefined;
   if (!caps.folders && list.some((f) => f.sub)) { if (pasting) toast(NO_FOLDERS); return false; }
-  if (total(list) > MAX_AUTO_FILES) { toast('Press Ctrl+V on the keyboard to paste ' + count(list) + ' there', true); return false; }
-  const done = sendFiles(list, sig, async () => {
-    const got = [];
-    for (let i = 0; i < list.length; i++) {
-      const f = new File([await native.file(i)], list[i].name, { lastModified: list[i].mod || Date.now() });
-      if (list[i].sub) f.sub = list[i].sub;
-      got.push(f);
-    }
-    return seenSeq === seq && !remoteNewer && on() ? got : null;
-  });
-  return pasting ? arrived(done) : done;
+  if (!pasting && total(list) > MAX_AUTO_FILES) { toast('Press Ctrl+V to paste ' + count(list) + ' there', true); return false; }
+  // as File objects, but read from the disk part by part
+  const done = sendFiles(list.map((f, i) => ({ name: f.name, size: f.size, sub: f.sub, slice: (from, to) => ({ arrayBuffer: () => native.file(i, c.seq, from, to) }) })), sig);
+  return pasting ? arrived() : done;
 }
 
 /** The text on this device's clipboard, for the box in the panel. */
@@ -188,7 +216,6 @@ export async function localText() {
 
 /** Ask for the clipboard there. byUser: shown in the panel; else it also replaces the clipboard here. */
 export function ask(byUser) {
-  bringing++;                                            // the numbers of the files change with every answer
   const now = Date.now();
   asks = asks.filter((a) => now - a.at < ANSWER_MS);     // a refused one is never answered
   asks.push({ byUser, at: now });
@@ -222,59 +249,116 @@ window.addEventListener('focus', async () => {
 
 /** The host's answer to clipget. */
 export async function onClip(m) {
-  const my = life, asked = asks.shift();
-  const wasAuto = !!asked && !asked.byUser && Date.now() - asked.at < ANSWER_MS;
-  const text = typeof m.text === 'string' ? m.text : '';
+  const my = life, nr = ++answers, asked = asks.shift();
+  const text = typeof m.text === 'string' ? m.text : '', why = typeof m.why === 'string' ? m.why.slice(0, 300) : '';
   let items = (Array.isArray(m.files) ? m.files : []).slice(0, MAX_FILES);
   if (!items.every((f) => f && typeof f.name === 'string' && Number.isFinite(f.size) && f.size >= 0)) items = [];   // all or nothing: they are fetched by number
+  const wasAuto = !!asked && !asked.byUser && on() && Date.now() - asked.at < (items.length ? LIST_MS : ANSWER_MS);
   $('clipOut').value = text;
   renderItems(items);
+  const sig = items.length ? listSig(items) : '', again = retry && retry.sig === sig ? retry : null;
+  if (retry) {                                           // it starts again now, or never
+    retry.job.close(); retry = null;
+    if (!again) files.note('The copy that was interrupted can\u2019t go on: something else is on the clipboard there now. Copy it there again.', true);
+  }
   if (m.hidden === true) { remoteNewer = true; if (asked && asked.byUser) toast('The clipboard there is hidden (a password)', true); return; }
-  if (m.tooMany === true) { toast(TOO_MANY); return; }
+  if (why && !items.length && !text) { files.note(io.host() + ': ' + why); return; }
+  // The numbers are those of the new list; a text leaves them as they are, and doesn't end what the user asked for.
+  if (taking && taking.sig !== sig && !(text && taking.asked)) { taking.job.cancel('Stopped: something newer was copied there', taking.asked); taking = null; }
+  if (offered && offered.sig !== sig) { offered.card.close(); offered = null; }
+  if (m.tooMany === true) { files.note(TOO_MANY); return; }
+  if (again) { bring(items, why, again.asked, again.seq); return; }
   if (!wasAuto) { toast(items.length || text ? 'Clipboard received' : 'The clipboard there is empty', true); return; }
   if (native && text) {
     try { const r = await native.setText(text); if (my === life) same(r); } catch { /* busy: the panel still has it */ }
     return;
   }
-  if (native && native.begin) {
-    if (items.length && total(items) <= MAX_AUTO_FILES) bring(items);
-    else if (items.length) toast(count(items) + ' copied there (' + fmtSize(total(items)) + '). Open Clipboard to copy it to this PC.', true);
+  if (text) {
+    try { await navigator.clipboard.writeText(text); if (my === life) { lastLocal = signature(text, []); remoteNewer = false; } } catch { /* not allowed right now: the panel still has it */ }
     return;
   }
-  const pic = items.length === 1 && /\.png$/i.test(items[0].name) && items[0].size <= MAX_AUTO_PICTURE && globalThis.ClipboardItem;
-  try {
-    if (text) { await navigator.clipboard.writeText(text); if (my === life) { lastLocal = signature(text, []); remoteNewer = false; } }
-    else if (pic) {
-      // the promise form keeps the write tied to the key press in browsers that ask for one
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': files.fetchBlob('@clipboard/0', items[0].name, null, items[0].size).then((b) => new Blob([b], { type: 'image/png' })) })]);
-      const seq = native ? await native.seq() : 0;
-      if (my !== life) return;
-      if (native) same({ seq }); else remoteNewer = false;
-      toast('Picture copied to this device', true);
-    } else if (items.length) toast(count(items) + ' copied there. Download from the Clipboard panel.', true);
-  } catch { /* not allowed right now: the panel still has it */ }
+  if (!items.length || taking) return;                   // taking: announced twice, it is on its way
+  if (native && native.begin) {
+    if (total(items) <= MAX_AUTO_FETCH) bring(items, why);
+    else offerCopy(items, sig, 'Copy to this PC', () => bring(items, why, true));
+  } else if (!await takePicture(items) && my === life && nr === answers) offerCopy(items, sig, savesInParts() ? 'Save to Downloads' : 'Download', () => save(items, why));
+}
+
+function offerCopy(items, sig, label, fn) {
+  if (offered) offered.card.close();
+  offered = { sig, card: files.offer(count(items) + ' (' + fmtSize(total(items)) + (items.length === 1 ? ') was' : ') were') + ' copied on ' + io.host(), label, fn) };
 }
 
 function same(r) { seenSeq = r.seq; lastLocal = 'seq:' + r.seq; remoteNewer = false; }
 
-/** Windows app: fetch what was copied there and put it on this PC's clipboard, folders included. */
-async function bring(items) {
-  const my = ++bringing;
-  toast('Copying ' + count(items) + ' from ' + io.host() + '\u2026', true);
+/**
+ * Fetch what was copied there. one(i, job) takes file i, end(job) finishes and returns the last words.
+ * why: what had to be left out. how: as in taking.
+ */
+async function take(items, why, how, one, end) {
+  if (taking) taking.job.cancel();
+  const host = io.host(), job = files.startJob('Copying ' + count(items) + ' from ' + host, items);
+  const me = taking = { sig: listSig(items), job, ...how };
+  let i = 0;
   try {
-    const { id } = await native.begin();
-    for (let i = 0; i < items.length; i++) {
-      if (my !== bringing) return;
-      await native.newFile(id, items[i].name, typeof items[i].sub === 'string' ? items[i].sub : '');
-      if (my !== bringing) return;
-      await files.fetchBlob('@clipboard/' + i, items[i].name, (part) => native.data(id, part), items[i].size);
+    for (; i < items.length; i++) { await one(i, job); job.next(); }
+    const said = await end(job);
+    job.finish(said + (why ? '\nLeft out: ' + why : ''), true, !!why);
+  } catch (e) {
+    if (taking === me && me.again && e.message === files.LOST) lost(me);
+    else job.finish('Couldn\u2019t copy ' + (items[i] ? items[i].name : count(items)) + ' from ' + host + ': ' + (e.message || 'failed'), false);
+  }
+  if (taking === me) taking = null;
+}
+
+/** Windows app: put it on this PC's clipboard, folders included. since: the seq of the one that starts over. */
+async function bring(items, why, asked, since) {
+  let id = null, done = false;
+  const how = { again: true, asked, seq: since };
+  await take(items, why, how, async (i, job) => {
+    if (!i) {
+      const g = await native.begin(since);
+      id = g.id;
+      if (taking && taking.job === job) taking.seq = g.seq;
     }
-    if (my !== bringing) return;
-    const r = await native.commit(id);
-    if (r.kept || my !== bringing) return;                                  // something else was copied here meanwhile
+    await native.newFile(id, items[i].name, typeof items[i].sub === 'string' ? items[i].sub : '');
+    await files.fetchBlob('@clipboard/' + i, items[i].name, (part) => native.data(id, part), items[i].size, job);
+  }, async (job) => {
+    if (job.ended) return '';
+    const r = await native.commit(id, asked);
+    done = true;
+    if (r.kept) return 'Not put on the clipboard: you copied something else on this PC meanwhile.';
     same(r);
-    toast(count(items) + (items.length === 1 ? ' is' : ' are') + ' ready to paste on this PC', true);
-  } catch (e) { if (my === bringing) toast('Couldn\u2019t copy from ' + io.host() + ': ' + (e.message || 'failed')); }
+    return count(items) + (items.length === 1 ? ' is' : ' are') + ' ready. Press Ctrl+V on this PC.';
+  });
+  if (id !== null && !done) native.cancel(id).catch(() => { /* a newer copy has replaced it */ });
+}
+
+/** Phones and browsers can't put files on their clipboard: they are saved. */
+function save(items, why) {
+  let where = '';
+  return take(items, why, { asked: true }, async (i, job) => { where = await files.saveRemote('@clipboard/' + i, items[i].name, items[i].size, job); },
+    () => (where ? 'Saved ' + count(items) + ' in ' + where : 'Downloaded ' + count(items)));
+}
+
+/** One picture can go on the clipboard of phones and browsers too, if they allow it now. */
+async function takePicture(items) {
+  const f = items[0], my = life;
+  if (items.length > 1 || !/\.png$/i.test(f.name) || f.size > MAX_AUTO_PICTURE || !globalThis.ClipboardItem) return false;
+  const job = files.startJob('Copying ' + f.name + ' from ' + io.host(), items);
+  try {
+    // the promise form keeps the write tied to the key press in browsers that ask for one
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': files.fetchBlob('@clipboard/0', f.name, null, f.size, job).then((b) => new Blob([b], { type: 'image/png' })) })]);
+    const seq = native ? await native.seq() : 0;
+    if (my !== life) return true;
+    if (native) same({ seq }); else remoteNewer = false;
+    job.finish('Picture copied to this device', true);
+    return true;
+  } catch {
+    if (job.cancelled) return true;
+    job.cancel(); job.close();
+    return false;
+  }
 }
 
 function renderItems(items) {
@@ -282,14 +366,14 @@ function renderItems(items) {
   box.textContent = '';
   if (native && native.begin && items.length) {
     const all = el('button', { type: 'button', class: 'btn', text: 'Copy to this PC' });
-    all.addEventListener('click', () => bring(items));
+    all.addEventListener('click', () => bring(items, '', true));
     box.appendChild(el('div', { class: 'row' }, [all]));
   }
   items.slice(0, 100).forEach((f, i) => {
     const b = el('button', { type: 'button', class: 'frow' }, [
       el('span', { class: 'ico' }), el('span', { class: 'nm', text: (typeof f.sub === 'string' && f.sub ? f.sub + '/' : '') + f.name }), el('span', { class: 'sz', text: fmtSize(Number(f.size)) }),
     ]);
-    b.addEventListener('click', () => files.fetchBlob('@clipboard/' + i, f.name, null, f.size).then((blob) => saveBlob(blob, f.name)).catch(() => { /* shown in the row */ }));
+    b.addEventListener('click', () => files.download('@clipboard/' + i, f.name, f.size, f.size));
     box.appendChild(b);
   });
 }
@@ -324,7 +408,7 @@ export function initDrop(root, openFiles) {
     if (!list.length) return;
     const dir = dropTarget(files.openFolder(), caps.downloads);
     if (!dir) { openFiles(); toast('Open the folder where the files should go'); return; }
-    toast('Sending ' + (list.length === 1 ? list[0].name : list.length + ' files') + '…', true);
-    if (await files.uploadAll(dir, list)) toast(dir === '@downloads' ? 'Saved in Downloads on ' + io.host() : 'Sent to ' + dir, true);
+    if (dir === '@downloads') files.uploadAll(dir, list, files.startJob('Sending ' + count(list) + ' to ' + io.host(), list), 'Saved in Downloads on ' + io.host());
+    else files.uploadAll(dir, list);
   });
 }

@@ -39,6 +39,7 @@ type pendingAsk struct {
 type askAnswer struct {
 	action    string // "accept" | "view" | "reject"
 	trustDays int    // 0 = don't trust; 1, 7, 30, 90; -1 = no expiry
+	admin     bool   // accept: with administrator access (only MyDesk's own prompt can say so)
 }
 
 type approvals struct {
@@ -65,6 +66,10 @@ func (a *approvals) resolve(rid, action string) bool { return a.resolveTrust(rid
 // resolveTrust answers a pending ask and, with trustDays != 0, asks to
 // trust its device (ignored for reject and for a request without one).
 func (a *approvals) resolveTrust(rid, action string, trustDays int) bool {
+	return a.answer(rid, askAnswer{action: action, trustDays: trustDays})
+}
+
+func (a *approvals) answer(rid string, ans askAnswer) bool {
 	a.mu.Lock()
 	p := a.pending[rid]
 	a.mu.Unlock()
@@ -72,7 +77,7 @@ func (a *approvals) resolveTrust(rid, action string, trustDays int) bool {
 		return false
 	}
 	select {
-	case p.answer <- askAnswer{action: action, trustDays: trustDays}:
+	case p.answer <- ans:
 	default:
 	}
 	return true
@@ -240,52 +245,44 @@ func (s *server) waitAnswer(ctx context.Context, p *pendingAsk, name, ip string)
 	}
 }
 
-// nativePrompt shows the request in a topmost box on its own locked thread
-// (the thread that owned the box ends with it). With a trust offer it is the
-// task dialog with trust durations (trustprompt_windows.go) on a private
-// desktop (securedesk_windows.go); without one, or if that can't be shown
-// (sign-in/lock screen, errors), the Yes/No/Cancel box, which never trusts.
+// nativePrompt shows the request in MyDesk's own prompt on its own locked
+// thread (the thread that owned the window ends with it). It is on a private
+// desktop (securedesk_windows.go), out of reach of remote input and of the
+// user's other programs, where it can offer to trust the device or to give
+// administrator access. If that can't be shown (sign-in/lock screen, errors)
+// it is a plain prompt that offers neither.
 func (s *server) nativePrompt(p *pendingAsk, name, ip string) {
 	runtime.LockOSThread() // never unlocked
 	a := &s.asks
 	if time.Until(p.expires) < minPromptTime {
 		return // too late to show a box; the request times out as rejected
 	}
-	if p.offer {
-		// Trust is only offered on the private prompt desktop, out of reach
-		// of remote input and of the user's other programs.
+	if p.offer || s.adminPC {
 		var ans askAnswer
 		var perr error
 		err := onPromptDesktop(time.Until(p.expires), func() {
-			ans, perr = trustPrompt(name, ip, p.deviceID, time.Until(p.expires))
+			ans, perr = incomingPrompt(incomingDialog(name, ip, p.deviceID, p.offer, s.adminPC), p.expires)
 		})
 		if err == nil {
 			err = perr
 		}
 		if err == nil {
-			a.resolveTrust(p.rid, ans.action, ans.trustDays)
+			a.answer(p.rid, ans)
 			return
 		}
-		s.logf("trust prompt unavailable (%v); asking without the trust choice", err)
+		s.logf("private prompt unavailable (%v); asking without more choices", err)
 	}
-	who := name
-	if addr := promptAddr(ip); addr != "" {
-		who += " (" + addr + ")"
-	}
-	text := who + " wants to connect to this PC.\n\n" +
-		"Yes  = allow full control\nNo   = allow view only\nCancel = reject"
-	left := time.Until(p.expires)
-	if left < minPromptTime {
+	if time.Until(p.expires) < minPromptTime {
 		return
 	}
-	switch messageBoxAsk("MyDesk - incoming connection", text, left) {
-	case askYes:
-		a.resolve(p.rid, "accept")
-	case askNo:
-		a.resolve(p.rid, "view")
-	default:
-		a.resolve(p.rid, "reject")
-	}
+	plainPrompt(func() {
+		ans, err := incomingPrompt(incomingDialog(name, ip, "", false, false), p.expires)
+		if err != nil {
+			s.logf("the prompt could not be shown: %v", err)
+			ans.action = "reject"
+		}
+		a.answer(p.rid, ans)
+	})
 }
 
 type authMsg struct {
@@ -437,7 +434,7 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			fail(reason, wait)
 			return
 		}
-		granted, pwLineage = fullPerms, true
+		granted, pwLineage = s.unattendedPerms(), true
 		if dev != nil {
 			dev.ensureID() // only now: the password was right
 			if am.Remember {
@@ -461,7 +458,7 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			fail(reason, wait)
 			return
 		}
-		granted = fullPerms // the PC user made the code for this
+		granted = fullPerms // the PC user made the code for this; it says nothing about administrator access
 		if dev != nil {
 			dev.ensureID()
 		}
@@ -479,6 +476,7 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 		switch ans.action {
 		case "accept":
 			granted = fullPerms
+			granted.Admin = ans.admin && s.adminPC
 		case "view":
 			granted = viewPerms
 		default:
@@ -517,7 +515,7 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 		if dev.id = td.ID; dev.id == "" { // the stored ID: no KDF for a device sign-in
 			dev.ensureID()
 		}
-		granted = s.hostLimits(td.Perm)
+		granted = s.trustedPerms(&cur, td)
 		name = td.Name // the name the host user approved, not the one in this hello
 		pwLineage, deviceAuth = td.Via == viaPassword, true
 		if pwLineage {
@@ -561,6 +559,8 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 		fail("unavailable", 0)
 		return
 	}
+
+	granted = s.hostLimits(granted) // so that the viewer isn't told of rights it doesn't get
 
 	if gr == nil && ai.Resume {
 		gr = s.resume.newLineageGrant(name, dev, pwLineage, deviceAuth, pwTag)

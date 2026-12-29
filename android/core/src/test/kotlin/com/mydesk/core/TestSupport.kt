@@ -84,6 +84,7 @@ class FakeUi : HostUi {
     @Volatile var autoAnswer: String? = null
     val notices = java.util.concurrent.CopyOnWriteArrayList<String>()
     override fun notice(title: String, text: String) { notices.add("$title: $text") }
+    override fun chat(name: String, text: String) { notices.add("chat $name: $text") }
     override fun askUser(name: String, ip: String, answer: (String) -> Unit) { autoAnswer?.let(answer) }
     override fun changed() {}
     override fun log(s: String) { logs.add(s) }
@@ -109,6 +110,7 @@ class FakeInput : InputSink {
     override fun scroll(dx: Float, dy: Float) { events.add("scroll:$dx,$dy") }
     override fun text(s: String) { events.add("text:$s") }
     override fun key(name: String) { events.add("key:$name") }
+    override fun edit(k: String) { events.add("edit:$k") }
     override fun available() = true
 }
 

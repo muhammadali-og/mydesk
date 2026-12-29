@@ -91,13 +91,16 @@ func barTexts(list []frontSession) (who, what string) {
 	if len(list) == 0 {
 		return "", ""
 	}
-	control := false
+	control, admin := false, false
 	for _, s := range list {
-		control = control || s.Control
+		control, admin = control || s.Control, admin || s.Admin
 	}
 	what = "can see this PC"
 	if control {
 		what = "can see and control this PC"
+	}
+	if admin {
+		what += " as administrator"
 	}
 	if len(list) == 1 {
 		return list[0].Name, what
