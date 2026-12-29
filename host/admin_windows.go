@@ -293,6 +293,43 @@ func (ss *session) adminRefused() {
 	}
 }
 
+// adminNo is how often the PC user refused a viewer administrator access.
+// Each No makes its next prompt wait longer, also when it connects again:
+// they must not cover the PC user's screen.
+type adminNo struct {
+	n     int
+	until time.Time // no new prompt before then
+}
+
+func (ss *session) adminKey() string {
+	if d := ss.info.device; d != nil {
+		return d.pub
+	}
+	return ss.info.IP
+}
+
+func (s *server) adminNoWait(key string) time.Duration {
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
+	return time.Until(s.adminNo[key].until)
+}
+
+func (s *server) adminDenied(key string) {
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
+	now := time.Now()
+	for k, no := range s.adminNo {
+		if now.Sub(no.until) > time.Hour {
+			delete(s.adminNo, k)
+		}
+	}
+	if s.adminNo == nil {
+		s.adminNo = map[string]adminNo{}
+	}
+	n := s.adminNo[key].n + 1
+	s.adminNo[key] = adminNo{n, now.Add(time.Duration(n) * time.Minute)}
+}
+
 // elevator restarts MyDesk in service mode after Windows asked for approval;
 // nil where that isn't offered. Nobody could get back in with requests off:
 // the password and the trusted devices don't come along.
@@ -319,10 +356,7 @@ func (ss *session) askAdmin() error {
 	case !s.adminPC && elevate == nil:
 		return errors.New("Administrator access needs service mode on the PC.")
 	}
-	ss.mu.Lock()
-	wait := time.Until(ss.adminAfter)
-	ss.mu.Unlock()
-	if wait > 0 {
+	if wait := s.adminNoWait(ss.adminKey()); wait > 0 {
 		return fmt.Errorf("It was not allowed. You can ask again in %d s.", int(wait.Seconds())+1)
 	}
 	if !s.adminAsking.CompareAndSwap(false, true) {
@@ -344,10 +378,7 @@ func (ss *session) askAdmin() error {
 			s.logf("administrator access: %v", err)
 			ss.adminSay(err.Error())
 		case !allowed:
-			ss.mu.Lock()
-			ss.adminDenied++ // each No makes the next prompt wait longer: they must not cover the PC user's screen
-			ss.adminAfter = time.Now().Add(time.Duration(ss.adminDenied) * time.Minute)
-			ss.mu.Unlock()
+			s.adminDenied(ss.adminKey())
 			ss.adminSay("Administrator access was not allowed at the PC.")
 		case s.adminPC:
 			if ss.grantAdmin() {

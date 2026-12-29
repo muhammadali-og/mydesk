@@ -343,10 +343,14 @@ func TestAskAdmin(t *testing.T) {
 	}
 	idle()
 	ask("ask again in")
-	if d := time.Until(ss.adminAfter); d < 50*time.Second || d > time.Minute {
-		t.Errorf("wait %v", d)
+	again := &session{srv: s, info: ss.info}
+	if d := s.adminNoWait(again.adminKey()); d < 50*time.Second || d > time.Minute {
+		t.Errorf("wait after connecting again %v", d)
 	}
-	ss.adminAfter = time.Time{}
+	if s.adminDenied(ss.adminKey()); s.adminNoWait(ss.adminKey()) < 110*time.Second || s.adminNoWait("another") > 0 {
+		t.Error("second No, or another viewer")
+	}
+	s.adminNo = nil
 
 	// The card only opens the prompt too.
 	h := trustUI(s)

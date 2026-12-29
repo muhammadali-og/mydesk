@@ -367,7 +367,7 @@ H→C {"t":"elevating"}                         MyDesk there restarts as a servi
 An older viewer shows the `error` as text; an older host has none of these fields. A client that finds neither `hello` field offers nothing.
 
 * **Who has it.** Accept: only with the box ticked. Support code: no. Password and trusted devices: yes, unless the setting `no_unattended_admin` is on (`mydesk -machine -unattended-admin off`) or the entry has `no_admin`; nobody may be there to allow it.
-* **While connected** it is given only by the answer to MyDesk's own prompt on the private prompt desktop, which `askadmin` and the session card open. The card itself can only take it away. One prompt at a time per PC; after the n-th No that session waits n minutes. The prompt waits up to 2 minutes for a lock screen or Windows prompt to go.
+* **While connected** it is given only by the answer to MyDesk's own prompt on the private prompt desktop, which `askadmin` and the session card open. The card itself can only take it away. One prompt at a time per PC; after the n-th No that viewer waits n minutes, also when it connects again. The prompt waits up to 2 minutes for a lock screen or Windows prompt to go.
 * **What it does.** Without it the host looks before every press (each click of a double-click, each character of a text) and drops the input when
   * the secure desktop is open, unless nobody is signed in or the PC is locked, and Windows' administrator prompt is not in front there;
   * for keys: the window in front, or the one with the focus, belongs to a program above the user's integrity level, with UIAccess, or one that can't be read; or a program is coming to the front that has no window there yet;

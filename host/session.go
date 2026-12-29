@@ -216,10 +216,8 @@ type session struct {
 	perm     perms
 	frozen   bool // superseded by a resume: setPerm no longer changes anything
 
-	adminDenied int          // how often the PC user refused administrator access
-	adminAfter  time.Time    // no new prompt for it before then
-	adminWait   atomic.Bool  // the PC user is being asked for it: nothing else is said about it
-	adminSaid   atomic.Int64 // when the viewer was last told that something needs it, Unix ms
+	adminWait atomic.Bool  // the PC user is being asked for it: nothing else is said about it
+	adminSaid atomic.Int64 // when the viewer was last told that something needs it, Unix ms
 
 	inFlight atomic.Int32
 	ackCh    chan struct{}

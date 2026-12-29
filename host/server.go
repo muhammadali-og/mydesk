@@ -76,6 +76,8 @@ type server struct {
 	elevate     atomic.Pointer[func(leaving func()) error]        // desktop app: switches to service mode (nil: not offered)
 	adminPrompt func(context.Context, string, bool) (bool, error) // tests replace it
 	adminAsking atomic.Bool
+	adminMu     sync.Mutex
+	adminNo     map[string]adminNo // by viewer (adminKey)
 
 	support    supportCode              // one-time support code (support.go)
 	noticeHook func(title, text string) // service: the helper shows notices to the PC user
