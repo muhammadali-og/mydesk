@@ -360,6 +360,11 @@ export function androidBridge(native) {
     pickFolder: () => call('pickFolder', {}),
     removeFolder: (name) => call('removeFolder', { name }),
     setImmersive: (on) => call('setImmersive', { on: !!on }),
+    /** How far the round corners of the phone's screen reach into the page: [left, top, right, bottom] in px. */
+    corners() {
+      try { const c = JSON.parse(native.corners()); if (Array.isArray(c) && c.length === 4 && c.every(Number.isFinite)) return c; } catch { /* an older app */ }
+      return null;
+    },
     /** 'landscape' or 'portrait' whatever the phone's auto-rotate says, 'auto' = back to the phone's setting. */
     setOrientation: (mode) => call('setOrientation', { mode }),
     clearHistory: () => call('clearHistory', {}),

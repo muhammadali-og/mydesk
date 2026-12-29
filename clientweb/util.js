@@ -25,7 +25,7 @@ export function toast(msg, info) {
   const box = $('toasts');
   const t = el('div', { class: 'toast' + (info ? ' info' : ''), text: String(msg) });
   box.appendChild(t);
-  setTimeout(() => t.remove(), 3500);
+  setTimeout(() => t.remove(), clamp(t.textContent.length * 60, 3500, 9000));   // time to read it
   while (box.children.length > 3) box.firstChild.remove();
 }
 
