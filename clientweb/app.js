@@ -6,7 +6,7 @@ import {
 } from './mdp.js';
 import { connectP2P, ERR_DIRECT } from './p2p.js';
 import { createPresence } from './presence.js';
-import { $, el, LS, clamp, toast, clearToasts, ask, closeAsk, copyText, glide, slideMark, arrive, calm, fmtId, timeAgo, saveBlob, setSaver } from './util.js';
+import { $, el, LS, clamp, toast, clearToasts, ask, closeAsk, copyText, glide, slideMark, arrive, calm, fmtId, timeAgo, saveBlob, setSaver, whole } from './util.js';
 import * as book from './book.js';
 import * as devicekey from './devicekey.js';
 import * as viewer from './viewer.js';
@@ -200,7 +200,7 @@ const notFoundMsg = (id, off) => nameOf(id) + (off ? ' is offline' : ' did not a
   : 'It may be switched off, asleep or without internet. Compare the ID with the one on its screen: ' + fmtId(id) + '.');
 function whyNot(id, e) {
   const m = e?.message || '';
-  if (m === ERR_DIRECT) return nameOf(id) + ' can’t be reached from this network\n\nThe two networks don’t let the devices talk to each other directly. Try another one, for example your phone’s hotspot. If you have a TURN server, enter it in Settings under Network servers.';
+  if (m === ERR_DIRECT) return nameOf(id) + ' can’t be reached from this network\n\nThe two networks don’t let the devices talk to each other directly. Try another one, for example your phone’s hotspot. If you have a TURN server, enter it in Settings: Connecting to others, Network servers.';
   return 'No connection to ' + nameOf(id) + '\n\n' + (m || 'Try again in a moment.');
 }
 
@@ -304,7 +304,7 @@ function authView(state, text) {
   // the host user sees this device's ID in the request: let the viewer read it out to them
   const devId = state === 'wait' && conn && conn.authMode === 'interactive' ? conn.deviceId : '';
   $('authDev').hidden = !devId;
-  $('authDev').textContent = devId ? 'They see you as ' + clientName() + ', ID ' + fmtId(devId) + '.' : '';
+  $('authDev').textContent = devId ? 'They see you as ' + clientName() + ', ' + whole('ID ' + fmtId(devId)) + '.' : '';
   // the button that was pressed is gone: the keyboard goes on from here (Cancel stays one step away, a second Enter must not press it)
   if (state !== 'first' && !document.activeElement?.offsetParent) $({ wait: 'authWait', fail: 'authRetry', form: 'authReq' }[state])?.focus({ preventScroll: true });
 }
@@ -926,7 +926,7 @@ function showBanner() {
 function renderStatus() {
   if (!conn || conn.phase !== 'session') return;
   const s = viewer.getStats();
-  statusEl.textContent = ['ID ' + fmtId(conn.id), s.w + ' × ' + s.h, s.fps + ' fps', s.kbs + ' kB/s', s.video ? 'H.264 video' : 'JPEG frames'].join(', ') + '. Encrypted end to end, connected directly.' + (conn.noInput ? ' ' + NO_INPUT[conn.noInput] : '');
+  statusEl.textContent = [whole('ID ' + fmtId(conn.id)), s.w + ' × ' + s.h, s.fps + ' fps', s.kbs + ' kB/s', s.video ? 'H.264 video' : 'JPEG frames'].join(', ') + '. Encrypted end to end, connected directly.' + (conn.noInput ? ' ' + NO_INPUT[conn.noInput] : '');
 }
 /** Who this is and how the connection does. */
 function renderWho() {

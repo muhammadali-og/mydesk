@@ -376,6 +376,7 @@ option { background: var(--card); color: var(--ink); }
 .look[aria-pressed="true"] { box-shadow: 0 0 0 3px var(--ink); }
 .look:focus-visible { outline-offset: 5px; }
 ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+::view-transition-group(root) { animation: none; }
 ::view-transition-new(root) { z-index: 1; }
 .part { display: flex; flex-direction: column; gap: 12px; padding-top: 20px; margin-top: 4px; border-top: 1px solid var(--line); }
 .card > h2 + .part { border-top: 0; padding-top: 0; }
@@ -445,7 +446,7 @@ details:not(.fold) > summary { min-height: 44px; padding: 10px 0; font-weight: 6
 @keyframes turn { to { transform: rotate(360deg); } }
 @keyframes call { 50% { fill: #fff7e3; } }
 
-.screen { position: absolute; inset: 0; z-index: 40; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: calc(var(--sat) + 24px) calc(var(--sar) + 24px) calc(var(--sab) + 24px) calc(var(--sal) + 24px); }
+.screen { position: absolute; inset: 0; z-index: 40; overflow: hidden auto; -webkit-overflow-scrolling: touch; padding: calc(var(--sat) + 24px) calc(var(--sar) + 24px) calc(var(--sab) + 24px) calc(var(--sal) + 24px); }
 .screen.wall { background: var(--wall); }
 #auth { display: flex; }
 .signcard { width: 432px; max-width: 100%; min-height: 440px; margin: auto 0 auto auto; padding: 24px; background: var(--card); border-radius: 20px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 12px; animation: rise .22s var(--ease) .24s both; }
@@ -456,7 +457,7 @@ details:not(.fold) > summary { min-height: 44px; padding: 10px 0; font-weight: 6
 .signcard .part-in .part-in { margin-top: 0; }
 .signcard .btn.plain { margin-top: 4px; }
 /* the way to the other device: the sun goes from here to there, a stretch for each step */
-.route { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.route { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; overflow: hidden; }
 .route .pic { flex: 0 0 auto; width: 64px; height: 64px; border-radius: 16px; display: grid; place-items: center; color: var(--ink-2); }
 .route .pic > svg:not([class]) { width: 28px; height: 28px; fill: none; stroke: var(--ink); stroke-width: 1.8; }
 .road { position: relative; flex: 1 1 auto; height: 20px; margin: 0 10px; }
@@ -844,6 +845,7 @@ details:not(.fold) > summary { min-height: 44px; padding: 10px 0; font-weight: 6
   .notice { padding: 12px 16px; }
   .notice-t { flex-basis: 190px; }
   .sess-who { flex-basis: 170px; }
+  .notice > .pic { align-self: flex-start; margin: 2px 0 0; }
   .sess-head .pic { width: 72px; height: 56px; }
   .notice-a { flex: 1 1 100%; }
   .notice-a .btn { flex: 1 1 0; }

@@ -104,7 +104,7 @@ export function normTrustDays(v) {
   return TRUST_DAYS.includes(n) ? n : 0;
 }
 export const TRUST_ALWAYS_WARNING =
-  'Anyone with that device can then connect and control this computer without asking, until you remove it in Settings → Trusted devices.';
+  'Anyone with that device can then connect and control this computer without asking, until you remove it in Settings, under Who can get in.';
 
 export const TRUST_OFF_HINT = 'Trusted devices are off (Settings)';
 

@@ -133,6 +133,7 @@ function makeCard(text, label, onButton) {
       const pct = Math.round(Math.min(1, Math.max(0, frac)) * 100);
       bar.style.transform = 'scaleX(' + Math.min(1, Math.max(0, frac)).toFixed(3) + ')';
       bar.setAttribute('role', 'progressbar');
+      bar.setAttribute('aria-label', text);
       bar.setAttribute('aria-valuenow', pct);
       txt.textContent = text;
     },

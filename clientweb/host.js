@@ -1,6 +1,6 @@
 // "This device" host panels. Only started when a HostBridge exists (see hostbridge.js).
 // Security: every host/remote-provided string reaches the DOM through textContent (util.el), never innerHTML.
-import { $, el, toast, ask, copyText } from './util.js';
+import { $, el, toast, ask, copyText, whole } from './util.js';
 import { scene, words } from './place.js';
 import { sunrise } from './stage.js';
 import { icon } from './icons.js';
@@ -337,7 +337,7 @@ export function initHost(bridge, hooks) {
   function sessionCard(x) {
     const dur = el('span', { 'data-since': String(x.since) });
     const sub = el('p', { class: 'sess-can' });
-    sub.append('It ' + doing(x.perm) + ', connected for ', dur, (x.ip === 'p2p' ? '' : ', from ' + (x.ip || 'an unknown address')) + (x.relay ? ', through a relay server' : '') + (x.deviceId ? ', ID ' + fmtHostId(x.deviceId) : ''));
+    sub.append('It ' + doing(x.perm) + ', connected for ', dur, (x.ip === 'p2p' ? '' : ', from ' + (x.ip || 'an unknown address')) + (x.relay ? ', through a relay server' : '') + (x.deviceId ? ', ' + whole('ID ' + fmtHostId(x.deviceId)) : ''));
     const dc = el('button', { type: 'button', class: 'btn danger', text: 'Disconnect' });
     const wasTrusted = !!trustKeyFor(x.deviceId);
     dc.addEventListener('click', async () => {
@@ -465,7 +465,7 @@ export function initHost(bridge, hooks) {
     const canRemove = can('untrust');
     const rows = vm.trusted.map((d) => ({
       key: d.key, name: d.name, until: d.until, at: hooks.placeOf(d.id),
-      sub: [d.id ? 'Device ID ' + fmtHostId(d.id) : '', fmtExpiry(d.until), fmtLastUsed(d.lastUsed)].filter(Boolean),
+      sub: [d.id ? 'Device ' + whole('ID ' + fmtHostId(d.id)) : '', fmtExpiry(d.until), fmtLastUsed(d.lastUsed)].filter(Boolean),
       via: d.via === 'password' ? 'Remembered after a password sign-in' : '',
       chips: permSummary(d.perm),
     }));
@@ -843,7 +843,7 @@ export function initHost(bridge, hooks) {
       // In service mode only the prompt on this PC's own screen may let someone in: no dead buttons here.
       const readOnly = vm.managed && isDesktop;
       $('reqWho').textContent = p.name;
-      $('reqSub').textContent = ['They chose this name themselves', p.deviceId ? 'ID ' + fmtHostId(p.deviceId).replace(/ /g, '\u00a0') : 'a browser without an ID', p.ip && p.ip !== 'p2p' ? 'from ' + p.ip : ''].filter(Boolean).join(', ');
+      $('reqSub').textContent = ['They chose this name themselves', p.deviceId ? whole('ID ' + fmtHostId(p.deviceId)) : 'a browser without an ID', p.ip && p.ip !== 'p2p' ? 'from ' + p.ip : ''].filter(Boolean).join(', ');
       $('reqWas').textContent = readOnly ? 'To let them in, answer in the window “MyDesk - incoming connection” on this PC. Here you can only reject.'
         : p.deviceId && trustKeyFor(p.deviceId) ? 'It is on your list of trusted devices' + (vm.trust.enabled ? '' : ', but Settings say that they have to ask too') : '';
       $('reqWarn').hidden = readOnly;

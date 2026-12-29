@@ -115,6 +115,8 @@ export function fmtSize(n) {
 }
 
 /** "1234567890" -> "1 234 567 890" (also formats partial input) */
+/** A number that stays in one piece inside a sentence. */
+export const whole = (s) => s.replace(/ /g, '\u00a0');
 export function fmtId(id) {
   const d = String(id).replace(/\D/g, '');
   return (d.slice(0, 1) + ' ' + d.slice(1).replace(/(\d{3})(?=\d)/g, '$1 ')).trim();
