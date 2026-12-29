@@ -97,6 +97,7 @@ H→C {"t":"auth_fail","reason":"wrong_password"|"rejected"|"locked"|"unavailabl
 ```
 * Lockout: 5 failures per client IP (from the server's `incoming.from.ip`) → 5 min, doubling to 1 h, plus 1 s per failure.
 * "View only" acceptance gives `input:false,clipboard:false,files:false`.
+* `perm.admin` (3.7): administrator access, see B4b. Missing = no.
 
 ### B3a. Session resume (auto-reconnect after a network drop)
 Lets a viewer whose connection dropped (Wi-Fi ↔ mobile data, sleep, a short outage) get its session back without a new password or another Accept.
@@ -179,8 +180,9 @@ H→C {"t":"trusted","until":<unix s>|0|-1}         in a session: trust granted 
 **Host trust store** (persisted with the config; the machine config in service mode):
 ```
 {"pub":"<b64 SPKI>","id":"<device_id>","name":"<name the host user approved>","perm":{"input":…,"clipboard":…,"files":…},
- "added":<unix s>,"until":<unix s>|0,"last_used":<unix s>,"via":"interactive"|"password"|"session"}
+ "added":<unix s>,"until":<unix s>|0,"last_used":<unix s>,"via":"interactive"|"password"|"session","no_admin":true}
 ```
+`no_admin`: trusted without administrator access (B4b). Missing, as in every entry before 3.7, means the device has it, as it had then. It is not part of the stored `perm`.
 **Host rules:**
 * **Granting trust** needs a verified device proof in the request or session, and can only happen in one of three ways:
   1. **Accept dialog.** The host user picks a duration: *Don't trust* (the default), 1 day, 7 days, 30 days or Always. *Always* asks for a second confirmation. Stored permissions = what was granted (Accept = full, View only = none).
@@ -214,11 +216,13 @@ H→C {"t":"trusted","until":<unix s>|0|-1}         in a session: trust granted 
   * Buttons: *Allow full control*, *View only*, *Reject*. It closes as *Reject* after the approval timeout, with a countdown.
   * Footer: "A trusted device connects later without anyone accepting, even at the sign-in screen. Only trust your own devices."
   * *Always* asks a second Yes/No confirmation (default No).
-  * Without a verified device, or with trust off, the old Yes/No/Cancel box stays. If the task dialog or its private desktop can't be shown, it falls back to that box, without trust. The same dialog (and private desktop) is used in user mode whenever the native prompt is shown (the web UI is hidden).
+  * A box to tick, off at first: *Also give administrator access (Windows' own prompts, programs run as administrator)*. It counts only together with *Allow full control*.
+  * Without a verified device, or with trust off, the same prompt comes without the trust choice. If its private desktop can't be shown (sign-in or lock screen), it is shown without one, and offers neither trust nor administrator access.
+  * No button works in the first second, and the buttons have no letter shortcuts: someone who is typing when a prompt appears must not answer it. The last button (Reject, Deny) is the default one. The same dialog (and private desktop) is used in user mode whenever the native prompt is shown (the web UI is hidden).
   * **Private prompt desktop**, like UAC's secure desktop. A window on the user's desktop is not safe: the helper injects the remote viewer's input as SYSTEM on the input desktop, so the viewer could click its own trust prompt, and UIPI is no boundary against the user's programs covering it with a click-through window. So the dialog (and the *Always* confirmation) runs on a new desktop `MyDeskPrompt-<random>` whose DACL admits only the creating account (SYSTEM for the helper). The screen switches to it and always switches back to the previous input desktop (also on errors, and from a watchdog after the timeout); then it is destroyed. It is only done while the input desktop is the user's `Default`; on the sign-in or lock screen trust is not offered (plain box as before).
   * While a prompt desktop is shown, remote input and Ctrl+Alt+Del are dropped, the input follower never attaches to a `MyDeskPrompt-` desktop, and capture pauses with the status "The PC user is answering a MyDesk prompt".
   * Names shown in prompts lose control and format characters (bidi overrides, zero-width) and line/paragraph separators; the address is shown only if it parses as an IP address. A box is not shown with less than 1 s left.
-  * Pipe: `ask {rid,name,ip,device_id,trust}` (`trust` = offer a duration) → `answer {rid,action,trust_days}`. The **service** validates `trust_days` and does the grant (`via:"interactive"`, same epoch guard).
+  * Pipe: `ask {rid,name,ip,device_id,trust}` (`trust` = offer a duration) → `answer {rid,action,trust_days,admin}` (`admin` counts only with `accept`). The **service** validates `trust_days` and does the grant (`via:"interactive"`, same epoch guard).
   * The service derives `device_id` only after its own ask rate limits passed.
 * **Granting, way 2: password + `remember`,** only if an administrator ran `mydesk -machine -trust-remember on` (`-trust-remember-days 7|30|90|0`). Default off.
 * **No session-card trust** in service mode (the control window answers 403).
@@ -265,9 +269,10 @@ C→H {"t":"auth","mode":"support","proof":"<b64 32B>"}     proof as in B3, with
 * Service mode: the SYSTEM helper asks the PC user in its own prompt before the service creates a code.
 
 **Host UI bridge contract** (Windows `/ui/api`, Android `MyDeskAndroid.call`), additions:
-* state: `totp:{enabled, backup_left}`, `support:{code, expires_in}` (`code` is `""` when there is none), `idle_minutes`, `lock_on_end`.
+* state: `totp:{enabled, backup_left}`, `support:{code, expires_in}` (`code` is `""` when there is none), `idle_minutes`, `lock_on_end`, `admin` (administrator access means something on this host), `unattended_admin` (only when `admin`; B4b).
 * `totp(action, code)`: `begin` answers `{secret, uri}`, `enable` (with a code) answers `{backup:[…]}`, `disable`. Windows: `POST /totp`. `support({on})` creates or cancels a code. Windows: `POST /support`.
-* `saveSettings` accepts `idle_minutes` (0, 5, 15, 30, 60, 240) and `lock_on_end`.
+* `saveSettings` accepts `idle_minutes` (0, 5, 15, 30, 60, 240) and `lock_on_end`, and `unattended_admin`. In service mode the last one can't be switched on while someone is connected.
+* `setPerm(sid, perm)` with `admin:true` for a session without it opens MyDesk's own prompt on the PC (B4b) and changes nothing yet; 409 with the reason when nobody can be asked.
 * state: `trust:{enabled:bool, remember:bool, remember_days:int}`, and `trusted:[{key, id, name, perm, added, until, last_used, via}]`. `key` = first 16 hex characters of SHA-256(SPKI), used for removal.
 * Every pending request and every session gains `device_id` (`""` if none was verified). Every session gains `trusted_until`: absent or null = not trusted, 0 = no expiry.
 * `respond(rid, action, trust_days)`: `trust_days` is 0 (don't), 1, 7, 30, 90, or -1 (no expiry). It is ignored for reject and when there is no verified device.
@@ -284,7 +289,7 @@ Everything from PROTOCOL.md (`hello`, frames, `ack`, `mm`, `md`, `mu`, `click`, 
 New messages:
 ```
 chat      both ways {"t":"chat","text":"..."}           (max 4000 chars)
-perm      H→C       {"t":"perm","perm":{...}}           permissions changed by the PC user
+perm      H→C       {"t":"perm","perm":{...}}           permissions changed by the PC user (admin: B4b)
 bye       both ways {"t":"bye","reason":"..."}          polite close
 
 fs_list   C→H {"t":"fs_list","rid":1,"path":""}         "" = drive list
@@ -348,5 +353,29 @@ clipboard  hello "clipfiles":true  images and files on the clipboard; needs `cli
 `rid` is chosen by the client and is unique per session (u32).
 
 ---------------------------------------------------------------------------
+#### B4b. Administrator access (Windows, 3.7)
+In service mode the process that injects the viewer's input is SYSTEM, so Windows itself keeps that input out of nothing. `perm.admin` says whether this session may answer Windows' administrator prompts and use programs that run as administrator.
+
+```
+hello "admin":true     the host knows this permission: service mode, or MyDesk run as administrator
+hello "elevate":true   it doesn't, but can switch to service mode when asked
+C→H {"t":"askadmin"}                          ask the person at the PC; needs `input`
+H→C {"t":"perm","perm":{...,"admin":true}}    they allowed it, until the session ends
+H→C {"t":"error","admin":true,"msg":"..."}    something needs it (at most every 3 s), it was refused, or nobody can be asked
+H→C {"t":"elevating"}                         MyDesk there restarts as a service now: expect the drop, connect again
+```
+An older viewer shows the `error` as text; an older host has none of these fields. A client that finds neither `hello` field offers nothing.
+
+* **Who has it.** Accept: only with the box ticked. Support code: no. Password and trusted devices: yes, unless the setting `no_unattended_admin` is on (`mydesk -machine -unattended-admin off`) or the entry has `no_admin`; nobody may be there to allow it.
+* **While connected** it is given only by the answer to MyDesk's own prompt on the private prompt desktop, which `askadmin` and the session card open. The card itself can only take it away. One prompt at a time per PC; after the n-th No that session waits n minutes. The prompt waits up to 2 minutes for a lock screen or Windows prompt to go.
+* **What it does.** Without it the host looks before every press (each click of a double-click, each character of a text) and drops the input when
+  * the secure desktop is open, unless nobody is signed in or the PC is locked, and Windows' administrator prompt is not in front there;
+  * for keys: the window in front, or the one with the focus, belongs to a program above the user's integrity level, with UIAccess, or one that can't be read;
+  * for mouse buttons: the window under the pointer does; for the wheel: either of them.
+
+  Pointer moves, releases of what was pressed before, Win+D, Ctrl+Shift+Esc and Lock always work. Ctrl+Alt+Del works only at the sign-in or lock screen.
+* **How strong it is.** As strong as UAC on that PC, not stronger: for an administrator account Windows has known ways around its prompt, and with UAC off the permission means nothing. A program that the viewer starts there can also swap windows between the look and the press.
+* **Without service mode** (`elevate`) Windows drops input for such windows by itself and tells nobody; the host says so with the same `error`. `askadmin` then asks the person whether MyDesk may become a service, and Windows asks for approval. It is offered only to an administrator account with UAC on, and the installer changes nothing unless the service keeps the PC's ID (`-service install -keep-id <id>`). Password, trusted devices and resume tickets don't carry over, so the viewer sends an interactive request after it reconnects, and the person there answers it in the service's own prompt.
+
 ## C. Reference test vector
 `host/mdp_test.go` and `clientweb/mdp.test.mjs` check that the Go and JS implementations interoperate: Go acts as host and JS as client, over an in-memory pipe.
