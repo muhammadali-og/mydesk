@@ -14,7 +14,6 @@ import (
 
 const (
 	fsChunkSize   = 256 << 10
-	fsWindow      = 8 // max unacked chunks in flight
 	fsAckTimeout  = 60 * time.Second
 	fsMaxTransfer = 4
 )
@@ -42,7 +41,7 @@ func (ss *session) abort(u *fsUpload) {
 type fsDownload struct {
 	cancel context.CancelFunc
 	mu     sync.Mutex
-	acked  int
+	pace   filePace
 	ackCh  chan struct{}
 }
 
@@ -94,9 +93,7 @@ func (ss *session) handleFS(m *clientMsg) {
 		ss.fs.mu.Unlock()
 		if d != nil {
 			d.mu.Lock()
-			if m.N > d.acked {
-				d.acked = m.N
-			}
+			d.pace.ack(time.Now(), m.N)
 			d.mu.Unlock()
 			select {
 			case d.ackCh <- struct{}{}:
@@ -127,7 +124,7 @@ func (ss *session) startDownload(rid uint32, path string) {
 		return
 	}
 	ctx, cancel := context.WithCancel(ss.ctx)
-	d := &fsDownload{cancel: cancel, ackCh: make(chan struct{}, 1)}
+	d := &fsDownload{cancel: cancel, pace: newFilePace(), ackCh: make(chan struct{}, 1)}
 	ss.fs.mu.Lock()
 	if ss.fs.downloads == nil {
 		ss.fs.downloads = map[uint32]*fsDownload{}
@@ -152,20 +149,22 @@ func (ss *session) startDownload(rid uint32, path string) {
 			ss.fs.mu.Unlock()
 		}()
 		buf := make([]byte, fsChunkSize)
-		sent := 0
 		for {
-			n, rerr := io.ReadFull(f, buf)
-			if n > 0 {
-				if !d.waitWindow(ctx, sent) {
-					if ctx.Err() == nil {
-						ss.fsErr(rid, "transfer stalled")
-					}
-					return
+			size, ok := d.waitWindow(ctx)
+			if !ok {
+				if ctx.Err() == nil {
+					ss.fsErr(rid, "transfer stalled")
 				}
+				return
+			}
+			n, rerr := io.ReadFull(f, buf[:size])
+			if n > 0 {
+				d.mu.Lock()
+				d.pace.send(time.Now(), n)
+				d.mu.Unlock()
 				if err := ss.tr.SendChunk(ctx, rid, buf[:n]); err != nil {
 					return
 				}
-				sent++
 			}
 			if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
 				ss.sendJSON(map[string]any{"t": "fs_end", "rid": rid})
@@ -179,22 +178,22 @@ func (ss *session) startDownload(rid uint32, path string) {
 	}()
 }
 
-// waitWindow blocks until fewer than fsWindow chunks are unacknowledged.
-func (d *fsDownload) waitWindow(ctx context.Context, sent int) bool {
+// waitWindow blocks until more may be sent, and says how much.
+func (d *fsDownload) waitWindow(ctx context.Context) (size int, ok bool) {
 	timeout := time.NewTimer(fsAckTimeout)
 	defer timeout.Stop()
 	for {
 		d.mu.Lock()
-		inflight := sent - d.acked
+		full, size := d.pace.full(), d.pace.chunk()
 		d.mu.Unlock()
-		if inflight < fsWindow {
-			return true
+		if !full {
+			return size, true
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return 0, false
 		case <-timeout.C:
-			return false
+			return 0, false
 		case <-d.ackCh:
 		}
 	}

@@ -74,7 +74,7 @@ internal class SessionFiles(
 
     private class Download {
         @Volatile var cancelled = false
-        var acked = 0L
+        val pace = FilePace()
         val lock = Object()
         fun cancel() = synchronized(lock) { cancelled = true; lock.notifyAll() }
     }
@@ -93,7 +93,7 @@ internal class SessionFiles(
                 "fs_list" -> list(rid, m.opt("path") as? String ?: "")
                 "fs_get" -> download(rid, m.opt("path") as? String ?: "")
                 "fs_ack" -> synchronized(this) { downloads[rid] }?.let { d ->
-                    synchronized(d.lock) { d.acked = maxOf(d.acked, m.optLong("n")); d.lock.notifyAll() }
+                    synchronized(d.lock) { d.pace.ack(m.optLong("n"), System.nanoTime() / 1_000_000); d.lock.notifyAll() }
                 }
                 "fs_put" -> upload(rid, m)
                 "fs_end" -> finish(rid)
@@ -140,23 +140,23 @@ internal class SessionFiles(
             input.use {
                 val buf = ByteArray(4 + CHUNK)
                 for (i in 0 until 4) buf[i] = (rid ushr (8 * i)).toByte()
-                var sent = 0L
-                while (!d.cancelled) {
+                while (true) {
+                    val size = waitWindow(d)
+                    if (size == 0) {
+                        if (!d.cancelled) fail(rid, "transfer stalled")
+                        return
+                    }
                     var n = 0
-                    while (n < CHUNK) {
-                        val r = input.read(buf, 4 + n, CHUNK - n)
+                    while (n < size) {
+                        val r = input.read(buf, 4 + n, size - n)
                         if (r < 0) break
                         n += r
                     }
                     if (n > 0) {
-                        if (!waitWindow(d, sent)) {
-                            if (!d.cancelled) fail(rid, "transfer stalled")
-                            return
-                        }
+                        synchronized(d.lock) { d.pace.send(n, System.nanoTime() / 1_000_000) }
                         if (!sendChunk(buf.copyOf(4 + n))) return
-                        sent++
                     }
-                    if (n < CHUNK) {
+                    if (n < size) {
                         send(JSONObject().put("t", "fs_end").put("rid", rid))
                         return
                     }
@@ -172,15 +172,15 @@ internal class SessionFiles(
         }
     }
 
-    /** Waits until fewer than [WINDOW] chunks are unacknowledged. */
-    private fun waitWindow(d: Download, sent: Long): Boolean = synchronized(d.lock) {
+    /** Waits until more may be sent and returns how much; 0 if cancelled or stalled. */
+    private fun waitWindow(d: Download): Int = synchronized(d.lock) {
         val deadline = System.nanoTime() + ACK_TIMEOUT_MS * 1_000_000
-        while (!d.cancelled && sent - d.acked >= WINDOW) {
+        while (!d.cancelled && d.pace.full) {
             val left = (deadline - System.nanoTime()) / 1_000_000
-            if (left <= 0) return false
+            if (left <= 0) return 0
             d.lock.wait(left)
         }
-        !d.cancelled
+        if (d.cancelled) 0 else d.pace.chunk
     }
 
     private fun upload(rid: Long, m: JSONObject) {
@@ -261,7 +261,6 @@ internal class SessionFiles(
 
     companion object {
         const val CHUNK = 256 shl 10
-        const val WINDOW = 8
         const val MAX_TRANSFERS = 4
         const val MAX_UPLOAD = 4L shl 30
         const val ACK_TIMEOUT_MS = 60_000L

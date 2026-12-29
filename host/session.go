@@ -898,6 +898,8 @@ func (ss *session) waitForSlot() bool {
 	return true
 }
 
+const noScreenMsg = "This PC has no active screen, so there is no picture. Open its lid, or switch on or plug in a monitor."
+
 func (ss *session) captureLoop() {
 	var (
 		capt      *capturer
@@ -963,7 +965,7 @@ func (ss *session) captureLoop() {
 		}
 		mons := listMonitors()
 		if len(mons) == 0 {
-			return errors.New("no monitors found")
+			return errors.New(noScreenMsg)
 		}
 		announce = announce || !slices.Equal(mons, screens)
 		screens = mons
@@ -1044,6 +1046,24 @@ func (ss *session) captureLoop() {
 		return nil
 	}
 
+	blank := false // no screen at all: lid closed, monitor unplugged or, for some, switched off
+	noScreen := func(on bool) {
+		if on != blank {
+			blank = on
+			msg := ""
+			if on {
+				msg = noScreenMsg
+			}
+			ss.sendJSON(map[string]string{"t": "status", "msg": msg})
+		}
+	}
+	for len(listMonitors()) == 0 {
+		noScreen(true)
+		if sleepCtx(ss.ctx, time.Second); ss.ctx.Err() != nil {
+			return
+		}
+	}
+	noScreen(false)
 	if err := setup(true); err != nil {
 		ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
 		return
@@ -1121,7 +1141,9 @@ func (ss *session) captureLoop() {
 
 		if start.Sub(lastScreens) >= time.Second { // another resolution, a screen added or removed
 			lastScreens = start
-			if now := listMonitors(); len(now) > 0 && !slices.Equal(now, screens) {
+			now := listMonitors()
+			noScreen(len(now) == 0)
+			if len(now) > 0 && !slices.Equal(now, screens) {
 				ss.srv.logf("the screens changed: %+v", now)
 				ss.forceKey.Store(true)
 				_ = setup(true)
