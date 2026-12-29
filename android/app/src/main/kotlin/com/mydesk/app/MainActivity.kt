@@ -240,7 +240,7 @@ class MainActivity : AppCompatActivity() {
     private fun isAssetOrigin(u: Uri) = u.scheme == "https" && u.host == WebViewAssetLoader.DEFAULT_DOMAIN && u.port == -1
 
     private fun handleIntent(i: Intent?) {
-        if (i == null) return
+        if (i == null || rendererGone) return // the activity that replaces this one gets it too
         val trusted = i.getStringExtra(EXTRA_RESUME_TOKEN) == AppCore.resumeToken
         i.removeExtra(EXTRA_RESUME_TOKEN)
         if (trusted && i.getBooleanExtra(EXTRA_RESUME_CAPTURE, false)) {
