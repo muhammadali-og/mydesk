@@ -354,7 +354,7 @@ clipboard  hello "clipfiles":true  images and files on the clipboard; needs `cli
 
 ---------------------------------------------------------------------------
 #### B4b. Administrator access (Windows, 3.7)
-In service mode the process that injects the viewer's input is SYSTEM, so Windows itself keeps that input out of nothing. `perm.admin` says whether this session may answer Windows' administrator prompts and use programs that run as administrator.
+In service mode the process that injects the viewer's input is SYSTEM, so Windows doesn't keep that input out of anything. `perm.admin` says whether this session may answer Windows' administrator prompts and use programs that run as administrator.
 
 ```
 hello "admin":true     the host knows this permission: service mode, or MyDesk run as administrator
@@ -373,7 +373,7 @@ An older viewer shows the `error` as text; an older host has none of these field
   * for keys: the window in front, or the one with the focus, belongs to a program above the user's integrity level, with UIAccess, or one that can't be read;
   * for mouse buttons: the window under the pointer does; for the wheel: either of them.
 
-  Pointer moves, releases of what was pressed before, Win+D, Ctrl+Shift+Esc and Lock always work. Ctrl+Alt+Del works only at the sign-in or lock screen.
+  Pointer moves, releases of what was pressed before, Win+D, Ctrl+Shift+Esc and Lock work whatever window is in front. Ctrl+Alt+Del works only at the sign-in or lock screen.
 * **How strong it is.** As strong as UAC on that PC, not stronger: for an administrator account Windows has known ways around its prompt, and with UAC off the permission means nothing. A program that the viewer starts there can also swap windows between the look and the press.
 * **Without service mode** (`elevate`) Windows drops input for such windows by itself and tells nobody; the host says so with the same `error`. `askadmin` then asks the person whether MyDesk may become a service, and Windows asks for approval. It is offered only to an administrator account with UAC on, and the installer changes nothing unless the service keeps the PC's ID (`-service install -keep-id <id>`). Password, trusted devices and resume tickets don't carry over, so the viewer sends an interactive request after it reconnects, and the person there answers it in the service's own prompt.
 
