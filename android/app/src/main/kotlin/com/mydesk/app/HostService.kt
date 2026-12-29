@@ -32,6 +32,7 @@ class HostService : Service() {
     @Volatile private var lastNotif = ""
     @Volatile private var stopping = false
     private val notifLock = Any()
+    private val inTurn = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val askedControl = ConcurrentHashMap.newKeySet<String>() // sessions askForControl was called for
     private var prevSessions = 0
@@ -298,7 +299,7 @@ class HostService : Service() {
         if (!active()) return
         AppCore.io.execute {
             if (!active()) return@execute
-            try {
+            try { synchronized(inTurn) { // or an older state, handled last, takes the wake locks again after the session
                 val st = JSONObject(AppCore.host.stateJson())
                 val sessions = st.optJSONArray("sessions")
                 val n = sessions?.length() ?: 0
@@ -334,7 +335,7 @@ class HostService : Service() {
                 prevResuming = resuming
                 val key = "$id|$capturing|$n|$who|${AppCore.captureMode}|$resuming|$resumeWho"
                 if (n > 0 || resuming > 0) acquireWake() else releaseWake()
-                keepLit(n > 0 && capturing)
+                keepLit((n > 0 || resuming > 0) && capturing) // let go during a short break, the screen would go dark at once
                 if (key != lastNotif) {
                     synchronized(notifLock) {
                         if (!active()) return@execute
@@ -342,7 +343,7 @@ class HostService : Service() {
                         nm.notify(NOTIF_ID, buildNotification(id, capturing, n, who))
                     }
                 }
-            } catch (_: Exception) {}
+            } } catch (_: Exception) {}
         }
     }
 
@@ -370,7 +371,7 @@ class HostService : Service() {
             lit = null
         } else if (lit?.isHeld != true) {
             @Suppress("DEPRECATION") // the flag that replaces it needs a window
-            lit = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "MyDesk:watched").apply {
+            lit = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE, "MyDesk:watched").apply {
                 setReferenceCounted(false)
                 acquire(6 * 60 * 60 * 1000L)
             }
