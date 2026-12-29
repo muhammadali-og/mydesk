@@ -42,6 +42,13 @@ const (
 // h264High finds an offer to decode the High profile in packets of the kind we send.
 var h264High = regexp.MustCompile(`(?i)packetization-mode=1;profile-level-id=6400`)
 
+// playoutDelay tells the viewer to show each picture as soon as it can. Without
+// it Chromium's receiver smooths them out first: 24 ms later, and it dropped
+// some on the way (measured on a clean line).
+const playoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
+
+var playoutDelay = []byte{0, 0, 0} // from 0 to 0 ms
+
 var errNoVideo = errors.New("no video track on this connection")
 
 // videoWriter is where a session's screen goes: the WebRTC track (*videoTrack).
@@ -64,6 +71,7 @@ func (c *secureChannel) videoSink() videoWriter {
 type videoTrack struct {
 	mu       sync.Mutex // write
 	track    *webrtc.TrackLocalStaticRTP
+	delayID  uint8 // of the playout delay in the packets; 0: the viewer doesn't know it
 	pk       rtp.Packetizer
 	t0       time.Time
 	estimate func() cc.BandwidthEstimator
@@ -76,6 +84,9 @@ type videoTrack struct {
 func newRTCPeer(conf webrtc.Configuration, opts ...func(*webrtc.API)) (*webrtc.PeerConnection, func() cc.BandwidthEstimator, error) {
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterDefaultCodecs(); err != nil {
+		return nil, nil, err
+	}
+	if err := m.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: playoutDelayURI}, webrtc.RTPCodecTypeVideo); err != nil {
 		return nil, nil, err
 	}
 	reg := &interceptor.Registry{}
@@ -137,6 +148,11 @@ func attachVideo(pc *webrtc.PeerConnection, estimate func() cc.BandwidthEstimato
 	}
 	v := &videoTrack{track: track, high: high, estimate: estimate, t0: time.Now(),
 		pk: rtp.NewPacketizer(videoMTU, 0, 0, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), 90000)}
+	for _, x := range sender.GetParameters().HeaderExtensions {
+		if x.URI == playoutDelayURI {
+			v.delayID = uint8(x.ID)
+		}
+	}
 	go func() { // RTCP: key-frame requests; the interceptors consume the rest
 		for {
 			pkts, _, err := sender.ReadRTCP()
@@ -163,6 +179,11 @@ func (v *videoTrack) write(au []byte) error {
 	ts := uint32(time.Since(v.t0) * 90 / time.Millisecond)
 	for _, p := range v.pk.Packetize(au, 0) {
 		p.Timestamp = ts
+		if v.delayID != 0 {
+			if err := p.SetExtension(v.delayID, playoutDelay); err != nil {
+				return err
+			}
+		}
 		if err := v.track.WriteRTP(p); err != nil {
 			return err
 		}

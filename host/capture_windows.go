@@ -81,6 +81,7 @@ type capturer struct {
 	dd         *dupl     // nil: GDI
 	ddWorked   bool      // duplication worked here before: worth retrying after it is lost
 	ddRetry    time.Time // when to try it again
+	ddLost     time.Time // when it was lost and opened again at once
 	current    bool      // pix holds dd's last image and the cursor
 	noCursor   bool
 	gpu        *gpuDev // the encoder takes pictures that stay on this graphics chip; nil: it can't
@@ -182,6 +183,10 @@ func (c *capturer) next(wait time.Duration) (pix []byte, changed bool, err error
 		default: // access lost (mode change, desktop switch...): GDI until it works again
 			c.dd.close()
 			c.dd = nil
+			if now := time.Now(); now.Sub(c.ddLost) > ddRetryGap { // the first time in a while: most often it works again at once
+				c.dd, _ = newDupl(c.mon)
+				c.ddLost = now
+			}
 			c.ddRetry = time.Now().Add(ddRetryGap)
 		}
 	}

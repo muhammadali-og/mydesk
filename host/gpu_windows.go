@@ -12,6 +12,7 @@ import (
 	"math"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unsafe"
 )
@@ -74,6 +75,7 @@ type gpuDev struct {
 	dev, ctx   comObj
 	vdev, vctx comObj // the video processor; 0: pictures go through the CPU
 	luid       int64  // the adapter
+	name       string // of the chip
 	refs       int
 	encoding   atomic.Int32 // pictures an encoder is working on (dupl.acquire)
 }
@@ -86,7 +88,7 @@ var (
 // openGPU returns the device of an adapter; close gives it back.
 func openGPU(ad comObj) (*gpuDev, error) {
 	var desc struct { // DXGI_ADAPTER_DESC
-		_    [128]uint16
+		name [128]uint16
 		_    [4]uint32
 		_    [3]uintptr
 		luid int64
@@ -100,7 +102,7 @@ func openGPU(ad comObj) (*gpuDev, error) {
 		g.refs++
 		return g, nil
 	}
-	g := &gpuDev{luid: desc.luid, refs: 1}
+	g := &gpuDev{luid: desc.luid, name: syscall.UTF16ToString(desc.name[:]), refs: 1}
 	const driverUnknown, sdkVersion = 0, 7 // D3D_DRIVER_TYPE_UNKNOWN: the adapter decides
 	var hr uintptr
 	for _, flags := range []uintptr{d3dCreateVideo, 0} {

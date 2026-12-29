@@ -11,7 +11,8 @@ import (
 
 type linkStat struct {
 	at          time.Time
-	fresh, sent int           // new pictures on the screen; pictures sent
+	want        int           // pictures the screen had
+	fresh, sent int           // new ones among those taken; pictures sent
 	took        time.Duration // encoding them, together
 	held        time.Duration // the next picture waited this long for the link
 	heldFrom    time.Time     // it waits since then
@@ -29,8 +30,9 @@ func (l *linkStat) hold(now time.Time, waiting bool) {
 	}
 }
 
-// report is due once a second; nil in between. est is the link's estimate in bits/s.
-func (l *linkStat) report(now time.Time, est int, hw bool) map[string]any {
+// report is due once a second; nil in between. est is the link's estimate in
+// bits/s, fps the most this PC would send, via how it encodes.
+func (l *linkStat) report(now time.Time, est, fps int, hw bool, via string) map[string]any {
 	since := now.Sub(l.at)
 	if since < time.Second {
 		return nil
@@ -39,12 +41,12 @@ func (l *linkStat) report(now time.Time, est int, hw bool) map[string]any {
 	idle, total := cpuTimes()
 	cpu := 0
 	if d := total - l.total; l.total > 0 && total > l.total {
-		cpu = int(100 - 100*(idle-l.idle)/d)
+		cpu = clampInt(int(100-100*float64(idle-l.idle)/float64(d)), 0, 100)
 	}
 	per := func(n int) int { return int(float64(n)/since.Seconds() + 0.5) }
 	first := l.at.IsZero()
-	m := map[string]any{"t": "stat", "new": per(l.fresh), "sent": per(l.sent), "enc": int(l.took.Milliseconds()) / max(l.sent, 1),
-		"held": min(100, int(100*l.held/since)), "est": est / 1000, "cpu": cpu, "hw": hw}
+	m := map[string]any{"t": "stat", "want": min(per(l.want), fps), "new": per(l.fresh), "sent": per(l.sent), "enc": int(l.took.Milliseconds()) / max(l.sent, 1),
+		"held": min(100, int(100*l.held/since)), "est": est / 1000, "cpu": cpu, "hw": hw, "via": via}
 	*l = linkStat{at: now, heldFrom: l.heldFrom, idle: idle, total: total}
 	if first {
 		return nil

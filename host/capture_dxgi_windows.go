@@ -90,10 +90,35 @@ type dupl struct {
 	onGPU   bool   // which of the two is the last
 	have    bool   // it is a real image (the first frame is often black)
 	w, h    int
-	changed []rect // onGPU: what the last frame changed, in screen pixels; nil = everything
+	tick    time.Duration // from one picture of the screen to the next; 0 = not known
+	present time.Duration // when the last image came on the screen (screenClock)
+	shown   int           // images the screen had, also those that were skipped, since someone set it to 0
+	changed []rect        // onGPU: what the last frame changed, in screen pixels; nil = everything
 	meta    []byte
 
 	ptrDrawn bool // Windows gives no pointer apart from the image: hidden, or (window drags) drawn into it
+}
+
+var (
+	pQueryPerformanceCounter   = kernel32.NewProc("QueryPerformanceCounter")
+	pQueryPerformanceFrequency = kernel32.NewProc("QueryPerformanceFrequency")
+
+	clockRate = sync.OnceValue(func() (f int64) {
+		pQueryPerformanceFrequency.Call(uintptr(unsafe.Pointer(&f)))
+		return max(f, 1)
+	})
+)
+
+func clockTime(ticks int64) time.Duration {
+	f := clockRate()
+	return time.Duration(ticks/f)*time.Second + time.Duration(ticks%f)*time.Second/time.Duration(f)
+}
+
+// screenClock is the time on the clock that Windows stamps the screen's pictures with.
+func screenClock() time.Duration {
+	var c int64
+	pQueryPerformanceCounter.Call(uintptr(unsafe.Pointer(&c)))
+	return clockTime(c)
 }
 
 // errNoDesktopFrame: no image yet; read this one through GDI.
@@ -157,6 +182,9 @@ func duplicate(ad, out comObj, mon Monitor) (_ *dupl, err error) {
 	}
 	var dd dxgiDuplDesc
 	d.dd.call(vDuplGetDesc, uintptr(unsafe.Pointer(&dd)))
+	if dd.RefreshNum > 0 {
+		d.tick = time.Second * time.Duration(dd.RefreshDen) / time.Duration(dd.RefreshNum)
+	}
 	if dd.Rotation > 1 { // the texture would be unrotated
 		return nil, errors.New("desktop duplication: rotated screen")
 	}
@@ -193,6 +221,8 @@ func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current, noCurs
 			d.ptrDrawn = fi.PointerVisible == 0
 		}
 		if fi.LastPresentTime != 0 { // else only the pointer moved
+			d.present = clockTime(fi.LastPresentTime)
+			d.shown += max(1, int(fi.AccumulatedFrames))
 			if err = d.take(res); err == nil {
 				if d.onGPU && d.have && current {
 					d.changed = d.changes(int(fi.MetadataSize))

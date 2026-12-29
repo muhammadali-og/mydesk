@@ -9,6 +9,7 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -914,6 +915,10 @@ func (ss *session) captureLoop() {
 		fineAsked *bool
 
 		vid videoState // WebRTC video track (video.go): H.264 instead of JPEG tiles
+
+		pace        pacer
+		lastPresent time.Duration
+		lastMethod  string
 	)
 	// Service mode: capture from whichever desktop has the input. The thread
 	// stays locked so the desktop it is attached to stays with this loop.
@@ -975,9 +980,6 @@ func (ss *session) captureLoop() {
 		if err != nil {
 			return err
 		}
-		if capt == nil || c.method() != capt.method() {
-			ss.srv.logf("capture: %s, %dx%d", c.method(), c.outW, c.outH)
-		}
 		capt = c
 		if !announce && enc != nil && c.outW == prevW && c.outH == prevH {
 			return nil // same picture size: keep the encoder, a key frame follows
@@ -985,14 +987,19 @@ func (ss *session) captureLoop() {
 		enc = newEncoder(c.outW, c.outH)
 		// Another quality, or the same request again: a new encoder would stop
 		// the picture for half a second.
-		same := vid.enc != nil && !ss.noVideo.Load() && vid.fps == st.FPS && c.outW == prevW && c.outH == prevH && mon == prevMon
+		same := vid.enc != nil && !ss.noVideo.Load() && (vid.fps == st.FPS || vid.enc.QP) && c.outW == prevW && c.outH == prevH && mon == prevMon
 		if vid.enc != nil && !same {
 			vid.enc.Close()
 			vid.enc = nil
 			vid.stat.heldFrom = time.Time{} // nothing waits for the link any more
 		}
-		if same {
-			vid.key = true
+		if same { // the next picture is taken as a whole anyway; what is finer now is sharpened at rest
+			vid.fps = st.FPS
+			if vid.enc.QP {
+				vid.qp.rough = float64(c.outW * c.outH)
+			} else {
+				vid.settle = videoSettle
+			}
 		} else if ss.info.Video && !ss.noVideo.Load() {
 			var g *gpuDev
 			if c.dd != nil {
@@ -1003,19 +1010,23 @@ func (ss *session) captureLoop() {
 				ss.srv.logf("video: %v; sending JPEG frames instead", err)
 				ss.noVideo.Store(true)
 			} else {
-				kind := "Windows' software encoder"
+				via := "Windows' software encoder"
 				if ve.HW {
-					kind = "graphics chip"
+					via = "graphics chip"
 				}
-				mode := "constant quality"
-				if !ve.QP {
-					mode = "constant bitrate"
+				if ve.gpu != nil {
+					via = ve.gpu.g.name
+				}
+				if ve.QP {
+					via += ", constant quality"
+				} else {
+					via += ", constant bitrate"
 				}
 				if ve.gpu != nil { // while the viewer draws the pointer itself
-					mode += ", no copies"
+					via += ", no copies"
 				}
-				ss.srv.logf("video: H.264 %dx%d, %s, %s", ve.W, ve.H, kind, mode)
-				vid = videoState{enc: ve, fps: st.FPS, key: true, est: vid.est, stat: vid.stat, results: make(chan videoResult, 4)}
+				ss.srv.logf("video: H.264 %dx%d, %s", ve.W, ve.H, via)
+				vid = videoState{enc: ve, via: via, fps: st.FPS, key: true, est: vid.est, stat: vid.stat, results: make(chan videoResult, 4)}
 			}
 		}
 		p := ss.permissions()
@@ -1045,14 +1056,18 @@ func (ss *session) captureLoop() {
 			}
 		default:
 		}
-		if ss.stat.Load() {
-			if m := vid.stat.report(time.Now(), vid.est, vid.enc != nil && vid.enc.HW); m != nil {
-				ss.sendJSON(m)
-			}
-		}
 		ss.mu.Lock()
 		st := ss.settings
 		ss.mu.Unlock()
+		if ss.stat.Load() {
+			fps := st.FPS
+			if !vid.fastEnough(fps) {
+				fps = videoSoftFPS
+			}
+			if m := vid.stat.report(time.Now(), vid.est, fps, vid.enc != nil && vid.enc.HW, vid.via); m != nil {
+				ss.sendJSON(m)
+			}
+		}
 		frameGap := time.Second / time.Duration(st.FPS)
 		start := time.Now()
 
@@ -1121,6 +1136,9 @@ func (ss *session) captureLoop() {
 		wait := time.Duration(0)
 		if vid.enc != nil {
 			wait = vid.wait()
+			if fine != nil && len(fine.due(start, 1)) > 0 {
+				wait = min(wait, 10*time.Millisecond) // more text to sharpen, as soon as the last tiles have arrived
+			}
 		}
 		asked := ss.cursor.Load()
 		if asked != feedAsked {
@@ -1147,6 +1165,14 @@ func (ss *session) captureLoop() {
 			continue
 		}
 		failures = 0
+		if m := capt.method() + ", " + strconv.Itoa(capt.outW) + "x" + strconv.Itoa(capt.outH); m != lastMethod {
+			ss.srv.logf("capture: %s", m)
+			lastMethod = m
+		}
+		if capt.dd != nil {
+			vid.stat.want += capt.dd.shown
+			capt.dd.shown = 0
+		}
 		if vid.enc != nil {
 			var rects []rect
 			switch {
@@ -1177,9 +1203,12 @@ func (ss *session) captureLoop() {
 			if !vid.fastEnough(st.FPS) {
 				gap = time.Second / videoSoftFPS
 			}
-			// Stop short of the full gap: next() then waits for the screen's own
-			// next frame, so motion keeps the screen's rhythm.
-			if d := gap*8/10 - time.Since(start); changed && capt.dd != nil && d > 0 {
+			if d := capt.dd; changed && d != nil && d.tick > 0 && d.present != lastPresent {
+				lastPresent = d.present
+				if d := pace.next(d.present, d.tick, gap) - screenClock(); d > 0 {
+					sleepCtx(ss.ctx, min(d, gap))
+				}
+			} else if d := gap*8/10 - time.Since(start); changed && capt.dd != nil && d > 0 {
 				sleepCtx(ss.ctx, d)
 			} else if d := gap - time.Since(start); capt.dd == nil && d > 0 {
 				sleepCtx(ss.ctx, d)
@@ -1195,6 +1224,9 @@ func (ss *session) captureLoop() {
 			}
 			seq++
 			vid.stat.fresh++
+			if capt.dd == nil {
+				vid.stat.want++
+			}
 			vid.stat.sent++
 			frame := packFrame(seq, key, enc.w, enc.h, rects, jpegs)
 			ss.inFlight.Add(1)
@@ -1215,6 +1247,7 @@ func (ss *session) captureLoop() {
 type videoState struct {
 	enc      *h264Encoder
 	fps      int       // it was opened for
+	via      string    // what it is, for the log and the viewer
 	key      bool      // a key frame is due
 	dirty    bool      // the screen changed since the last frame went to the encoder
 	area     float64   // ... by this many pixels
@@ -1311,12 +1344,15 @@ func (ss *session) sendVideo(v *videoState, capt *capturer, pix []byte, rects []
 	if len(rects) > 0 {
 		v.dirty = true
 		v.stat.fresh++
+		if capt.dd == nil {
+			v.stat.want++
+		}
 	}
 	for _, r := range rects {
 		v.area += float64(r.W * r.H)
 	}
 	still := now.Sub(v.lastSent)
-	sharpen := v.qp.rough > 0 && still > qpRest
+	sharpen := v.qp.rough > 0 && now.Sub(v.qp.moved) > qpRest
 	if !v.dirty && !v.key && !sharpen && still < videoHeartbeat && (v.settle == 0 || still < videoSettleGap*8/10) {
 		return true
 	}
@@ -1332,7 +1368,7 @@ func (ss *session) sendVideo(v *videoState, capt *capturer, pix []byte, rects []
 	area := min(v.area, whole)
 	if v.key { // everything is coded anew: past changes say nothing about its size
 		area = whole
-		v.qp.density, v.qp.rough = 0, 0
+		v.qp.density, v.qp.rough, v.qp.moved = 0, 0, time.Time{} // it may take its time, or it blurs everything
 	}
 	link := v.est
 	if link <= 0 {

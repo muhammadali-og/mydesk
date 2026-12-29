@@ -17,6 +17,7 @@ import (
 // over the video; they are taken away the moment they change.
 
 const (
+	fineRestMax = 10 * time.Second       // a clock, a counter: they would flip between the two all the time
 	fineRest    = 700 * time.Millisecond // longer than half a blink of a text cursor, whose tile stays video
 	fineBatch   = 48                     // tiles at a time: the capture loop waits for them
 	fineMaxTile = 7 << 10                // a larger one is a photo, where nobody sees the difference
@@ -27,16 +28,19 @@ const (
 
 type fineLayer struct {
 	w, h, cols, rows int
-	moved            []time.Time // when the tile changed last; zero = looked at since
-	shown            []bool      // it lies over the viewer's video
+	moved            []time.Time     // when the tile changed last; zero = looked at since
+	shown            []bool          // it lies over the viewer's video
+	since            []time.Time     // ... since then
+	rest             []time.Duration // how long it has to stay unchanged first
 	seq              uint32
 }
 
 func newFineLayer(w, h int, now time.Time) *fineLayer {
 	f := &fineLayer{w: w, h: h, cols: (w + tileSize - 1) / tileSize, rows: (h + tileSize - 1) / tileSize}
-	f.moved, f.shown = make([]time.Time, f.cols*f.rows), make([]bool, f.cols*f.rows)
+	n := f.cols * f.rows
+	f.moved, f.shown, f.since, f.rest = make([]time.Time, n), make([]bool, n), make([]time.Time, n), make([]time.Duration, n)
 	for i := range f.moved {
-		f.moved[i] = now
+		f.moved[i], f.rest[i] = now, fineRest
 	}
 	return f
 }
@@ -51,6 +55,11 @@ func (f *fineLayer) changed(now time.Time, rects []rect) []rect {
 				f.moved[i] = now
 				if f.shown[i] {
 					f.shown[i], gone[i], any = false, true, true
+					if now.Sub(f.since[i]) < 4*f.rest[i] { // it didn't stay for long
+						f.rest[i] = min(2*f.rest[i], fineRestMax)
+					} else {
+						f.rest[i] = fineRest
+					}
 				}
 			}
 		}
@@ -64,7 +73,7 @@ func (f *fineLayer) changed(now time.Time, rects []rect) []rect {
 // due lists up to n tiles that have come to rest.
 func (f *fineLayer) due(now time.Time, n int) (tiles []int) {
 	for i, t := range f.moved {
-		if !t.IsZero() && now.Sub(t) >= fineRest {
+		if !t.IsZero() && now.Sub(t) >= f.rest[i] {
 			if tiles = append(tiles, i); len(tiles) == n {
 				break
 			}
@@ -74,7 +83,7 @@ func (f *fineLayer) due(now time.Time, n int) (tiles []int) {
 }
 
 // frame packs those of the tiles that the video spoils; nil if there are none.
-func (f *fineLayer) frame(pix []byte, tiles []int) []byte {
+func (f *fineLayer) frame(now time.Time, pix []byte, tiles []int) []byte {
 	pngs := make([][]byte, len(tiles))
 	at := func(i int) rect {
 		x, y := i%f.cols*tileSize, i/f.cols*tileSize
@@ -99,7 +108,7 @@ func (f *fineLayer) frame(pix []byte, tiles []int) []byte {
 	for n, i := range tiles {
 		f.moved[i] = time.Time{}
 		if p := pngs[n]; p != nil && len(p) <= fineMaxTile {
-			f.shown[i] = true
+			f.shown[i], f.since[i] = true, now
 			rects, data = append(rects, at(i)), append(data, p)
 		}
 	}
@@ -164,7 +173,7 @@ func (ss *session) sendFine(f *fineLayer, v *videoState, capt *capturer, rects [
 	if err != nil {
 		return true
 	}
-	b := f.frame(pix, due)
+	b := f.frame(now, pix, due)
 	if b == nil {
 		return true
 	}
