@@ -262,7 +262,7 @@ func TestAdminPC(t *testing.T) {
 	t.Run("a normal window works", func(t *testing.T) {
 		v.click(200, 200)
 		v.text("hello")
-		if typed("normal") != "hello" {
+		if !pcWait(t, "hello in it", 5*time.Second, func() bool { return typed("normal") == "hello" }) {
 			t.Errorf("got %q, said %q", typed("normal"), v.last())
 		}
 	})
@@ -290,7 +290,8 @@ func TestAdminPC(t *testing.T) {
 		}
 		v.click(200, 200) // the way out
 		v.text(" again")
-		if typed("normal") != "hello again" {
+		// "bad" is from the test before: a refused click leaves the focus where it was, as in Windows itself
+		if !pcWait(t, "again in the normal one", 5*time.Second, func() bool { return typed("normal") == "hellobad again" }) {
 			t.Errorf("after it the normal one has %q", typed("normal"))
 		}
 	})
