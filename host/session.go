@@ -218,6 +218,7 @@ type session struct {
 
 	adminDenied int          // how often the PC user refused administrator access
 	adminAfter  time.Time    // no new prompt for it before then
+	adminWait   atomic.Bool  // the PC user is being asked for it: nothing else is said about it
 	adminSaid   atomic.Int64 // when the viewer was last told that something needs it, Unix ms
 
 	inFlight atomic.Int32
@@ -1165,7 +1166,7 @@ func (ss *session) captureLoop() {
 					msg = "Secure desktop (UAC / lock screen) is active - screen unavailable"
 				}
 				ss.sendJSON(map[string]string{"t": "status", "msg": msg})
-				if secure && ss.srv.elevator() != nil && ss.permissions().Input {
+				if secure && !ss.adminWait.Load() && ss.srv.elevator() != nil && ss.permissions().Input {
 					ss.adminSay("The lock screen or one of Windows' own prompts is open there. MyDesk can only show and control those with administrator access.")
 				}
 				ss.forceKey.Store(true)

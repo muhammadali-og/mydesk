@@ -266,7 +266,7 @@ func (ss *session) adminSay(msg string) {
 // adminRefused tells the viewer why its click or key did nothing.
 func (ss *session) adminRefused() {
 	now := time.Now().UnixMilli()
-	if last := ss.adminSaid.Load(); now-last < adminSayGap.Milliseconds() || !ss.adminSaid.CompareAndSwap(last, now) {
+	if last := ss.adminSaid.Load(); ss.adminWait.Load() || now-last < adminSayGap.Milliseconds() || !ss.adminSaid.CompareAndSwap(last, now) {
 		return
 	}
 	switch {
@@ -319,8 +319,10 @@ func (ss *session) askAdmin() error {
 		return errors.New("Too many requests. Try again in a minute.")
 	}
 	s.logf("%s (%s) asks for administrator access", ss.info.Name, ss.info.IP)
+	ss.adminWait.Store(true)
 	go func() {
 		defer s.adminAsking.Store(false)
+		defer ss.adminWait.Store(false)
 		allowed, err := s.adminPrompt(ss.ctx, ss.info.Name, !s.adminPC)
 		s.asks.release()
 		switch {
