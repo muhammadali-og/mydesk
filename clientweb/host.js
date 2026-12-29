@@ -157,7 +157,7 @@ export function initHost(bridge, hooks) {
 
   function renderCard() {
     $('hostId').textContent = vm.idText || '—';
-    $('hostCopy').disabled = !vm.id;
+    $('hostCopy').disabled = $('hostLink').disabled = !vm.id;
     $('hostName').textContent = vm.name;
     $('hostFp').textContent = vm.fingerprint || '—';
     $('hostPw').textContent = vm.passwordSet ? 'Set' : 'Not set. Others need your approval.';
@@ -224,6 +224,10 @@ export function initHost(bridge, hooks) {
     if (ok) toast(okMsg, true); else toast('Could not copy. Select the text and copy it yourself.');
   }
   $('hostCopy').addEventListener('click', () => { if (vm.id) copyText(vm.id, 'ID copied'); });
+  // Only the ID, never a support code: a message can be passed on.
+  $('hostLink').addEventListener('click', () => {
+    if (vm.id) copyText('https://muhammadali-og.github.io/mydesk/#connect=' + vm.id, 'Link copied. Send it to the person who should connect; you will be asked before they get in.');
+  });
 
   $('hostSwitch').addEventListener('change', async (e) => {
     const on = e.target.checked;
