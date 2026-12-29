@@ -241,7 +241,7 @@ Under *Settings → This app → Advanced: network servers*:
 * **Copy and paste:** copy on one side (Ctrl+C, or right-click → Copy) and paste on the other with Ctrl+V. Text, pictures, files and folders work both ways between two PCs in the MyDesk app.
   * From the remote PC, up to 100 MB come over by themselves. For more, press **Copy to this PC** on the card that appears. To the remote PC, Ctrl+V sends any size (up to 4 GB a file).
   * **A card shows each copy:** the file, how many of how many, the size, the speed, the time left, and Cancel. If something can't be copied, it says why.
-  * After a lost connection the copy starts again at its first file.
+  * After a lost connection the copy starts again at its first file (not when that PC is in service mode: there you connect and copy again).
   * Up to 2000 files at once; empty folders are left out. A browser can't put files on your clipboard, so there they are offered as downloads.
   * A password that a password manager marks as hidden is never sent.
   * Connecting changes neither clipboard. Switch sharing off under *Clipboard* in the toolbar.

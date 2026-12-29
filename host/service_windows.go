@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -209,6 +210,9 @@ func (svcHandler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 			case svc.Interrogate:
 				status <- c.CurrentStatus
 			case svcManual:
+				if time.Now().Unix() < comeBack.Load() {
+					continue
+				}
 				_ = setServiceStart(windows.SERVICE_AUTO_START, windows.SERVICE_DEMAND_START)
 			case svcAuto:
 				_ = setServiceStart(windows.SERVICE_DEMAND_START, windows.SERVICE_AUTO_START)
@@ -444,6 +448,9 @@ func spawnHelper(session uint32, pipeName string) (windows.Handle, uint32, error
 
 // ---------- restart, shut down, sign out ----------
 
+// comeBack: until this time (Unix seconds) the service stays set to start with Windows.
+var comeBack atomic.Int64
+
 // powerPC restarts or shuts down Windows after a short notice, or signs the
 // user out. Open apps are closed even
 // with unsaved work: the point is to recover a stuck PC from far away. The
@@ -474,6 +481,12 @@ func powerPC(kind string) error {
 	doing := "restarting"
 	if kind == "shutdown" {
 		doing = "shutting down"
+	}
+	if kind == "restart" { // the viewer waits for it, whatever Start with Windows says; the window sets it back later
+		comeBack.Store(time.Now().Add(2 * time.Minute).Unix())
+		if err := setServiceStart(windows.SERVICE_DEMAND_START, windows.SERVICE_AUTO_START); err != nil {
+			return fmt.Errorf("MyDesk would not come back after the restart: %w", err)
+		}
 	}
 	msg := windows.StringToUTF16Ptr("MyDesk: a remote session is " + doing + " this PC.")
 	return windows.InitiateSystemShutdownEx(nil, msg, 5, true, kind == "restart", reasonPlanned)

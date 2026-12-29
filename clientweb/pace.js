@@ -22,7 +22,10 @@ export class Pace {
       this.#base = Math.min(this.#base, took);
       if (took > this.#base + QUEUE) {
         this.#steady = true;
-        if (c.at > this.#lowered) { this.#lowered = now; this.window = Math.max(this.window * 0.7, MIN); }   // what was sent before the last step down says nothing about it
+        if (c.at > this.#lowered) {
+          if (this.window === MIN) this.#base = took;                   // so little can't be what takes long: the way itself has become longer
+          this.#lowered = now; this.window = Math.max(this.window * 0.7, MIN);   // what was sent before the last step down says nothing about it
+        }
       } else this.window = Math.min(this.window + (this.#steady ? c.size * MIN / this.window : c.size), MAX);
     }
   }

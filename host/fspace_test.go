@@ -8,6 +8,25 @@ import (
 
 // A line of a given speed and round trip, with a file going through it: how
 // long would a mouse move wait, and how much of the line is used?
+func TestFilePaceLongerWay(t *testing.T) { // from Wi-Fi to mobile data in the middle of a file
+	p, now, n := newFilePace(), time.Unix(1000, 0), 0
+	for i := range 400 {
+		rtt := 20 * time.Millisecond
+		if i >= 100 {
+			rtt = 200 * time.Millisecond
+		}
+		for !p.full() {
+			p.send(now, p.chunk())
+			n++
+		}
+		now = now.Add(rtt)
+		p.ack(now, n)
+	}
+	if p.window < 1<<20 {
+		t.Errorf("window %d KB: it never recovers", p.window>>10)
+	}
+}
+
 func TestFilePace(t *testing.T) {
 	for _, c := range []struct {
 		name string

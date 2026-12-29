@@ -17,10 +17,11 @@ import (
 
 const (
 	restartWait  = 300 * time.Millisecond
-	restartTries = 30 // engine start, one after the other: 9 s
+	restartTries = 30               // engine start, one after the other: 9 s
+	restartSlow  = 10 * time.Second // between tries after that, once it has run: the sessions go on without a window
 	restartTimer = 0x4D44
 
-	restartsMax = 5 // in restartsIn; then something is really broken, and the user is told
+	restartsMax = 5 // in restartsIn; then slowly
 	restartsIn  = 2 * time.Minute
 )
 
@@ -54,7 +55,7 @@ func (g *restartGuard) allow(now time.Time) bool {
 }
 
 // later runs f on the window's thread, outside of the engine's callbacks.
-func (e *Chromium) later(f func()) {
+func (e *Chromium) later(wait time.Duration, f func()) {
 	e.pending = f
 	if e.timerProc == 0 {
 		e.timerProc = windows.NewCallback(func(hwnd, _, id, _ uintptr) uintptr {
@@ -66,26 +67,26 @@ func (e *Chromium) later(f func()) {
 			return 0
 		})
 	}
-	pSetTimer.Call(e.hwnd, restartTimer, uintptr(restartWait.Milliseconds()), e.timerProc)
+	pSetTimer.Call(e.hwnd, restartTimer, uintptr(wait.Milliseconds()), e.timerProc)
 }
 
 // recovers handles a failed process and reports whether it did.
 func (e *Chromium) recovers(kind COREWEBVIEW2_PROCESS_FAILED_KIND) bool {
 	switch kind {
 	case COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED:
-		if !e.launched || !e.restarts.allow(time.Now()) {
+		if !e.launched {
 			return false
 		}
 		log.Printf("[WebView2] the browser engine ended; starting it again")
 		e.tries = 0
-		e.later(e.startEngine)
+		e.later(e.restartPause(), e.startEngine)
 		return true
 	case COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED:
-		if !e.launched || !e.restarts.allow(time.Now()) {
+		if !e.launched {
 			return false
 		}
 		log.Printf("[WebView2] the page's process ended; loading the page again")
-		e.later(func() { e.Navigate(e.startURL) })
+		e.later(e.restartPause(), func() { e.Navigate(e.startURL) })
 		return true
 	}
 	return false
@@ -99,12 +100,23 @@ func (e *Chromium) startEngine() {
 
 // retry tries to start the engine once more, unless it has been tried enough.
 func (e *Chromium) retry(what string, err error) bool {
+	wait := restartWait
 	if e.tries++; e.tries > restartTries {
-		return false
+		if !e.launched {
+			return false
+		}
+		wait = restartSlow
 	}
 	log.Printf("[WebView2] %s failed (try %d): %v", what, e.tries, err)
-	e.later(e.startEngine)
+	e.later(wait, e.startEngine)
 	return true
+}
+
+func (e *Chromium) restartPause() time.Duration {
+	if e.restarts.allow(time.Now()) {
+		return restartWait
+	}
+	return restartSlow
 }
 
 // restore gives a new engine what Wails set up on the first one

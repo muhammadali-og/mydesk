@@ -120,10 +120,10 @@ type trayMsg struct {
 }
 
 type trayConfig struct {
-	Tooltip   string
-	ID        string // shown/copied, e.g. "1 234 567 890"
-	Open      func()
-	Exit      func() // ends MyDesk, the service too; nil: a notification-only icon without a menu
+	Tooltip string
+	ID      string // shown/copied, e.g. "1 234 567 890"
+	Open    func()
+	Exit    func() // ends MyDesk, the service too; nil: a notification-only icon without a menu
 	// "Start with Windows" toggle; Get reports the current state
 	AutostartGet func() bool
 	AutostartSet func(on bool) error
@@ -440,7 +440,9 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	}
 	if taskbarCreatedMsg != 0 && uint32(msg) == taskbarCreatedMsg && t != nil {
-		t.add() // Explorer restarted: put the icon back
+		if t.add() { // Explorer restarted: put the icon back
+			pTrKillTimer.Call(hwnd, trayRetryTimer)
+		}
 		return 0
 	}
 	r, _, _ := pTrDefWindowProc.Call(hwnd, msg, wparam, lparam)

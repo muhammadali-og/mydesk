@@ -57,7 +57,11 @@ func TestRouterNATPMP(t *testing.T) {
 		return append(a, b[8:12]...)
 	})
 	r := &router{gw: loopback, local: loopback}
+	start := time.Now()
 	r.find(t.Context(), pmp)
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("waited %v for UPnP although NAT-PMP had answered", took)
+	}
 	if r.pmp == "" {
 		t.Fatal("not found")
 	}

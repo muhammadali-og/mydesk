@@ -193,6 +193,10 @@ type h264Encoder struct {
 	broken bool        // the MFT stopped answering
 	warm   atomic.Bool // it has encoded a picture: the first may take a second
 	gone   atomic.Bool // closed without waiting: a late result is dropped
+
+	busyMu   sync.Mutex
+	pictures int32 // counted in gpuDev.encoding
+	letGo    bool  // no longer counted there
 }
 
 const h264Timeout = 3 * time.Second
@@ -371,7 +375,7 @@ func (e *h264Encoder) Start(bgra []byte, srcW, srcH int, key bool, bitrate, qp i
 			return errors.New("no picture to encode again")
 		}
 		r.tex, r.filled = e.gpu.hand()
-		e.gpu.g.encoding.Add(1)
+		e.busy(1)
 	}
 	timeout := h264Timeout
 	if e.gpu != nil && e.warm.Load() { // there is another way: don't let the viewer wait
@@ -385,9 +389,7 @@ func (e *h264Encoder) Start(bgra []byte, srcW, srcH int, key bool, bitrate, qp i
 	case <-stuck.C:
 		r.tex.release()
 		r.filled.release()
-		if e.gpu != nil {
-			e.gpu.g.encoding.Add(-1)
-		}
+		e.busy(-1)
 		e.broken = true
 		return errEncoderStuck
 	}
@@ -441,6 +443,22 @@ func (e *h264Encoder) Close() {
 		}
 	}
 	e.gone.Store(true)
+	e.busyMu.Lock()
+	defer e.busyMu.Unlock()
+	if e.gpu != nil && !e.letGo { // its worker may be stuck for good
+		e.letGo = true
+		e.gpu.g.encoding.Add(-e.pictures)
+	}
+}
+
+// busy counts the pictures this encoder works on (dupl.acquire).
+func (e *h264Encoder) busy(n int32) {
+	e.busyMu.Lock()
+	defer e.busyMu.Unlock()
+	if e.gpu != nil && !e.letGo {
+		e.pictures += n
+		e.gpu.g.encoding.Add(n)
+	}
 }
 
 func (e *h264Encoder) run(fps, bitrate int, high bool, ready chan<- error) {
@@ -465,9 +483,7 @@ func (e *h264Encoder) run(fps, bitrate int, high bool, ready chan<- error) {
 		au, err := m.encode(r)
 		r.tex.release()
 		r.filled.release()
-		if g != nil {
-			g.encoding.Add(-1)
-		}
+		e.busy(-1)
 		e.warm.Store(true)
 		if e.gone.Load() {
 			return

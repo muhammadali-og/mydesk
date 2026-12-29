@@ -84,9 +84,6 @@ func (p *p2pService) run(ctx context.Context) {
 	if len(brokers) == 0 {
 		brokers = defaultBrokers
 	}
-	if !cfg.NoPortMap {
-		go p.router.get(ctx) // so that the first viewer needn't wait for it
-	}
 	var wg sync.WaitGroup
 	for _, url := range brokers {
 		p.mu.Lock()
@@ -154,6 +151,9 @@ func (p *p2pService) brokerSession(ctx context.Context, url string) error {
 		return err
 	}
 	p.setOnline(url, true, nil)
+	if !p.srv.auth.config().NoPortMap {
+		go p.router.get(ctx) // so that the first viewer in this network needn't wait for it
+	}
 	// At most one correction per presenceFixGap: anyone can publish to the
 	// topic of a public broker, and answering a flood would hit its limits.
 	var lastFix time.Time
@@ -429,8 +429,12 @@ func (p *p2pService) askRouter(ctx context.Context, pc *webrtc.PeerConnection) (
 				if a.Addr() != r.local {
 					continue
 				}
-				outside, back, err := r.open(ctx, a.Port())
+				// not ctx: that ends once the viewer got in another way, and the router may have opened the port by then
+				octx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				outside, back, err := r.open(octx, a.Port())
+				cancel()
 				if err != nil {
+					go p.router.again(r) // it may be another router now, or answer in another way
 					p.srv.logf("p2p: no port from the router: %v", err)
 					return
 				}

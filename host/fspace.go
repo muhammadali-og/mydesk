@@ -52,6 +52,9 @@ func (p *filePace) ack(now time.Time, n int) {
 		case took > p.base+paceQueue:
 			p.steady = true
 			if c.at.After(p.lowered) { // what was sent before the last step down says nothing about it
+				if p.window == paceMin { // so little can't be what takes long: the way itself has become longer
+					p.base = took
+				}
 				p.lowered = now
 				p.window = max(p.window*7/10, paceMin)
 			}

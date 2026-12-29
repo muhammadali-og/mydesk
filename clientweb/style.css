@@ -373,7 +373,7 @@ dialog.modal::backdrop { background: var(--color-scrim); }
   display: flex; align-items: center; min-height: 44px; max-width: calc(100% - 24px); padding-left: var(--space-md);
   background: var(--color-accent); color: var(--color-accent-ink); font-weight: 500; white-space: nowrap; pointer-events: none;
 }
-#adminBar { width: max-content; max-width: calc(100% - 112px); white-space: normal; }
+#adminBar { z-index: 28; width: max-content; max-width: calc(100% - 112px); white-space: normal; }
 #adminTxt { padding: var(--space-xs) var(--space-md) var(--space-xs) 0; }
 #armedTxt { padding-right: var(--space-md); overflow: hidden; text-overflow: ellipsis; }
 #armed .btn, #adminBar .btn { flex: none; pointer-events: auto; border-color: transparent; border-left-color: var(--color-accent-ink); }

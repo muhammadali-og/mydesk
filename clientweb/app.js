@@ -478,7 +478,7 @@ function showReconnecting(text) {
 function startReconnect(c, lostMsg, restart = false) {
   c.phase = 'reconnecting';
   c.channel = null;
-  adminHide();
+  adminHide(); renderTools();
   const admin = c.restarting === 'admin';
   c.lostMsg = admin ? (c.host || 'The remote device') + ' did not come back as a service.' : restart ? (c.host || 'The remote device') + ' did not come back after the restart.' : lostMsg;
   c.resumeTry = 0;
@@ -696,7 +696,7 @@ function applyPerm(perm, initial) {
   c.perm = permOf(perm);
   if (c.perm.admin || !c.perm.input) adminHide();
   viewer.setPermInput(c.perm.input);
-  if ((prev.files && !c.perm.files) || (prev.clipboard && !c.perm.clipboard)) files.stopAll('Access was switched off there');   // the host has dropped them all, without a word
+  if ((prev.files && !c.perm.files) || (prev.clipboard && !c.perm.clipboard && c.caps?.clipfiles)) files.stopAll('Access was switched off there');   // the host has dropped them all, without a word
   renderBadge();
   if (!c.perm.clipboard && openPanel === 'clip') togglePanel('clip');
   if (!c.perm.files && openPanel === 'files') togglePanel('files');
@@ -743,7 +743,7 @@ function adminHide() { clearTimeout(adminTimer); $('adminBar').hidden = true; }
 function askAdmin() {
   if (!adminOffered()) return;
   if (conn.caps.elevate && !confirm('Ask for administrator access?\n\nMyDesk on ' + conn.host + ' has to become a Windows service for that. The person there says yes to MyDesk and then to Windows. ' +
-    'This session then ends, MyDesk connects again by itself, and they accept you once more.')) return;
+    'This session then ends, MyDesk connects again by itself, and they accept you once more.')) { viewer.focusStage(); return; }
   if (sendJSON({ t: 'askadmin' })) adminNotice('Waiting for the person at that PC. If a Windows prompt is open there, they have to answer it first.', true);
   viewer.focusStage();   // the button goes: the keyboard belongs to the picture again
 }
@@ -797,6 +797,7 @@ function onSessionMessage(m) {
 function onHello(m) {
   const c = conn;
   c.caps = {
+    clipfiles: m.clipfiles === true,   // a Windows PC: without the clipboard right it drops every transfer
     admin: m.admin === true || m.elevate === true, elevate: m.elevate === true, privacy: m.privacy === true, draw: m.draw === true, sysinfo: m.sysinfo === true, switch: m.switch === true, res: m.res === true,
     power: Array.isArray(m.power) ? m.power.filter((k) => k in POWER) : m.restart === true ? ['restart'] : [],
   };
@@ -805,6 +806,7 @@ function onHello(m) {
   onSoundCap(m.audio === true);
   if (Array.isArray(m.macs) && m.macs.length) book.upsert(c.id, { macs: m.macs });   // to wake it later
   viewer.handleHello(m);                 // renders the tools
+  if (openPanel === 'power') renderPower();
   renderBadge();
   if (viewer.coarse() && viewer.getMode() === 'trackpad' && !viewer.isViewOnly() && !LS.get('padhint', '')) {
     LS.set('padhint', '1');
@@ -1109,7 +1111,7 @@ function renderPower() {
   const row = $('powerRow');
   row.textContent = '';
   for (const kind of ['lock', 'signout', 'restart', 'shutdown']) {
-    if (kind !== 'lock' && !conn.caps.power.includes(kind)) continue;
+    if (kind !== 'lock' && !conn.caps?.power.includes(kind)) continue;
     const b = el('button', { type: 'button', class: 'btn' + (kind === 'shutdown' ? ' danger' : ''), text: POWER[kind].label });
     b.addEventListener('click', () => {
       const c = conn;
@@ -1123,7 +1125,7 @@ function renderPower() {
     });
     row.appendChild(b);
   }
-  $('powerNote').hidden = conn.caps.power.length > 0 || viewer.isPhone();
+  $('powerNote').hidden = conn.caps?.power.length > 0 || viewer.isPhone();
 }
 
 function renderSystem(items) {

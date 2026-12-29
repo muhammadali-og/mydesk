@@ -98,14 +98,14 @@ async function walk(entry, sub, out) {
 }
 
 /** The files of a paste or drop, those inside folders too. Reads dt before it first waits: afterwards dt is empty. */
-export async function collect(dt, folders) {
+export async function collect(dt, folders, say = toast) {
   const plain = Array.from(dt.files || []);
   const entries = Array.from(dt.items || []).filter((i) => i.kind === 'file').map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null));
   if (!entries.some((e) => e && e.isDirectory)) return plain;
-  if (!folders) { toast(NO_FOLDERS); return plain.filter((_, i) => !(entries[i] && entries[i].isDirectory)); }
+  if (!folders) { say(NO_FOLDERS); return plain.filter((_, i) => !(entries[i] && entries[i].isDirectory)); }
   const out = [];
   for (const e of entries) if (e) await walk(e, '', out);
-  if (!out.length) toast('That folder is empty');
+  if (!out.length) say('That folder is empty');
   return out;
 }
 
@@ -146,8 +146,8 @@ export async function beforePaste(dt) {
     try { return await pushLocal(true); } catch { toast('Not pasted: this device\u2019s clipboard can\u2019t be read right now'); return false; }
   }
   if (remoteNewer && !native) return;
-  const my = life, text = dt.getData('text/plain') || '', some = !!dt.files && dt.files.length > 0, may = caps.files && io.perm().files;
-  const read = some && may ? collect(dt, caps.folders) : Promise.resolve([]);   // now: dt is empty after the first wait
+  const my = life, text = dt.getData('text/plain') || '', some = !!dt.files && dt.files.length > 0, may = caps.files && io.perm().files, said = [];
+  const read = some && may ? collect(dt, caps.folders, (m) => said.push(m)) : Promise.resolve([]);   // now: dt is empty after the first wait
   read.catch(() => {});
   let sig = signature(text, []), list = [];
   if (native && (some || text)) try {
@@ -160,6 +160,7 @@ export async function beforePaste(dt) {
   if (some) {
     if (may) {
       try { list = await read; } catch (e) { toast(e.message || 'Can\u2019t read those files'); return false; }
+      said.forEach((m) => toast(m));
       if (!list.length && !text) return false;           // collect() has said why
       if (list.length > MAX_FILES) { toast(TOO_MANY); return false; }   // else the host says so after 2000 of them
     } else if (!text) return noFiles();

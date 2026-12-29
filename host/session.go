@@ -1153,7 +1153,7 @@ func (ss *session) captureLoop() {
 
 		// The trust prompt's private desktop is never captured (nor followed).
 		if p := promptDesktopActive(); p != prompting {
-			prompting = p
+			prompting, blank = p, false // this text takes the place of noScreen's
 			msg := ""
 			if p {
 				msg = promptPausedMsg
@@ -1182,7 +1182,7 @@ func (ss *session) captureLoop() {
 			lastSec = start
 			now := secureDesktopActive()
 			if now != secure {
-				secure = now
+				secure, blank = now, false
 				msg := ""
 				if secure {
 					msg = "Secure desktop (UAC / lock screen) is active - screen unavailable"

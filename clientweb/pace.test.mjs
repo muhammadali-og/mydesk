@@ -21,4 +21,12 @@ assert.ok(waits[Math.floor(waits.length * 0.95)] < 170, 'a mouse move waits too 
 assert.ok(bytes * 8 / 15000 / 1000 > mbit * 0.85, 'the line isn\u2019t used');
 assert.equal(p.acked + answers.length, n);
 const f = p.flight; p.ack(p.acked); p.ack(0); assert.equal(p.flight, f);   // the same answer again
+
+const q = new Pace();                     // the way becomes longer in the middle of a file: it must not stay slow
+for (let i = 0, at = 0, k = 0; i < 400; i++) {
+  while (!q.full) { q.send(q.chunk, at); k++; }
+  at += i < 100 ? 20 : 200;
+  q.ack(k, at);
+}
+assert.ok(q.window >= 1024 * 1024, 'still slow: ' + q.window);
 console.log('pace ok');

@@ -36,6 +36,7 @@ internal class FilePace {
             if (took > base + QUEUE_MS) {
                 steady = true
                 if (c.at > lowered) { // what was sent before the last step down says nothing about it
+                    if (window == MIN) base = took // so little can't be what takes long: the way itself has become longer
                     lowered = now
                     window = maxOf(window / 10 * 7, MIN)
                 }

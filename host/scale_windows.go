@@ -198,7 +198,9 @@ func newScaler(g *gpuDev, src comObj, sw, sh, w, h int) (s *scaler, err error) {
 		border          [4]float32
 		least, most     float32
 	}{filter: 0x14, u: 3, v: 3, w: 3, aniso: 1, compare: 1} // MIN_MAG_LINEAR_MIP_POINT, CLAMP
-	make(vDevCreateSampler, uintptr(unsafe.Pointer(&linear)), uintptr(unsafe.Pointer(&s.smooth)))
+	if hr := g.dev.call(vDevCreateSampler, uintptr(unsafe.Pointer(&linear)), uintptr(unsafe.Pointer(&s.smooth))); failed(hr) { // not through make: only call keeps &linear in place
+		bad = hr
+	}
 	ew, eh := evenSize(w, h)
 	_, ch := evenSize(sw, sh)
 	for i := range s.pass {

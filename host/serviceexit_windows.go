@@ -56,6 +56,9 @@ func syncServiceStart() {
 			return err
 		}
 		on, known := autostartState()
+		if !on && !autostartOff() { // the entry is gone, but nobody switched it off: this PC must stay reachable
+			return nil
+		}
 		if c := serviceStartWanted(on, known, start); c != 0 {
 			var st windows.SERVICE_STATUS
 			return windows.ControlService(h, uint32(c), &st)

@@ -54,13 +54,15 @@ func (f *routerFinder) get(ctx context.Context) *router {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.found == nil || f.found.gw != gw || f.found.local != local || time.Since(f.at) > routerKept {
-		r := &router{gw: gw, local: local}
-		r.find(ctx, netip.AddrPortFrom(gw, 5351).String(), "239.255.255.250:1900", netip.AddrPortFrom(gw, 1900).String())
-		if ctx.Err() != nil && r.pmp == "" && r.control == "" {
-			return nil // no time to look: that says nothing about the router
+	if f.found == nil || f.found.gw != gw || f.found.local != local {
+		r := lookForRouter(ctx, gw, local)
+		if r == nil {
+			return nil
 		}
 		f.found, f.at = r, time.Now()
+	} else if time.Since(f.at) > routerKept { // still believed for this viewer, who shouldn't wait
+		f.at = time.Now()
+		go f.again(f.found)
 	}
 	if f.found.pmp == "" && f.found.control == "" {
 		return nil
@@ -68,7 +70,31 @@ func (f *routerFinder) get(ctx context.Context) *router {
 	return f.found
 }
 
+// again looks once more for the router of was's network.
+func (f *routerFinder) again(was *router) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r := lookForRouter(ctx, was.gw, was.local)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r != nil && f.found == was {
+		f.found, f.at = r, time.Now()
+	}
+}
+
+// lookForRouter returns nil if there was no time to look: that says nothing about the router.
+func lookForRouter(ctx context.Context, gw, local netip.Addr) *router {
+	r := &router{gw: gw, local: local}
+	r.find(ctx, netip.AddrPortFrom(gw, 5351).String(), "239.255.255.250:1900", netip.AddrPortFrom(gw, 1900).String())
+	if ctx.Err() != nil && r.pmp == "" && r.control == "" {
+		return nil
+	}
+	return r
+}
+
 func (r *router) find(ctx context.Context, pmp string, ssdp ...string) {
+	upnp, enough := context.WithCancel(ctx) // NAT-PMP answered: no need to wait for UPnP
+	defer enough()
 	var wg sync.WaitGroup
 	wg.Add(2)
 	var control, service string
@@ -76,9 +102,10 @@ func (r *router) find(ctx context.Context, pmp string, ssdp ...string) {
 		defer wg.Done()
 		if _, err := pmpAsk(ctx, pmp, []byte{0, 0}, 12); err == nil {
 			r.pmp = pmp
+			enough()
 		}
 	}()
-	go func() { defer wg.Done(); control, service = r.findUPnP(ctx, ssdp) }()
+	go func() { defer wg.Done(); control, service = r.findUPnP(upnp, ssdp) }()
 	wg.Wait()
 	if r.pmp == "" {
 		r.control, r.service = control, service
@@ -218,11 +245,15 @@ func (r *router) findUPnP(ctx context.Context, ask []string) (control, service s
 		end = d
 	}
 	_ = c.SetReadDeadline(end)
+	defer context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })()
 	buf, seen := make([]byte, 2048), map[string]bool{}
 	for {
-		n, _, err := c.ReadFromUDPAddrPort(buf)
+		n, from, err := c.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			return "", ""
+		}
+		if from.Addr().Unmap() != r.gw {
+			continue
 		}
 		for line := range strings.SplitSeq(string(buf[:n]), "\n") {
 			k, v, _ := strings.Cut(line, ":")

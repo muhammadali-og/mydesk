@@ -124,6 +124,7 @@ type guiApp struct {
 	bar      *sessionBar
 	hidden   atomic.Bool
 	quitting atomic.Bool
+	leaving  atomic.Bool   // exit has begun
 	hinted   atomic.Bool   // told the user that X only hides the window
 	sessions atomic.Int32  // connected devices
 	wake     chan struct{} // open the window, or quit before it was ever opened
@@ -171,11 +172,16 @@ func (a *guiApp) quit() {
 
 // exit ends MyDesk so that nobody can connect until a person opens it again.
 func (a *guiApp) exit() error {
+	a.leaving.Store(true)
 	if a.cfg.BeforeQuit != nil {
 		a.cfg.BeforeQuit()
 	}
 	if a.cfg.Exit != nil {
 		if err := a.cfg.Exit(); err != nil {
+			a.leaving.Store(false)
+			if openAgain.Swap(false) {
+				a.show()
+			}
 			return err
 		}
 	}
@@ -261,7 +267,7 @@ func (a *guiApp) run(ctx context.Context) error {
 	defer cancel()
 	if a.cfg.Watch != nil {
 		go a.cfg.Watch(wctx, func() {
-			if a.quitting.Load() { // opened again while this one still says goodbye
+			if a.leaving.Load() || a.quitting.Load() { // opened again while this one still says goodbye
 				openAgain.Store(true)
 				return
 			}

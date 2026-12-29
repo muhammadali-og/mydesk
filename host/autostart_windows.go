@@ -177,10 +177,18 @@ func setAutostart(on bool) error {
 	if err != nil {
 		return err
 	}
-	if err := setRegValue(autostartNotePath, func(k registry.Key) error { return k.SetBinaryValue(autostartValue, note) }); err != nil {
-		return err
+	setNote := func() error {
+		return setRegValue(autostartNotePath, func(k registry.Key) error { return k.SetBinaryValue(autostartValue, note) })
+	}
+	if !on { // first the note: the entry alone would mean on
+		if err := setNote(); err != nil {
+			return err
+		}
 	}
 	if err := setRegValue(autostartKeyPath, func(k registry.Key) error { return k.SetStringValue(autostartValue, `"`+exe+`" --minimized`) }); err != nil || !on {
+		return err
+	}
+	if err := setNote(); err != nil {
 		return err
 	}
 	if err := createAutostartTask(exe); err != nil {
