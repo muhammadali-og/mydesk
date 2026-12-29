@@ -199,6 +199,7 @@ const h264Timeout = 3 * time.Second
 type h264Req struct {
 	nv12    []byte
 	tex     comObj // instead of nv12, with a reference
+	filled  comObj // tells when the chip has drawn tex
 	key     bool
 	bitrate int
 	qp      int
@@ -247,7 +248,9 @@ func newH264Encoder(srcW, srcH, fps, bitrate int, high bool, g *gpuDev) (*h264En
 				continue
 			}
 		}
-		e.nv12[0], e.nv12[1] = make([]byte, e.W*e.H*3/2), make([]byte, e.W*e.H*3/2)
+		if e.gpu == nil {
+			e.nv12[0], e.nv12[1] = make([]byte, e.W*e.H*3/2), make([]byte, e.W*e.H*3/2)
+		}
 		ready := make(chan error, 1)
 		go e.run(fps, bitrate, high, ready)
 		if err = <-ready; err != nil {
@@ -301,9 +304,21 @@ func (e *h264Encoder) obeysQP(w, h int) bool {
 		r = r*1664525 + 1013904223
 		pic[i] = byte(r >> 24)
 	}
-	coarse, err1 := e.Encode(pic, w, h, true, 0, 44)
-	fine, err2 := e.Encode(pic, w, h, true, 0, 28)
-	return err1 == nil && err2 == nil && len(coarse) > 0 && len(fine) > len(coarse)*3/2
+	// Frames between key frames count: some drivers heed the QP of key frames
+	// only. Every one is a new picture, or there would be nothing to code.
+	var size [3]int
+	for i, qp := range []int{44, 44, 28} {
+		au, err := e.Encode(pic, w, h, i == 0, 0, qp)
+		if err != nil || len(au) == 0 {
+			return false
+		}
+		size[i] = len(au)
+		pic = append(pic[w*4*7:], pic[:w*4*7]...) // rows of noise, moved further than a search for motion would
+		for j := range pic {
+			pic[j] ^= 0x5a
+		}
+	}
+	return size[2] > size[1]*3/2
 }
 
 // hwH264After is when the graphics chip's encoder may be tried again after it
@@ -340,12 +355,13 @@ func (e *h264Encoder) Start(bgra []byte, srcW, srcH int, key bool, bitrate, qp i
 		return errors.New("frame size does not match the encoder")
 	}
 	if bgra != nil {
-		e.next ^= 1
-		bgraToNV12(e.nv12[e.next], bgra, srcW, srcH, e.W, e.H)
 		if e.gpu != nil {
-			if err := e.gpu.upload(e.nv12[e.next]); err != nil {
+			if err := e.gpu.upload(bgra, srcW, srcH); err != nil {
 				return err
 			}
+		} else {
+			e.next ^= 1
+			bgraToNV12(e.nv12[e.next], bgra, srcW, srcH, e.W, e.H)
 		}
 	}
 	r := h264Req{nv12: e.nv12[e.next], key: key, bitrate: bitrate, qp: qp, done: done}
@@ -353,7 +369,8 @@ func (e *h264Encoder) Start(bgra []byte, srcW, srcH int, key bool, bitrate, qp i
 		if e.gpu.cur == nil {
 			return errors.New("no picture to encode again")
 		}
-		r.tex = e.gpu.hand()
+		r.tex, r.filled = e.gpu.hand()
+		e.gpu.g.encoding.Add(1)
 	}
 	timeout := h264Timeout
 	if e.gpu != nil && e.warm.Load() { // there is another way: don't let the viewer wait
@@ -366,6 +383,10 @@ func (e *h264Encoder) Start(bgra []byte, srcW, srcH int, key bool, bitrate, qp i
 		return nil
 	case <-stuck.C:
 		r.tex.release()
+		r.filled.release()
+		if e.gpu != nil {
+			e.gpu.g.encoding.Add(-1)
+		}
 		e.broken = true
 		return errEncoderStuck
 	}
@@ -437,8 +458,15 @@ func (e *h264Encoder) run(fps, bitrate int, high bool, ready chan<- error) {
 	}
 	defer m.close()
 	for r := range e.reqs {
+		if g != nil {
+			g.wait(r.filled)
+		}
 		au, err := m.encode(r)
 		r.tex.release()
+		r.filled.release()
+		if g != nil {
+			g.encoding.Add(-1)
+		}
 		e.warm.Store(true)
 		if e.gone.Load() {
 			return
@@ -673,7 +701,12 @@ func (m *mfEncoder) encodeAsync(sample comObj) ([]byte, error) {
 		}
 	}
 	m.wants--
-	if hr := m.mft.call(vProcessInput, 0, uintptr(sample), 0); failed(hr) {
+	hr := m.mft.call(vProcessInput, 0, uintptr(sample), 0)
+	for i := 0; i < 20 && uint32(hr) == mfENotAccepting; i++ { // some drivers ask for a picture a moment too early
+		time.Sleep(time.Millisecond)
+		hr = m.mft.call(vProcessInput, 0, uintptr(sample), 0)
+	}
+	if failed(hr) {
 		return nil, hrErr("encode", hr)
 	}
 	for {
@@ -792,7 +825,7 @@ func (m *mfEncoder) encode(r h264Req) ([]byte, error) {
 }
 
 func (m *mfEncoder) inputSample(r h264Req) (comObj, error) {
-	n := len(r.nv12)
+	n := m.w * m.h * 3 / 2
 	var buf uintptr
 	if r.tex != 0 {
 		if hr, _, _ := pMFCreateDXGISurfaceBuf.Call(uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(r.tex), 0, 0, uintptr(unsafe.Pointer(&buf))); failed(hr) {

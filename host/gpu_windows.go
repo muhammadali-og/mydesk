@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unsafe"
 )
 
@@ -35,6 +37,10 @@ const (
 	vDevRemovedReason     = 39
 	vCtxCopyRegion        = 46
 	vCtxUpdateSubresource = 48
+	vCtxFlush             = 111
+	vCtxEnd               = 28
+	vCtxGetData           = 29
+	vDevCreateQuery       = 24
 
 	vVDevCreateProcessor  = 4
 	vVDevCreateInputView  = 8
@@ -69,6 +75,7 @@ type gpuDev struct {
 	vdev, vctx comObj // the video processor; 0: pictures go through the CPU
 	luid       int64  // the adapter
 	refs       int
+	encoding   atomic.Int32 // pictures an encoder is working on (dupl.acquire)
 }
 
 var (
@@ -186,10 +193,12 @@ type nv12Pool struct {
 
 	enum, proc comObj // video processor from src to w x h
 	src, view  comObj // the desktop picture and the processor's view of it
+	up         comObj // a picture from the CPU on its way to the processor
 }
 
 type nv12Slot struct {
 	tex, out comObj  // out: the video processor's view
+	filled   comObj  // ID3D11Query: tells when the chip has finished drawing tex
 	idle     uintptr // references to tex when only we have it
 }
 
@@ -229,6 +238,11 @@ func (p *nv12Pool) free() (*nv12Slot, error) {
 		return nil, err
 	}
 	s := &nv12Slot{tex: tex, idle: texRefs(tex)}
+	event := [2]uint32{} // D3D11_QUERY_EVENT
+	if hr := p.g.dev.call(vDevCreateQuery, uintptr(unsafe.Pointer(&event)), uintptr(unsafe.Pointer(&s.filled))); failed(hr) {
+		tex.release()
+		return nil, hrErr("CreateQuery", hr)
+	}
 	p.slots = append(p.slots, s)
 	return s, nil
 }
@@ -261,8 +275,21 @@ func (p *nv12Pool) load(tex comObj, sw, sh, outW, outH int) error {
 	if hr := p.g.vctx.call(vVCtxBlt, uintptr(p.proc), uintptr(s.out), 0, 1, uintptr(unsafe.Pointer(&stream))); failed(hr) {
 		return hrErr("video processor", hr)
 	}
+	p.g.ctx.call(vCtxEnd, uintptr(s.filled))
+	p.g.ctx.call(vCtxFlush) // else the work may wait here for more
 	p.cur = s
 	return nil
+}
+
+// wait returns when the chip has drawn everything up to the query. NVIDIA's
+// encoder doesn't: it took textures that still held an older picture, and the
+// screen flickered back and forth (Chromium met the same).
+func (g *gpuDev) wait(filled comObj) {
+	for start := time.Now(); time.Since(start) < 100*time.Millisecond; time.Sleep(200 * time.Microsecond) {
+		if hr := g.ctx.call(vCtxGetData, uintptr(filled), 0, 0, 0); hr != 1 { // S_FALSE: not yet
+			return
+		}
+	}
 }
 
 // source sets the video processor up for pictures from tex.
@@ -319,6 +346,7 @@ func (p *nv12Pool) source(tex comObj, sw, sh, outW, outH int) error {
 func (p *nv12Pool) reset() {
 	for _, s := range p.slots {
 		s.out.release()
+		s.filled.release()
 		s.tex.release()
 	}
 	for _, o := range []*comObj{&p.view, &p.proc, &p.enum} {
@@ -328,22 +356,31 @@ func (p *nv12Pool) reset() {
 	p.slots, p.cur, p.src = nil, nil, 0
 }
 
-// upload makes a picture from the CPU the current one.
-func (p *nv12Pool) upload(nv12 []byte) error {
-	s, err := p.free()
-	if err != nil {
-		return err
+// upload makes a BGRA picture (w x h) from the CPU the current one. It takes the
+// same way as the others: the colours stay the same to the last digit, and some
+// NVIDIA drivers can't fill an NV12 texture from the CPU.
+func (p *nv12Pool) upload(bgra []byte, w, h int) (err error) {
+	if p.up == 0 {
+		if p.up, err = p.g.texture(dxgiFormatBGRA, p.w, p.h, 0, nil, 0); err != nil {
+			return err
+		}
 	}
-	p.g.ctx.call(vCtxUpdateSubresource, uintptr(s.tex), 0, 0, uintptr(unsafe.Pointer(&nv12[0])), uintptr(p.w), 0)
-	p.cur = s
-	return nil
+	for y := 0; y <= h&1; y++ { // the extra column and row of an odd picture repeat the last ones
+		for x := 0; x <= w&1; x++ {
+			box := [6]uint32{uint32(x * w), uint32(y * h), 0, uint32(w + x), uint32(h + y), 1}
+			from := &bgra[(y*(h-1)*w+x*(w-1))*4]
+			p.g.ctx.call(vCtxUpdateSubresource, uintptr(p.up), 0, uintptr(unsafe.Pointer(&box)), uintptr(unsafe.Pointer(from)), uintptr(w*4), 0)
+		}
+	}
+	return p.load(p.up, w, h, w, h)
 }
 
-// hand returns the current picture with a reference, so it stays as it is
-// until the encoder releases it.
-func (p *nv12Pool) hand() comObj {
+// hand returns the current picture and its query with a reference each, so it
+// stays as it is until the encoder releases them.
+func (p *nv12Pool) hand() (tex, filled comObj) {
 	p.cur.tex.call(vAddRef)
-	return p.cur.tex
+	p.cur.filled.call(vAddRef)
+	return p.cur.tex, p.cur.filled
 }
 
 // read copies the current picture back.
@@ -370,6 +407,7 @@ func (p *nv12Pool) read() ([]byte, error) {
 
 func (p *nv12Pool) close() {
 	p.reset()
+	p.up.release()
 	p.g.close()
 }
 

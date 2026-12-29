@@ -180,7 +180,7 @@ func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current, noCurs
 	d.changed = nil
 	var fi dxgiFrameInfo
 	var res comObj
-	hr := d.dd.call(vDuplAcquireNextFrame, uintptr(wait.Milliseconds()), uintptr(unsafe.Pointer(&fi)), uintptr(unsafe.Pointer(&res)))
+	hr := d.acquire(wait, &fi, &res)
 	switch {
 	case uint32(hr) == dxgiErrWaitTimeout: // nothing new
 		if d.have && current {
@@ -216,6 +216,22 @@ func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current, noCurs
 		return true, nil
 	}
 	return true, d.read(dst, dw, dh)
+}
+
+// acquire waits for the next frame, but not inside the call while a picture is
+// being encoded: it holds the device's lock all the time, and the encoder would
+// stand still until the screen changes.
+func (d *dupl) acquire(wait time.Duration, fi *dxgiFrameInfo, res *comObj) uintptr {
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		left, busy := max(wait-time.Since(start), 0), d.g.encoding.Load() > 0
+		if busy {
+			left = min(left, time.Millisecond-1) // 0 ms
+		}
+		hr := d.dd.call(vDuplAcquireNextFrame, uintptr(left.Milliseconds()), uintptr(unsafe.Pointer(fi)), uintptr(unsafe.Pointer(res)))
+		if uint32(hr) != dxgiErrWaitTimeout || !busy || time.Since(start) >= wait {
+			return hr
+		}
+	}
 }
 
 // changes lists what the frame just acquired changed; nil when it can't tell.
