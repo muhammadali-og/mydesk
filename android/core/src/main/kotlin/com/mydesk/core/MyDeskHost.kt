@@ -116,6 +116,7 @@ class MyDeskHost(
 
     internal fun log(s: String) = try { ui.log(s) } catch (_: Exception) {}
     internal fun changed() = try { ui.changed() } catch (_: Exception) {}
+    internal fun chatted(name: String, text: String) = try { ui.chat(name, text) } catch (_: Exception) {}
 
     // ------------------------------------------------------------------ lifecycle
 

@@ -128,6 +128,7 @@
               <li id="stCapture" class="st"><span class="st-t">Screen capture</span><span class="st-v"></span><button type="button" class="btn small" id="stCaptureBtn">Allow</button></li>
               <li id="stAccess" class="st"><span class="st-t">Remote control</span><span class="st-v"></span><button type="button" class="btn small" id="stAccessBtn">Enable</button></li>
               <li id="stBattery" class="st"><span class="st-t">Battery</span><span class="st-v"></span><button type="button" class="btn small" id="stBatteryBtn">Allow</button></li>
+              <li id="stNotif" class="st" hidden><span class="st-t">Notifications</span><span class="st-v"></span><button type="button" class="btn small" id="stNotifBtn">Turn on</button></li>
             </ul>
           </div>
           <ul id="hostLan" class="lan" hidden></ul>
@@ -346,11 +347,12 @@
 </dialog>
 
 <!-- ============ Incoming request (host only, above everything) ============ -->
-<div id="reqModal" class="overlay" role="dialog" aria-modal="true" aria-labelledby="reqTitle" aria-describedby="reqSub" hidden>
+<div id="reqModal" class="overlay" role="dialog" aria-modal="true" aria-labelledby="reqTitle" aria-describedby="reqSub reqWarn" hidden>
   <div class="modal req">
     <h2 id="reqTitle">Connection request</h2>
     <p id="reqWho" class="req-who"></p>
     <p id="reqSub" class="note"></p>
+    <p id="reqWarn" class="note">Only allow someone you know. A bank or Microsoft never asks for this.</p>
     <p id="reqDev" class="req-dev" hidden></p>
     <div id="reqTrustRow" class="req-trust" hidden>
       <label class="lbl" for="reqTrust">Let this device in later without asking</label>

@@ -244,7 +244,7 @@ export function viewModel(raw) {
     serviceSwitch: { available: !!sw.available, busy: !!sw.busy, error: str(sw.error).slice(0, 300) },
     platform: {
       capture: !!plat.capture, accessibility: !!plat.accessibility, controllable: plat.controllable !== false, hosting: !!plat.hosting,
-      batteryExempt: !!plat.batteryExempt, autostart: !!plat.autostart, service: !!plat.service,
+      batteryExempt: !!plat.batteryExempt, notifications: !!plat.notifications, autostart: !!plat.autostart, service: !!plat.service,
       captureMode: plat.captureMode === 'always' ? 'always' : 'connect',
       // a key being present tells the UI the platform reports it (so "unknown" is not shown as "off")
       has: Object.keys(plat),
@@ -360,11 +360,19 @@ export function androidBridge(native) {
     openAccessibilitySettings: () => call('openAccessibilitySettings', {}),
     setHosting: (on) => call('setHosting', { on: !!on }),
     requestBatteryExemption: () => call('requestBatteryExemption', {}),
+    openNotificationSettings: () => call('openNotificationSettings', {}),
     setCaptureMode: (mode) => call('setCaptureMode', { mode: mode === 'always' ? 'always' : 'connect' }),
     wake: (mac) => call('wake', { mac }),
     pickFolder: () => call('pickFolder', {}),
     removeFolder: (name) => call('removeFolder', { name }),
     setImmersive: (on) => call('setImmersive', { on: !!on }),
+    /** How far the round corners of the phone's screen reach into the page: [left, top, right, bottom] in px. */
+    corners() {
+      try { const c = JSON.parse(native.corners()); if (Array.isArray(c) && c.length === 4 && c.every(Number.isFinite)) return c; } catch { /* an older app */ }
+      return null;
+    },
+    /** A session with the device called name is open here: the screen stays on, and the connection survives another app in front. */
+    setSession: (on, name) => call('setSession', { on: !!on, name: name || '' }),
     /** 'landscape' or 'portrait' whatever the phone's auto-rotate says, 'auto' = back to the phone's setting. */
     setOrientation: (mode) => call('setOrientation', { mode }),
     clearHistory: () => call('clearHistory', {}),

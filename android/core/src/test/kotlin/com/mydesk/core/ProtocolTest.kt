@@ -1,5 +1,6 @@
 package com.mydesk.core
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -274,8 +275,12 @@ class HandshakeAndSessionTest {
         val ui = FakeUi()
         val input = FakeInput()
         val screen = FakeScreen(200, 130)
+        val clipboard = object : ClipboardSink {
+            override fun get() = ClipText("", "Only text can be sent.")
+            override fun set(text: String) {}
+        }
         val ident = SoftwareIdentity.generate()
-        val host = MyDeskHost(store, ident, NoRtc, screen, FakeJpeg(), input, null, ui) { "Test Phone" }
+        val host = MyDeskHost(store, ident, NoRtc, screen, FakeJpeg(), input, clipboard, ui) { "Test Phone" }
         host.setPassword("correct horse 42")
         assertThrows(IllegalArgumentException::class.java) { host.setPassword("short") }
         val (hp, cp) = MemPipe.pair()
@@ -315,19 +320,23 @@ class HandshakeAndSessionTest {
         ch.sendJson(JSONObject().put("t", "click").put("b", 0).put("x", 0.5).put("y", 1.0).put("n", 2))
         ch.sendJson(JSONObject().put("t", "key").put("k", "Escape"))
         ch.sendJson(JSONObject().put("t", "text").put("s", "hi"))
+        ch.sendJson(JSONObject().put("t", "combo").put("k", JSONArray(listOf("Control", "v"))))
+        ch.sendJson(JSONObject().put("t", "combo").put("k", JSONArray(listOf("Alt", "v"))))
         ch.sendJson(JSONObject().put("t", "clipget"))
         ch.sendJson(JSONObject().put("t", "fs_list").put("rid", 1).put("path", ""))
         ch.sendJson(JSONObject().put("t", "chat").put("text", "hello phone"))
         ch.sendJson(JSONObject().put("t", "ack").put("seq", 1))
-        val replies = HashSet<String>()
+        val replies = HashMap<String, JSONObject>()
         val deadline = System.currentTimeMillis() + 5000
         while (replies.size < 2 && System.currentTimeMillis() < deadline) {
-            try { val (i, d) = ch.recv(500); if (i == Mdp.INNER_JSON) replies.add(JSONObject(String(d)).getString("t")) } catch (e: PipeTimeoutException) {}
+            try { val (i, d) = ch.recv(500); if (i == Mdp.INNER_JSON) JSONObject(String(d)).let { replies[it.getString("t")] = it } } catch (e: PipeTimeoutException) {}
         }
-        assertTrue(replies.containsAll(setOf("error", "fs_err")), "got $replies")
-        assertEquals(listOf("dblclick:99,129", "key:Back", "text:hi"), input.events.toList())
+        assertTrue(replies.keys.containsAll(setOf("clip", "fs_err")), "got $replies")
+        assertEquals("Only text can be sent.", replies["clip"]!!.getString("why"))
+        assertEquals(listOf("dblclick:99,129", "key:Back", "text:hi", "edit:v"), input.events.toList())
         assertEquals(1L, host.chat.last())
         assertTrue(host.chatSince(0).contains("hello phone"))
+        assertTrue(ui.notices.any { it.startsWith("chat ") && "hello phone" in it })
         // host -> client chat + perm change
         val sid = JSONObject(host.stateJson()).getJSONArray("sessions").getJSONObject(0).getString("sid")
         assertTrue(host.sendChat(sid, "hi back"))
@@ -343,7 +352,7 @@ class HandshakeAndSessionTest {
         th.join(5000)
         assertFalse(th.isAlive)
         assertEquals("[]", JSONObject(host.stateJson()).getJSONArray("sessions").toString())
-        assertEquals(3, input.events.size)
+        assertEquals(4, input.events.size)
     }
 
     @Test fun wrongPasswordIsRejected() {

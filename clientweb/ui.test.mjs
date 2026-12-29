@@ -128,6 +128,12 @@ globalThis.__mydeskHostEvent('{"type":"state"}');
 assert.deepEqual(got, { type: 'state' });
 off();
 
+// the phone's round corners, and none known from an older app
+assert.deepEqual([androidBridge({ corners: () => '[0,36,0,12]' }).corners(), androidBridge({ corners: () => '[1' }).corners(), a.corners()], [[0, 36, 0, 12], null, null]);
+log.length = 0;
+await a.setSession(true, 'PC'); await a.setSession(false);
+assert.deepEqual(log, [['setSession', { on: true, name: 'PC' }], ['setSession', { on: false, name: '' }]]);
+
 // detection order
 globalThis.MyDeskAndroid = native;
 assert.equal((await detectBridge()).kind, 'android');

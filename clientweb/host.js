@@ -203,6 +203,8 @@ export function initHost(bridge, hooks) {
       $('stAccessBtn').textContent = p.controllable ? 'Enable' : 'Get it';
       $('hostSwitchNote').textContent = 'Approved devices can connect to see ' + (p.controllable ? 'and control ' : '') + 'this screen.';
       stat('stBattery', p.batteryExempt, 'Unrestricted', 'Restricted', typeof bridge.requestBatteryExemption === 'function');
+      $('stNotif').hidden = !p.has.includes('notifications');
+      stat('stNotif', p.notifications, 'On', 'Off: you miss requests', typeof bridge.openNotificationSettings === 'function');
     }
   }
   function stat(id, ok, yes, no, canAct) {
@@ -250,6 +252,7 @@ export function initHost(bridge, hooks) {
   $('stCaptureBtn').addEventListener('click', () => bridge.requestCapture && run(() => bridge.requestCapture()));
   $('stAccessBtn').addEventListener('click', () => bridge.openAccessibilitySettings && run(() => bridge.openAccessibilitySettings()));
   $('stBatteryBtn').addEventListener('click', () => bridge.requestBatteryExemption && run(() => bridge.requestBatteryExemption()));
+  $('stNotifBtn').addEventListener('click', () => bridge.openNotificationSettings && run(() => bridge.openNotificationSettings()));
 
   // ------------------------------------------------------------ sessions + chat
   function renderSessions() {

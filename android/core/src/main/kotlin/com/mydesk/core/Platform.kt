@@ -82,13 +82,15 @@ interface JpegEncoder {
  * Input injection. Pointer coordinates are PIXELS in the ScreenSource coordinate space (width x height).
  * Scroll is in wheel notches (1.0 = one notch, positive = content scrolls down).
  * key() names: DOM names mapped to Android: "Back", "Home", "Recents", "Enter", "Backspace", "Tab", "Delete",
- * "ArrowUp/Down/Left/Right", "PageUp", "PageDown", others passed through.
+ * "ArrowUp/Down/Left/Right", "PageUp", "PageDown", "MoveHome" (the Home key of a real keyboard), others passed through.
  */
 interface InputSink {
     fun pointer(x: Float, y: Float, action: String /* move|down|up|click|dblclick|rightclick */)
     fun scroll(dx: Float, dy: Float)
     fun text(s: String)
     fun key(name: String)
+    /** Ctrl+A, C, X or V in the text field that has the focus; [k] is the letter. */
+    fun edit(k: String) {}
     fun available(): Boolean
     /** False where this build can never control the device. */
     val controllable: Boolean get() = true
@@ -100,8 +102,11 @@ interface InputSink {
     fun drawing(board: DrawBoard) {}
 }
 
+/** [why]: one sentence for the viewer's user when what was copied can't be sent. */
+class ClipText(val text: String, val why: String = "")
+
 interface ClipboardSink {
-    fun get(): String?
+    fun get(): ClipText
     fun set(text: String)
 }
 
@@ -113,6 +118,8 @@ interface HostUi {
     fun log(s: String)
     /** Tell the device owner something they should see (a session started, sign-in was locked). */
     fun notice(title: String, text: String) {}
+    /** A viewer wrote to the device owner. */
+    fun chat(name: String, text: String) {}
 }
 
 interface Store {

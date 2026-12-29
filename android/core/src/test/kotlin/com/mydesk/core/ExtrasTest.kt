@@ -153,6 +153,21 @@ class DrawWakeSdpTest {
         assertEquals(DrawBoard.MAX_POINTS, b.lines().sumOf { it.points.size })
     }
 
+    @Test fun smallScrollsAddUp() {
+        val o = OwedScroll()
+        fun add(dy: Float) = o.add(0f, dy, 1000f, 2000f)
+        repeat(4) { add(0.05f); assertNull(o.take(72f), "a swipe that short is a tap") }
+        repeat(3) { add(0.05f) }
+        o.add(Float.NaN, 1f, 1000f, 2000f)
+        val (x, y) = o.take(72f)!!
+        assertEquals(0f, x); assertEquals(84f, y, 0.01f)
+        assertNull(o.take(72f), "sent twice")
+        repeat(50) { add(-3f) }
+        assertEquals(-1200f, o.take(72f)!!.second)
+        add(1f); o.clear()
+        assertNull(o.take(72f))
+    }
+
     @Test fun wakeSendsAMagicPacket() {
         assertNull(Wake.parseMac("aa:bb:cc:dd:ee"))
         assertNull(Wake.parseMac("aa:bb-cc:dd:ee:ff"))

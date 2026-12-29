@@ -4,12 +4,14 @@ package com.mydesk.core
 sealed class KeyAction {
     data class Text(val s: String) : KeyAction()
     data class Key(val name: String) : KeyAction()
+    /** Ctrl+A, C, X or V. */
+    data class Edit(val k: String) : KeyAction()
 }
 
 /**
  * Turns the viewer's physical key events (`kd`/`ku`) into Android text or named keys.
  * Android has no key injection for third-party apps, so printable keys become text
- * and shortcuts (Ctrl/Alt/Meta held) are ignored instead of typing a stray letter.
+ * and shortcuts (Ctrl/Alt/Meta held) other than those for copy and paste are ignored instead of typing a stray letter.
  * One instance per session; not thread-safe (input arrives on one thread).
  */
 internal class KeyState {
@@ -26,14 +28,14 @@ internal class KeyState {
         val altGr = "Control" in held && "Alt" in held // Windows reports AltGr as Ctrl+Alt
         val chord = !altGr && ("Control" in held || "Alt" in held || "Meta" in held)
         if (single(k)) {
-            if (chord) return null
+            if (chord) return if (held == CONTROL && k in EDITS) KeyAction.Edit(k) else null
             val c = if (ch != null && single(ch)) ch
                 else if ("Shift" in held && k.length == 1 && k[0] in 'a'..'z') k.uppercase()
                 else k
             return KeyAction.Text(c)
         }
         if (chord) return null
-        return KeyAction.Key(k)
+        return KeyAction.Key(if (k == "Home") "MoveHome" else k) // "Home" is the phone's own button
     }
 
     fun up(k: String) { held.remove(k) }
@@ -41,6 +43,8 @@ internal class KeyState {
     private fun single(s: String) = s.isNotEmpty() && s.codePointCount(0, s.length) == 1
 
     companion object {
+        val EDITS = setOf("a", "c", "x", "v")
+        private val CONTROL = setOf("Control")
         private val MODIFIERS = setOf("Shift", "Control", "Alt", "AltGraph", "Meta")
         private val IGNORED = setOf("CapsLock", "NumLock", "ScrollLock", "ContextMenu", "Fn")
     }
