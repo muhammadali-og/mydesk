@@ -23,8 +23,10 @@ import { initHost } from './host.js';
 const hasCrypto = !!(globalThis.crypto && globalThis.crypto.subtle);
 const SCREENS = { home: 'home', connecting: 'auth', auth: 'auth', keywarn: 'keywarn', app: 'app' };   // finding a device and signing in are one card
 let currentScreen = '';
+const page = document.querySelector('meta[name=viewport]'), pageView = page.content;
 function show(name) {
   currentScreen = name;
+  page.content = pageView + (name === 'app' ? ', maximum-scale=1, user-scalable=no' : '');      // two fingers zoom the page, in a session the remote picture
   for (const id of ['auth', 'keywarn', 'app']) $(id).hidden = id !== SCREENS[name];
   const home = $('home');
   home.inert = name !== 'home';
@@ -786,9 +788,7 @@ function showBanner() {
 function renderStatus() {
   if (!conn || conn.phase !== 'session') return;
   const s = viewer.getStats();
-  statusEl.textContent = '';
-  for (const t of ['ID ' + fmtId(conn.id), s.w + ' × ' + s.h, s.fps + ' fps', s.kbs + ' kB/s', s.video ? 'H.264 video' : 'JPEG frames']) statusEl.appendChild(el('span', { text: t }));
-  statusEl.appendChild(el('span', { class: 'enc', text: 'Encrypted end to end, connected directly' }));
+  statusEl.textContent = ['ID ' + fmtId(conn.id), s.w + ' × ' + s.h, s.fps + ' fps', s.kbs + ' kB/s', s.video ? 'H.264 video' : 'JPEG frames'].join(', ') + '. Encrypted end to end, connected directly.';
 }
 /** Who this is and how the connection does. */
 function renderWho() {
@@ -797,7 +797,7 @@ function renderWho() {
   $('barName').textContent = name;
   $('barWord').textContent = word;
   $('barMark').className = 'mark ' + (up ? 'on' : 'ask');
-  $('barWho').setAttribute('aria-label', name + ', ' + word + '. Show the connection');
+  $('barWho').title = 'Show the connection';
   $('dock').inert = $('barWho').inert = !up;
 }
 let keyBridge = null, keyCap = Promise.resolve();   // in order: a late "on" must not win over "off"
@@ -891,7 +891,7 @@ function togglePanel(name) {
 /** What a panel needs when it comes into sight. */
 function entered() {
   if (openPanel === 'files' && !files.isLoaded()) files.load('');
-  if (openPanel === 'chat' && unread) { unread = 0; updateUnread(); }
+  if (openPanel === 'chat' && unread) { unread = 0; updateUnread(); clearToasts(); }     // the messages announced there are in sight now
   if (openPanel === 'chat') scrollChat();
   if (openPanel === 'input') renderInput();
   if (openPanel === 'rotate') renderRotation();
@@ -1377,7 +1377,7 @@ function deviceCard(list, e) {
   c.wakeBtn.hidden = !canWake;
   c.node.classList.toggle('has-wake', canWake);
   c.node.classList.toggle('left', !!traits(e.fp)?.flip);        // where the landmark is: Wake stands on the other side
-  c.node.classList.toggle('bare', !e.alias);
+  c.node.classList.toggle('bare', !e.alias || s === 'wake');     // no second number under a number, and room for the longer words
   c.node.classList.toggle('asked', !!call?.sent);
   const size = small.matches ? [96, 64] : list === 'bookList' || $('recentRow').classList.contains('rows') ? [76, 56] : [284, 112];
   const look = [e.fp, size[0], s !== 'ask' && s !== 'dunno'].join('|'), night = s !== 'on';
