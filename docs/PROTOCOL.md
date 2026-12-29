@@ -64,7 +64,7 @@ Coordinates are **normalized floats 0..1** relative to the current monitor.
 | `{"t":"text","s":"hello"}` | type unicode text |
 | `{"t":"key","k":"Enter"}` | press+release one key |
 | `{"t":"kd","k":"Shift"}` / `{"t":"ku","k":"Shift"}` | key down / up |
-| `{"t":"combo","k":["Control","c"]}` | press keys in order, release in reverse |
+| `{"t":"combo","k":["Control","c"]}` | press keys in order, release in reverse. A phone knows only Control with `a`, `c`, `x` or `v`, for the text field that has the focus there |
 | `{"t":"mon","i":1}` | switch monitor |
 | `{"t":"cfg","quality":60,"fps":15,"scale":0.75}` | stream settings (any subset). quality 10..95, fps 1..30 (1..60 on a session with a video track), scale 0.25..1 |
 | `{"t":"refresh"}` | force keyframe |
