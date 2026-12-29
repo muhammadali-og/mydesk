@@ -56,6 +56,7 @@ type clientMsg struct {
 	Dy      float64         `json:"dy"`
 	S       string          `json:"s"`
 	K       json.RawMessage `json:"k"`
+	Ch      string          `json:"ch"` // kd: the character typed, if it isn't k
 	I       int             `json:"i"`
 	Seq     uint32          `json:"seq"`
 	Quality *int            `json:"quality"`
@@ -691,6 +692,9 @@ func (ss *session) handleInput(m *clientMsg) {
 	isPress := m.T == "md" || m.T == "click"
 	if isPress {
 		ss.keepApart(m)
+		if ss.ctx.Err() != nil || !ss.permissions().Input { // ended or taken away while it waited
+			return
+		}
 	}
 	onInputDesktop(func() { refused = ss.injectInput(m) })
 	if isPress {
@@ -880,6 +884,25 @@ func (ss *session) isHeld(k any) bool {
 	return ss.held[k]
 }
 
+// typedAs is the character to type instead of pressing its key, because the key
+// would give another one here: on the numpad nobody holds Shift for *, Caps Lock
+// may differ, or this keyboard doesn't have the character. Empty: press the key.
+func (ss *session) typedAs(k, ch string) string {
+	if ch == "" {
+		ch = k
+	}
+	r := []rune(ch)
+	if len(r) != 1 || r[0] == ' ' || pressGives(r[0], ss.isHeld(namedKeys["shift"])) {
+		return ""
+	}
+	for _, mod := range []string{"control", "alt", "altgraph", "meta"} {
+		if ss.isHeld(namedKeys[mod]) {
+			return "" // a shortcut
+		}
+	}
+	return ch
+}
+
 func (ss *session) movePointer(fx, fy float64) {
 	x, y := toScreen(ss.currentMon(), fx, fy)
 	ss.movedTo.Store(int64(x)<<32 | int64(uint32(int32(y))))
@@ -942,6 +965,8 @@ func (ss *session) injectInput(m *clientMsg) (refused bool) {
 		}
 		if m.T == "key" {
 			pressKey(k, typing) // a viewer can put a whole text in k
+		} else if s := ss.typedAs(k, m.Ch); m.T == "kd" && s != "" {
+			typeText(s, typing)
 		} else if kc, known := resolveKey(k); known {
 			down := m.T == "kd"
 			if down && ok(atKeys) || !down && (!guarded() || ss.isHeld(kc)) {

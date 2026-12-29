@@ -4,6 +4,7 @@ package main
 
 import (
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unsafe"
 )
@@ -70,6 +71,9 @@ var doubleClick = func() (time.Duration, int, int) {
 
 // mouseButton presses or releases button b (0 left, 1 middle, 2 right, 3 back, 4 forward).
 func mouseButton(b int, down bool) {
+	if s, _, _ := pGetSystemMetrics.Call(smSwapButton); s != 0 && (b == 0 || b == 2) {
+		b = 2 - b // SendInput presses the physical buttons, which Windows then swaps
+	}
 	var f uint32
 	var data int32
 	switch b {
@@ -142,6 +146,17 @@ func resolveKey(name string) (keyCode, bool) {
 		return keyCode{}, false
 	}
 	return keyCode{vk: uint16(res & 0xFF)}, true
+}
+
+var capsLock = func() bool { s, _, _ := pGetKeyState.Call(0x14); return s&1 != 0 }
+
+// pressGives reports whether the key of r gives r here, with Shift held or not.
+func pressGives(r rune, shift bool) bool {
+	if r > 0xFFFF {
+		return false
+	}
+	res, _, _ := pVkKeyScanW.Call(uintptr(r))
+	return int16(res) != -1 && res>>8&7 == uintptr(pick(shift != (unicode.IsLetter(r) && capsLock()), 1, 0))
 }
 
 // pressKey presses and releases one key, if ok; unknown ones are typed as

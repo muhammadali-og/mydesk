@@ -29,6 +29,7 @@ var (
 	pGetCursorPos                  = user32.NewProc("GetCursorPos")
 	pSendInput                     = user32.NewProc("SendInput")
 	pGetSystemMetrics              = user32.NewProc("GetSystemMetrics")
+	pGetKeyState                   = user32.NewProc("GetKeyState")
 	pGetDoubleClickTime            = user32.NewProc("GetDoubleClickTime")
 	pSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	pSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
@@ -97,6 +98,7 @@ const (
 	smYVirtualScreen  = 77
 	smCXVirtualScreen = 78
 	smCYVirtualScreen = 79
+	smSwapButton      = 23
 	smCXDoubleClk     = 36
 	smCYDoubleClk     = 37
 

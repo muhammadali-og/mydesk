@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -19,6 +20,42 @@ func TestMouseButtons(t *testing.T) {
 	}
 	if want := []string{"2/0", "4/0", "20/0", "40/0", "8/0", "10/0", "80/1", "100/1", "80/2", "100/2"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// A key that would give another character here is typed instead; shortcuts stay keys.
+func TestTypedAs(t *testing.T) {
+	got := fakeInput(t)
+	old, caps := capsLock, false
+	t.Cleanup(func() { capsLock = old })
+	capsLock = func() bool { return caps }
+	ss, _ := testSession(t, fullPerms)
+	kd := func(k, ch string) string {
+		*got = nil
+		ss.handle(&clientMsg{T: "kd", K: jsonKey(k), Ch: ch})
+		if len(*got) == 0 {
+			return ""
+		}
+		return (*got)[0]
+	}
+	text := func(r rune) string { return fmt.Sprintf("key 0 %x %x", r, keyUnicode) }
+	for _, c := range []struct {
+		caps, typed bool
+		k, ch       string
+	}{{false, false, "a", ""}, {false, true, "a", "A"}, {true, true, "a", ""}, {true, false, "a", "A"}, {false, true, "ا", ""}, {false, false, " ", ""}, {false, false, "Enter", ""}} {
+		caps = c.caps
+		if s := kd(c.k, c.ch); strings.HasPrefix(s, "key 0 ") != c.typed || s == "" {
+			t.Errorf("%+v: %s", c, s)
+		}
+	}
+	caps = false
+	kd("Shift", "")
+	if s := kd("a", "A"); s == text('A') {
+		t.Error("Shift+A was typed as text")
+	}
+	kd("Control", "")
+	if s := kd("a", ""); s == text('a') {
+		t.Error("a shortcut was typed as text")
 	}
 }
 

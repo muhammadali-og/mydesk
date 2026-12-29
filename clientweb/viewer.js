@@ -781,8 +781,9 @@ function releaseAll() {
 export function releaseHeld() {
   clearTimeout(tapTimer); tapDown = false;
   for (const b of Array.from(heldButtons)) { heldButtons.delete(b); sender({ t: 'mu', b }); }
-  for (const k of Array.from(heldKeys)) { heldKeys.delete(k); sender({ t: 'ku', k }); }
+  releaseKeys();
 }
+function releaseKeys() { for (const k of Array.from(heldKeys)) { heldKeys.delete(k); sender({ t: 'ku', k }); } }
 window.addEventListener('blur', releaseHeld);
 
 // sticky modifiers
@@ -1085,20 +1086,26 @@ const inCanvas = (e) => {
   return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
 };
 
-stage.addEventListener('mousemove', (e) => {
-  if (recentTouch() || !inCanvas(e)) return;
+// On the window: a drag goes on beside the picture, up to its edge.
+window.addEventListener('mousemove', (e) => {
+  if (recentTouch() || !heldButtons.size && !stroke && !(stage.contains(e.target) && inCanvas(e))) return;
   pointer.byMouse = true;
   const p = toNorm(e.clientX, e.clientY);
   if (drawing) { if (stroke) addPoint(p); return; }
   moveTo(p.x, p.y);
 });
+let pressedAt = null;
 stage.addEventListener('mousedown', (e) => {
   if (recentTouch()) return;
   stage.focus({ preventScroll: true });
   if (!inCanvas(e)) return;
   e.preventDefault();
-  const p = toNorm(e.clientX, e.clientY);
+  let p = toNorm(e.clientX, e.clientY);
   if (drawing) { if (e.button === 0) startStroke(p); return; }
+  // the second press of a double-click lands where the first did: in a smaller picture a tiny slip is a big one there
+  if ((e.detail === 2 || e.detail === 3) && pressedAt) p = pressedAt;
+  pressedAt = p;
+  syncMods(e);
   moveNow(p.x, p.y);
   if (e.button > 2 && !sideButtons) { combo(['Alt', e.button === 3 ? 'ArrowLeft' : 'ArrowRight']); return; }
   buttonDown(e.button, e.detail < 2);
@@ -1130,7 +1137,12 @@ function syncKeyCapture() {
   if (on !== keyCaptured) { keyCaptured = on; hooks.keyCapture(on); }
 }
 stage.addEventListener('focus', syncKeyCapture);
-stage.addEventListener('blur', syncKeyCapture);
+stage.addEventListener('blur', () => { releaseKeys(); syncKeyCapture(); });   // their release goes elsewhere
+/** Ctrl or Shift that was pressed before the picture had the keyboard. */
+function syncMods(e) {
+  if (isViewOnly()) return;
+  for (const [k, on] of [['Control', e.ctrlKey], ['Shift', e.shiftKey]]) if (on && !heldKeys.has(k)) { heldKeys.add(k); sendInput({ t: 'kd', k }); }
+}
 stage.addEventListener('keydown', (e) => {
   if (e.key === 'Unidentified' || e.key === 'Dead' || e.key === 'Process') return;
   const k = norm(e.key);
@@ -1142,6 +1154,7 @@ stage.addEventListener('keydown', (e) => {
   e.preventDefault();
   if (isViewOnly()) return;
   if (chord && (k === 'c' || k === 'x') && !e.repeat) hooks.copied();
+  if (!MOD_ORDER.includes(k)) syncMods(e);
   heldKeys.add(k);
   // ch: the typed character itself (keeps Caps Lock case for hosts that type text, e.g. Android)
   sendInput([...e.key].length === 1 && e.key !== k ? { t: 'kd', k, ch: e.key } : { t: 'kd', k });
@@ -1167,6 +1180,7 @@ stage.addEventListener('keyup', (e) => {
   e.preventDefault();
   const k = norm(e.key);
   if (isViewOnly() && !heldKeys.has(k)) return;
+  if (k === 'PrintScreen' && !heldKeys.has(k)) { sendInput({ t: 'key', k }); return; }   // Windows' browsers only report its release
   heldKeys.delete(k);
   sender({ t: 'ku', k });
 });
