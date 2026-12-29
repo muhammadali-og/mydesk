@@ -38,6 +38,7 @@ type Config struct {
 	Brokers     []string     `json:"brokers,omitempty"`
 	STUNServers []string     `json:"stun_servers,omitempty"`
 	TURNServers []turnServer `json:"turn_servers,omitempty"`
+	NoPortMap   bool         `json:"no_port_map,omitempty"` // never ask the router for a port (portmap.go)
 
 	// trusted devices (trust.go, PROTOCOL_V2 B3b). Never mutated in place.
 	TrustOff          bool            `json:"trust_off,omitempty"`           // "Allow trusted devices" switched off (default on)

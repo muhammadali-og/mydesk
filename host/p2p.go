@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
 	"regexp"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,7 @@ type p2pService struct {
 	recent    map[[16]byte]time.Time // sids already handled (replay / late duplicate)
 	hellos    []time.Time
 	connected atomic.Int32
+	router    routerFinder
 }
 
 type p2pPending struct {
@@ -81,6 +83,9 @@ func (p *p2pService) run(ctx context.Context) {
 	brokers := cfg.Brokers
 	if len(brokers) == 0 {
 		brokers = defaultBrokers
+	}
+	if !cfg.NoPortMap {
+		go p.router.get(ctx) // so that the first viewer needn't wait for it
 	}
 	var wg sync.WaitGroup
 	for _, url := range brokers {
@@ -340,6 +345,8 @@ func (p *p2pService) serve(ctx context.Context, pd *p2pPending) {
 		return
 	}
 	gathered := webrtc.GatheringCompletePromise(pc)
+	extra, giveBack := p.askRouter(hctx, pc)
+	defer giveBack()
 	if err := pc.SetLocalDescription(answer); err != nil {
 		return
 	}
@@ -349,7 +356,15 @@ func (p *p2pService) serve(ctx context.Context, pd *p2pPending) {
 	case <-hctx.Done():
 		return
 	}
-	if err := ch.SendJSON(hctx, map[string]string{"t": "rtc_answer", "sdp": pc.LocalDescription().SDP}); err != nil {
+	sdp := pc.LocalDescription().SDP
+	select {
+	case add := <-extra:
+		if add != nil {
+			sdp = add(sdp)
+		}
+	case <-time.After(routerPatience):
+	}
+	if err := ch.SendJSON(hctx, map[string]string{"t": "rtc_answer", "sdp": sdp}); err != nil {
 		return
 	}
 
@@ -377,6 +392,57 @@ func (p *p2pService) serve(ctx context.Context, pd *p2pPending) {
 	}
 	s.logf("p2p: direct connection with %s (%s)", cleanName(hc.Name), ip)
 	s.authAndServe(ctx, ch, th, cleanName(hc.Name), ip, ai, p.id)
+}
+
+// routerPatience is how much longer than STUN the router may take.
+const routerPatience = 700 * time.Millisecond
+
+// askRouter gets a port from the router as soon as the connection's own is
+// known (portmap.go). What comes adds it to the answer; nil if there is none.
+// Call it before SetLocalDescription, and giveBack when the connection has ended.
+func (p *p2pService) askRouter(ctx context.Context, pc *webrtc.PeerConnection) (extra <-chan func(string) string, giveBack func()) {
+	out, done := make(chan func(string) string, 1), make(chan struct{})
+	if p.srv.auth.config().NoPortMap {
+		close(out)
+		return out, func() {}
+	}
+	ours := make(chan netip.AddrPort, 16)
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil || c.Typ != webrtc.ICECandidateTypeHost || c.Protocol != webrtc.ICEProtocolUDP {
+			return
+		}
+		if a, err := netip.ParseAddr(c.Address); err == nil {
+			select {
+			case ours <- netip.AddrPortFrom(a, c.Port):
+			default:
+			}
+		}
+	})
+	go func() {
+		defer close(out)
+		r := p.router.get(ctx)
+		for r != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case a := <-ours:
+				if a.Addr() != r.local {
+					continue
+				}
+				outside, back, err := r.open(ctx, a.Port())
+				if err != nil {
+					p.srv.logf("p2p: no port from the router: %v", err)
+					return
+				}
+				p.srv.logf("p2p: the router leads port %d here", outside.Port())
+				out <- func(sdp string) string { return withCandidate(sdp, a, outside) }
+				<-done
+				back()
+				return
+			}
+		}
+	}()
+	return out, sync.OnceFunc(func() { close(done) })
 }
 
 // acceptChannel returns the viewer's data channel once it is open. A viewer
