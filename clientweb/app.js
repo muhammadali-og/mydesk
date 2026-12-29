@@ -1326,6 +1326,7 @@ function movable(node, key, pos, m, onClick) {   // pos: 0..1 of the room it can
   node.addEventListener('click', (e) => { if (!dragging) onClick?.(e); dragging = false; });
   window.addEventListener('resize', place);
   window.visualViewport?.addEventListener('resize', place);
+  if (window.ResizeObserver) new ResizeObserver(place).observe($('stage'));      // the bar came or went without a new window size
   place();
   return place;
 }
@@ -1737,7 +1738,6 @@ detectBridge().then((bridge) => {
   setSaver(bridge.saveFile);
   const sessionsTab = document.querySelector('.tab[data-tab="sessions"]');
   host = initHost(bridge, {
-    onUnread: () => {},
     onSwitch: (id, code) => connectTo(id, { support: code }),
     isSessionsTabOpen: () => currentTab === 'sessions' && currentScreen === 'home',
     onState: (vm) => {

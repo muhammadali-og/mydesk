@@ -22,13 +22,14 @@ const SERVICE_OFF_CONFIRM = 'Turn off service mode?\n\nWindows asks for administ
 
 /**
  * @param {object} bridge HostBridge (see PLAN_NATIVE.md)
- * @param {{onUnread:(n:number)=>void, isSessionsTabOpen:()=>boolean}} hooks
+ * @param {{isSessionsTabOpen:()=>boolean}} hooks
  */
 export function initHost(bridge, hooks) {
   let vm = viewModel(null);
   let polling = false, timer = 0, tick = 0;
   let sessSig = '', lanSig = '';
-  let chatLast = 0, chatFetching = false, unread = 0;
+  let chatLast = 0, chatFetching = false;
+  const news = () => chat.filter((m) => m.fresh);        // what came in while Sessions was not open
   const chat = [];
   const deadlines = new Map();       // rid -> {end, total}
   let modalRid = '';
@@ -109,7 +110,8 @@ export function initHost(bridge, hooks) {
     if (vm.interactive) out.push('Whoever has the ID can ask, and someone here says yes or no.');
     if (vm.passwordSet) out.push('With the password' + (vm.totp && vm.totp.enabled ? ' and a two-step code' : '') + ' they get in without asking.');
     if (n) out.push(n === 1 ? vm.trusted[0].name + ' gets in without asking and without a password.' : n + ' trusted devices get in without asking and without a password.');
-    if (out.length && vm.platform && vm.platform.has.includes('captureMode') && vm.platform.captureMode !== 'always') out.push('They see the screen only when someone confirms it on this phone, because unattended access is off.');
+    if (vm.support && vm.support.code) out.push('One person gets in without asking with the support code on Home.');
+    if (out.length && vm.platform && vm.platform.has.includes('captureMode') && vm.platform.captureMode !== 'always') out.push('The screen is shown only after someone allows it on this phone, because unattended access is off. Whoever connects while it is shown sees it too.');
     return out.length ? out.join(' ') : 'Nobody can get in: requests are off and no password is set.';
   }
 
@@ -162,11 +164,11 @@ export function initHost(bridge, hooks) {
     badge.hidden = n === 0;
     badge.textContent = String(n);
     badge.setAttribute('aria-label', n + ' connected');
-    const one = n === 1 ? vm.sessions[0] : null, last = unread ? chat.filter((m) => m.from === 'remote').pop() : null;
+    const one = n === 1 ? vm.sessions[0] : null, fresh = news(), last = fresh[fresh.length - 1];
     $('connBanner').hidden = n === 0 || hooks.isSessionsTabOpen();
     // who is here stays readable, whatever they write
     $('connBannerTxt').textContent = !n ? '' : (one ? 'Someone ' + doing(one.perm) + ': ' + quoted(one.name) : n + ' devices are connected to this one: ' + vm.sessions.map((x) => quoted(x.name)).join(', '));
-    $('connBannerMsg').textContent = last ? 'Message' + (one ? '' : ' from ' + quoted(last.name)) + ': ' + last.text.slice(0, 140) : '';
+    $('connBannerMsg').textContent = last ? (fresh.length > 1 ? fresh.length + ' new messages, the last' : 'Message') + (one ? '' : ' from ' + quoted(last.name)) + ': ' + last.text.slice(0, 140) : '';
     $('connBannerOpen').textContent = last ? 'Answer' : 'Show';
     $('connBannerEnd').hidden = !one;
   }
@@ -312,7 +314,6 @@ export function initHost(bridge, hooks) {
     const before = chat.length;
     for (let i = chat.length - 1; i >= 0; i--) if (!live.has(chat[i].sid)) chat.splice(i, 1);
     if (chat.length !== before) renderChat();
-    if (!vm.sessions.length && unread) { unread = 0; hooks.onUnread(0); }
   }
 
   function sessionCard(x) {
@@ -530,12 +531,11 @@ export function initHost(bridge, hooks) {
         if (n <= chatLast && n !== 0) continue;
         if (n > chatLast) chatLast = n;
         if (!vm.sessions.some((x) => x.sid === String(m.sid || ''))) continue;
-        chat.push({ n, sid: String(m.sid || ''), name: typeof m.name === 'string' ? m.name : '', from: m.from === 'local' ? 'local' : 'remote', text: m.text.slice(0, 4000) });
+        chat.push({ n, sid: String(m.sid || ''), name: typeof m.name === 'string' ? m.name : '', from: m.from === 'local' ? 'local' : 'remote', text: m.text.slice(0, 4000), fresh: m.from !== 'local' && !hooks.isSessionsTabOpen() });
         added++;
-        if (m.from !== 'local' && !hooks.isSessionsTabOpen()) unread++;
       }
       while (chat.length > CHAT_KEEP) chat.shift();
-      if (added) { renderChat(); renderLive(); hooks.onUnread(unread); }
+      if (added) { renderChat(); renderLive(); }
     } catch { /* retried on the next poll */ } finally { chatFetching = false; }
   }
 
@@ -776,7 +776,9 @@ export function initHost(bridge, hooks) {
     const cur = vm.pending.find((p) => p.rid === modalRid) || vm.pending[0] || null;     // the list comes in any order: the one on screen stays
     if (!cur) { closeModal(); return; }
     openModal(cur);
-    $('reqQueue').hidden = vm.pending.length < 2;
+    const more = vm.pending.length > 1;
+    if ($('reqQueue').hidden === more) shownAt = Date.now();      // the line moves the buttons: the moment of safety starts again
+    $('reqQueue').hidden = !more;
     $('reqQueue').textContent = vm.pending.length > 1 ? (vm.pending.length - 1) + ' more waiting after this one' : '';
   }
 
@@ -866,7 +868,7 @@ export function initHost(bridge, hooks) {
     /** Called by the shell whenever the visible tab changes. */
     setTab(name) {
       renderLive();
-      if (name === 'sessions') { unread = 0; hooks.onUnread(0); renderLive(); const l = $('hostChatLog'); l.scrollTop = l.scrollHeight; }
+      if (name === 'sessions') { for (const m of chat) m.fresh = false; renderLive(); const l = $('hostChatLog'); l.scrollTop = l.scrollHeight; }
     },
     refresh: poll,
     fmtHostId,

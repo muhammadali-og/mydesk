@@ -218,7 +218,7 @@ option { background: var(--card); color: var(--ink); }
 .dev .bmain { display: block; width: 100%; padding: 0; background: transparent; border: 0; text-align: left; cursor: pointer; }
 .dev .bmain:focus-visible { outline-offset: -2px; }
 .places .pic { width: 100%; aspect-ratio: 284 / 112; }
-.places .bmeta { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; padding: 8px 12px 12px; }
+.places .bmeta { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-content: start; min-height: 82px; padding: 8px 12px 12px; }
 .bname { display: block; font-weight: 700; line-height: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .places .bname { grid-column: 1 / -1; padding-right: 32px; }
 .places .bid { grid-column: 1 / -1; }
@@ -229,10 +229,10 @@ option { background: var(--card); color: var(--ink); }
 .bid { color: var(--ink-2); font-size: 14px; line-height: 20px; white-space: nowrap; }
 .bact { position: absolute; z-index: 1; }
 .dev .wake { left: 12px; min-height: 44px; background: var(--card); border-color: transparent; }
-.places .wake { top: calc((100% - 62px) - 56px); }
+.places .wake { top: calc((100% - 82px) - 56px); }
 .places .left .wake { left: auto; right: 12px; }
 .dev .more { right: 0; min-height: 44px; width: 44px; padding: 0; border-color: transparent; color: var(--ink-2); }
-.places .more { bottom: 30px; }
+.places .more { bottom: 50px; }
 @media (hover: hover) {
   .dev:hover .sun { transform: translateY(-5px); }
   .dev:hover .turn { transform: rotate(45deg); }
@@ -251,6 +251,8 @@ option { background: var(--card); color: var(--ink); }
 .rows .bid { position: absolute; right: 56px; bottom: 6px; }
 .rows .more { top: 8px; }
 .rows .wake { left: auto; right: 48px; top: 8px; border-color: var(--edge); }
+.rows .dev .bsub { padding-right: 108px; }                         /* the ID stands there */
+.rows .dev.bare .bsub, .rows .dev.has-wake .bsub { padding-right: 0; }
 .rows .has-wake .bid { display: none; }
 .rows .has-wake .bmeta { padding-right: 128px; }
 .bgroup { grid-column: 1 / -1; padding: 12px 0 4px; font-size: 14px; line-height: 20px; color: var(--ink-2); font-weight: 600; }
@@ -620,7 +622,8 @@ option { background: var(--card); color: var(--ink); }
   .set-nav { position: static; flex-direction: row; gap: 8px; margin: 0; overflow-x: auto; scrollbar-width: none; }
   .set-nav button { flex: none; background: var(--card); color: var(--ink); }
 }
-@media (min-width: 1500px) { #recentRow.rows { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 980px) and (max-width: 1079px) { .bigid { font-size: 26px; } }          /* an ID stays on one line */
+@media (max-width: 1279px) { #recentRow.rows .bid { display: none; } #recentRow.rows .bsub { padding-right: 0; } }           /* no room beside the last use: it is under "…" and in the address book */
 @media (max-width: 699px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
   .nav { order: 2; padding: 0 var(--sar) var(--sab) var(--sal); background: var(--card); }
@@ -637,13 +640,12 @@ option { background: var(--card); color: var(--ink); }
   .own-in { padding: 10px 12px; }
   .bigid { font-size: 26px; line-height: 36px; letter-spacing: -.02em; }
   .own-do .btn { padding: 0 12px; }
-  #supCancel { margin-top: 4px; }
   .go { padding: 12px; }
   .go h2 { font-size: 16px; }
   #recentRow.places, #recentRow.rows { display: flex; flex-direction: column; gap: 8px; }
   .places .bmain { display: flex; align-items: center; gap: 12px; }
   .places .pic { flex: 0 0 96px; width: 96px; height: 64px; aspect-ratio: auto; }
-  .places .bmeta { flex: 1 1 auto; min-width: 0; display: block; padding: 0 44px 0 0; }
+  .places .bmeta { flex: 1 1 auto; min-width: 0; min-height: 0; display: block; padding: 0 44px 0 0; }
   .places .bname { padding: 0; }
   .places .bid { display: none; }
   .places .wake, .places .left .wake { left: auto; right: 48px; top: 10px; border-color: var(--edge); }
@@ -652,6 +654,7 @@ option { background: var(--card); color: var(--ink); }
   .dev .bname { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .places .more { top: 10px; bottom: auto; }
   .rows .bid { display: none; }
+  .rows .dev .bsub { padding-right: 0; }
   .first { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .two { grid-template-columns: minmax(0, 1fr); }
   .field.line { flex-wrap: wrap; padding: 8px 0; gap: 4px 16px; }
