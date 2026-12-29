@@ -148,8 +148,9 @@ func (s *serviceSwitch) start(f func() error) bool {
 // UAC). It returns an error only while the service is not running; after
 // that the caller must quit the desktop app, which would otherwise host the
 // same ID next to the service. release frees the app's control window port
-// so the service's window gets the same address.
-func serviceModeOn(owner uintptr, release func()) error {
+// so the service's window gets the same address. With a keepID it only happens
+// if the service will have that ID.
+func serviceModeOn(owner uintptr, keepID string, release func()) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -158,7 +159,11 @@ func serviceModeOn(owner uintptr, release func()) error {
 	if err != nil {
 		return err
 	}
-	if err := runElevated(owner, self, "-service", "install", "-import-from", dir); err != nil {
+	args := []string{"-service", "install", "-import-from", dir}
+	if keepID != "" {
+		args = append(args, "-keep-id", keepID)
+	}
+	if err := runElevated(owner, self, args...); err != nil {
 		if serviceRunning() {
 			return nil // e.g. a warning exit after the service started
 		}

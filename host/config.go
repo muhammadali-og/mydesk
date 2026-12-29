@@ -52,6 +52,8 @@ type Config struct {
 	IdleMin   int    `json:"idle_minutes,omitempty"` // end a session after this long without activity (0 = never)
 	LockOnEnd bool   `json:"lock_on_end,omitempty"`  // lock the PC when a remote session ends
 
+	NoUnattendedAdmin bool `json:"no_unattended_admin,omitempty"` // no administrator access for the password and trusted devices
+
 	NoAudio bool `json:"no_audio,omitempty"` // "Send this PC's sound" switched off (default on); audio.go
 
 	totp      *totpConfig

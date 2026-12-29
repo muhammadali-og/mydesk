@@ -375,7 +375,7 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 	trusted := []uiTrusted{}
 	for _, d := range liveTrusted(cfg.Trusted, s.auth.now().Unix()) {
-		trusted = append(trusted, uiTrusted{Key: trustKey(d.Pub), ID: d.ID, Name: d.Name, Perm: d.Perm,
+		trusted = append(trusted, uiTrusted{Key: trustKey(d.Pub), ID: d.ID, Name: d.Name, Perm: s.trustedPerms(&cfg, d),
 			Added: d.Added, Until: d.Until, LastUsed: d.LastUsed, Via: d.Via})
 	}
 	swBusy, swErr := u.svcSwitch.state()
@@ -403,6 +403,10 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 		"lock_on_end":    cfg.LockOnEnd,
 		"audio":          !cfg.NoAudio,
 		"totp":           map[string]any{"enabled": cfg.totp != nil, "backup_left": cfg.backupLeft()},
+	}
+	st["admin"] = s.adminPC
+	if s.adminPC {
+		st["unattended_admin"] = !cfg.NoUnattendedAdmin
 	}
 	code, left := s.support.current(s.auth.now())
 	st["support"] = map[string]any{"code": code, "expires_in": int(left.Seconds())}
@@ -473,17 +477,37 @@ func (u *localUI) handleServiceMode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "Only the desktop app can do this. Run  mydesk.exe -service install  as administrator.")
 		return
 	}
-	if !u.svcSwitch.start(func() error {
-		if err := serviceModeOn(findAppWindow(), u.releasePort); err != nil {
-			return err
-		}
-		(*quit)() // the service hosts this PC's ID now
-		return nil
-	}) {
+	if !u.svcSwitch.start(func() error { return u.switchToService("", *quit) }) {
 		writeErr(w, http.StatusConflict, "Already waiting for administrator approval.")
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+}
+
+func (u *localUI) switchToService(keepID string, quit func()) error {
+	if err := serviceModeOn(findAppWindow(), keepID, u.releasePort); err != nil {
+		return err
+	}
+	quit() // the service hosts this PC's ID now
+	return nil
+}
+
+// elevateFor is server.elevate of the desktop app: service mode for a viewer
+// that asked, if this PC keeps its ID. leaving runs before the sessions end.
+func (u *localUI) elevateFor(show, quit func()) func(leaving func()) error {
+	return func(leaving func()) error {
+		done := make(chan error, 1)
+		if !u.svcSwitch.start(func() error {
+			show() // Windows puts its prompt in front only for the program in front
+			waitFor(5*time.Second, func() bool { return findAppWindow() != 0 })
+			err := u.switchToService(u.srv.p2pID, func() { leaving(); quit() })
+			done <- err
+			return err
+		}) {
+			return errors.New("already waiting for administrator approval")
+		}
+		return <-done
+	}
 }
 
 // handleAutostart turns "Start with Windows" on or off. In service
@@ -635,14 +659,15 @@ func (u *localUI) handleSupport(w http.ResponseWriter, r *http.Request) {
 
 // settingsPatch is what the window's Settings change; nil: leave it as it is.
 type settingsPatch struct {
-	Name        *string `json:"name"`
-	Interactive *bool   `json:"interactive"`
-	UpdateCheck *bool   `json:"update_check"`
-	IdleMinutes *int    `json:"idle_minutes"`
-	LockOnEnd   *bool   `json:"lock_on_end"`
-	Audio       *bool   `json:"audio"`
-	ServerURL   *string `json:"server_url"`
-	ServerKey   *string `json:"server_key"`
+	Name            *string `json:"name"`
+	Interactive     *bool   `json:"interactive"`
+	UpdateCheck     *bool   `json:"update_check"`
+	IdleMinutes     *int    `json:"idle_minutes"`
+	LockOnEnd       *bool   `json:"lock_on_end"`
+	Audio           *bool   `json:"audio"`
+	UnattendedAdmin *bool   `json:"unattended_admin"`
+	ServerURL       *string `json:"server_url"`
+	ServerKey       *string `json:"server_key"`
 
 	TrustEnabled      *bool `json:"trust_enabled"`
 	TrustRemember     *bool `json:"trust_remember"`
@@ -680,6 +705,9 @@ func (p *settingsPatch) apply(c *Config) error {
 	}
 	if p.Audio != nil {
 		c.NoAudio = !*p.Audio
+	}
+	if p.UnattendedAdmin != nil {
+		c.NoUnattendedAdmin = !*p.UnattendedAdmin
 	}
 	if p.UpdateCheck != nil {
 		c.NoUpdateCheck = !*p.UpdateCheck
@@ -882,6 +910,12 @@ func (u *localUI) handleSessionPerm(w http.ResponseWriter, r *http.Request) {
 	if !ss.setPerm(p, u.srv.managed) {
 		writeErr(w, http.StatusForbidden, "In service mode permissions can only be reduced here.")
 		return
+	}
+	if p.Admin && !ss.permissions().Admin { // granted in MyDesk's own prompt, not here
+		if err := ss.askAdmin(); err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

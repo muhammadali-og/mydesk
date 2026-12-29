@@ -5,7 +5,6 @@ package main
 import (
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -171,24 +170,7 @@ type keybdINPUT struct {
 
 var pMessageBoxTimeoutW = user32.NewProc("MessageBoxTimeoutW")
 
-const (
-	askYes = 6 // IDYES
-	askNo  = 7 // IDNO
-)
-
-// messageBoxAsk shows a topmost Yes/No/Cancel box that closes itself after
-// timeout. Returns IDYES, IDNO, IDCANCEL or 32000 (timed out).
-func messageBoxAsk(title, text string, timeout time.Duration) int {
-	promptDesks.Add(1) // a remote viewer must not answer it: input and capture pause
-	defer promptDesks.Add(-1)
-	t, _ := syscall.UTF16PtrFromString(text)
-	c, _ := syscall.UTF16PtrFromString(title)
-	// YESNOCANCEL|ICONQUESTION|DEFBUTTON3|TOPMOST|SETFOREGROUND|SYSTEMMODAL - a stray Enter must reject
-	const flags = 0x3 | 0x20 | 0x200 | 0x40000 | 0x10000 | 0x1000
-	r, _, _ := pMessageBoxTimeoutW.Call(0, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(c)),
-		flags, 0, uintptr(timeout.Milliseconds()))
-	return int(r)
-}
+const askYes = 6 // IDYES
 
 func init() {
 	if unsafe.Sizeof(mouseINPUT{}) != unsafe.Sizeof(keybdINPUT{}) {

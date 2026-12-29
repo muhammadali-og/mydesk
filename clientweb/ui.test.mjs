@@ -41,6 +41,10 @@ assert.equal(onlineStatus(null).kind, 'bad');
 
 // permissions + password
 assert.deepEqual(permSummary({ input: true, clipboard: true, files: false }), ['Control', 'Clipboard']);
+assert.deepEqual(permSummary({ input: true, admin: true }), ['Control', 'Administrator']);
+assert.deepEqual([viewModel({}).admin, viewModel({}).unattendedAdmin], [null, null]);   // Android, older hosts: nothing shown
+assert.deepEqual([viewModel({ admin: true, unattended_admin: false }).admin, viewModel({ admin: false }).admin, viewModel({ admin: true, unattended_admin: false }).unattendedAdmin], [true, false, false]);
+assert.equal(viewModel({ sessions: [{ sid: 's', perm: { input: true, admin: true } }] }).sessions[0].perm.admin, true);   // changing another switch must not drop it
 assert.deepEqual(permSummary({}), ['View only']);
 assert.match(validatePassword('short', 'short'), /10/);
 assert.match(validatePassword('longenough1', 'different11'), /match/);
@@ -81,7 +85,7 @@ assert.equal(vm.pending.length, 1);
 assert.equal(vm.pending[0].name, 'Unknown device');
 assert.equal(vm.pending[0].expiresIn, 42);
 assert.equal(vm.sessions.length, 1);
-assert.deepEqual(vm.sessions[0].perm, { input: true, clipboard: false, files: false });
+assert.deepEqual(vm.sessions[0].perm, { input: true, clipboard: false, files: false, admin: false });
 assert.equal(vm.platform.autostart, true);
 assert.equal(vm.platform.capture, false);
 const empty = viewModel(undefined);
@@ -177,11 +181,11 @@ assert.equal(viewModel({ update_check: false }).updateCheck, false);
   assert.deepEqual(t.trust, { supported: true, enabled: true, remember: true, rememberDays: 90 });
   assert.equal(t.trusted.length, 2);
   assert.deepEqual(t.trusted[0], {
-    key: '0123456789abcdef', id: '1234567890', name: 'Phone', perm: { input: true, clipboard: false, files: true },
+    key: '0123456789abcdef', id: '1234567890', name: 'Phone', perm: { input: true, clipboard: false, files: true, admin: false },
     added: 10, until: 0, lastUsed: 20, via: 'password',
   });
   assert.deepEqual(t.trusted[1], {
-    key: 'fedcba9876543210', id: '', name: 'Unknown device', perm: { input: false, clipboard: false, files: false },
+    key: 'fedcba9876543210', id: '', name: 'Unknown device', perm: { input: false, clipboard: false, files: false, admin: false },
     added: 0, until: null, lastUsed: 0, via: '',
   });
   assert.deepEqual(t.pending.map((p) => p.deviceId), ['1234567890', '', '', '']);

@@ -32,6 +32,9 @@ func connectNotice(info sessionInfo) (title, text string, ok bool) {
 		who = "“" + string(name) + "”"
 	}
 	access := "full control"
+	if info.Perm.Admin {
+		access += " with administrator access"
+	}
 	if !info.Perm.Input {
 		access = "view only"
 	}

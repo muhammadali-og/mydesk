@@ -368,15 +368,17 @@ dialog.modal::backdrop { background: var(--color-scrim); }
 }
 #banner { text-align: center; pointer-events: none; z-index: 20; }
 /* what the next tap does; taps on the text go through to the picture */
-#armed {
+#armed, #adminBar {
   position: absolute; left: 50%; top: calc(var(--sat) + var(--space-xs)); transform: translateX(-50%); z-index: 23;
   display: flex; align-items: center; min-height: 44px; max-width: calc(100% - 24px); padding-left: var(--space-md);
   background: var(--color-accent); color: var(--color-accent-ink); font-weight: 500; white-space: nowrap; pointer-events: none;
 }
+#adminBar { width: max-content; max-width: calc(100% - 112px); white-space: normal; }
+#adminTxt { padding: var(--space-xs) var(--space-md) var(--space-xs) 0; }
 #armedTxt { padding-right: var(--space-md); overflow: hidden; text-overflow: ellipsis; }
-#armed .btn { flex: none; pointer-events: auto; border-color: transparent; border-left-color: var(--color-accent-ink); }
-#armed .btn:not(:disabled):hover { background: var(--color-accent-hi); }
-#banner:not([hidden]) ~ #armed { top: calc(var(--sat) + 60px); }
+#armed .btn, #adminBar .btn { flex: none; pointer-events: auto; border-color: transparent; border-left-color: var(--color-accent-ink); }
+#armed .btn:not(:disabled):hover, #adminBar .btn:not(:disabled):hover { background: var(--color-accent-hi); }
+#banner:not([hidden]) ~ #armed, #banner:not([hidden]) ~ #adminBar { top: calc(var(--sat) + 60px); }
 #reconn { display: flex; align-items: center; gap: var(--space-sm); padding-right: var(--space-xs); z-index: 22; }
 #reconn .spin { flex: none; width: 16px; height: 16px; }
 #reconn .btn { flex: none; }

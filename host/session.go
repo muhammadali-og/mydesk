@@ -37,9 +37,11 @@ type perms struct {
 	Input     bool `json:"input"`
 	Clipboard bool `json:"clipboard"`
 	Files     bool `json:"files"`
+	Admin     bool `json:"admin"` // Windows' administrator prompts and programs run as administrator (admin_windows.go)
 }
 
 var (
+	// fullPerms leaves Admin out: that takes a yes of its own (unattendedPerms, grantAdmin).
 	fullPerms = perms{Input: true, Clipboard: true, Files: true}
 	viewPerms = perms{}
 )
@@ -214,6 +216,9 @@ type session struct {
 	mon      Monitor // monitor currently streamed (used for input mapping)
 	perm     perms
 	frozen   bool // superseded by a resume: setPerm no longer changes anything
+
+	adminWait atomic.Bool  // the PC user is being asked for it: nothing else is said about it
+	adminSaid atomic.Int64 // when the viewer was last told that something needs it, Unix ms
 
 	inFlight atomic.Int32
 	ackCh    chan struct{}
@@ -443,27 +448,39 @@ func (s *server) hostLimits(p perms) perms {
 	if s.opts.noFiles {
 		p.Files = false
 	}
+	p.Admin = p.Admin && p.Input && s.adminPC
+	return p
+}
+
+// unattendedPerms is what a sign-in with nobody at the PC gets.
+func (s *server) unattendedPerms() perms {
+	p := fullPerms
+	p.Admin = s.adminPC && !s.auth.config().NoUnattendedAdmin
 	return p
 }
 
 // covers reports whether p grants nothing beyond a.
 func (a perms) covers(p perms) bool {
-	return (a.Input || !p.Input) && (a.Clipboard || !p.Clipboard) && (a.Files || !p.Files)
+	return (a.Input || !p.Input) && (a.Clipboard || !p.Clipboard) && (a.Files || !p.Files) && (a.Admin || !p.Admin)
 }
 
 // setPerm is called from the local control window. With onlyReduce it
-// refuses (false) to grant anything not granted already.
+// refuses (false) to grant anything not granted already. Administrator
+// access it only ever takes away: a viewer could click that window (grantAdmin).
 func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 	ss.mu.Lock()
+	p.Admin = p.Admin && ss.perm.Admin && p.Input
 	if ss.frozen || (onlyReduce && !ss.perm.covers(p)) {
 		ss.mu.Unlock()
 		return false
 	}
-	lostClip := ss.perm.Clipboard && !p.Clipboard
+	lostClip, lostAdmin := ss.perm.Clipboard && !p.Clipboard, ss.perm.Admin && !p.Admin
 	ss.perm = p
 	ss.mu.Unlock()
-	if !p.Input {
+	if !p.Input || lostAdmin {
 		ss.releaseHeld()
+	}
+	if !p.Input {
 		ss.pvMu.Lock()
 		_ = setPrivacy(ss, false)
 		unfitScreen(ss)
@@ -595,6 +612,10 @@ func (ss *session) handle(m *clientMsg) {
 		if p.Input {
 			ss.handleInput(m)
 		}
+	case m.T == "askadmin":
+		if err := ss.askAdmin(); err != nil {
+			ss.adminSay(err.Error())
+		}
 	case m.T == "clipget" || m.T == "clipset":
 		if !p.Clipboard {
 			ss.sendJSON(map[string]string{"t": "error", "msg": "clipboard access is not permitted"})
@@ -665,7 +686,11 @@ func (ss *session) handleInput(m *clientMsg) {
 	}
 	// In service mode injection must happen on a thread attached to the
 	// current input desktop (sign-in screen, UAC prompt ...).
-	onInputDesktop(func() { ss.injectInput(m) })
+	refused := false
+	onInputDesktop(func() { refused = ss.injectInput(m) })
+	if refused { // told from here: every session's input waits for that thread
+		ss.adminRefused()
+	}
 }
 
 // isCtrlAltDel reports the Ctrl+Alt+Del combination, which SendInput cannot
@@ -685,6 +710,10 @@ func (ss *session) ctrlAltDel() {
 	if ss.srv.sas == nil {
 		ss.sendJSON(map[string]string{"t": "error",
 			"msg": "Ctrl+Alt+Del needs MyDesk installed as a service on this PC (mydesk.exe -service install)"})
+		return
+	}
+	if p := ss.permissions(); ss.srv.adminPC && !p.Admin && !signInScreen() {
+		ss.adminRefused() // while someone is signed in it opens a screen this viewer could not leave
 		return
 	}
 	if err := ss.srv.sas(); err != nil {
@@ -811,55 +840,102 @@ func (ss *session) releaseHeld() {
 	})
 }
 
+func (ss *session) isHeld(k any) bool {
+	ss.heldMu.Lock()
+	defer ss.heldMu.Unlock()
+	return ss.held[k]
+}
+
 func (ss *session) movePointer(fx, fy float64) {
 	x, y := toScreen(ss.currentMon(), fx, fy)
 	ss.movedTo.Store(int64(x)<<32 | int64(uint32(int32(y))))
 	ss.movedAt.Store(time.Now().UnixMilli())
-	mouseMoveTo(x, y)
+	moveMouse(x, y)
 }
 
-func (ss *session) injectInput(m *clientMsg) {
+// injectInput does what the message says; refused: something in it needs
+// administrator access. That is looked at again before each press, as windows
+// come and go. A release is let through only for what was pressed.
+func (ss *session) injectInput(m *clientMsg) (refused bool) {
+	guarded := func() bool { return ss.srv.adminPC && !ss.permissions().Admin }
+	ok := func(at pressAt) bool {
+		if ss.permissions().Admin || !adminBlocked(at) && (ss.srv.adminPC || at != atMouse || !adminBlocked(atKeys)) {
+			return true // without service mode Windows also stops clicks elsewhere while such a window is in front
+		}
+		refused = true
+		return !ss.srv.adminPC // Windows refuses it by itself: the viewer is only told why
+	}
+	looked := false
+	typing := func() bool {
+		if looked && !ss.srv.adminPC {
+			return true // one look per message is enough to tell why
+		}
+		looked = true
+		return ok(atKeys)
+	}
 	switch m.T {
 	case "mm":
-		ss.movePointer(m.X, m.Y)
-	case "md", "mu":
-		ss.trackHeld(m.B, m.T == "md")
-		mouseButton(m.B, m.T == "md")
+		if !guarded() || !adminBlocked(atMove) {
+			ss.movePointer(m.X, m.Y)
+		}
+	case "md":
+		if ok(atMouse) {
+			ss.trackHeld(m.B, true)
+			mouseButton(m.B, true)
+		}
+	case "mu":
+		if !guarded() || ss.isHeld(m.B) {
+			ss.trackHeld(m.B, false)
+			mouseButton(m.B, false)
+		}
 	case "click":
-		ss.movePointer(m.X, m.Y)
-		mouseClick(m.B, m.N)
+		if ok(atMove) {
+			ss.movePointer(m.X, m.Y)
+			mouseClick(m.B, m.N, func() bool { return ok(atMouse) })
+		}
 	case "wh":
-		mouseScroll(int(m.Dx), int(m.Dy))
+		if ok(atWheel) {
+			mouseScroll(int(m.Dx), int(m.Dy))
+		}
 	case "text":
 		if len(m.S) <= 64<<10 {
-			typeText(m.S)
+			typeText(m.S, typing)
 		}
 	case "key", "kd", "ku":
 		var k string
 		if json.Unmarshal(m.K, &k) != nil || k == "" {
-			return
+			return false
 		}
 		if m.T == "key" {
-			pressKey(k)
-		} else if kc, ok := resolveKey(k); ok {
-			ss.trackHeld(kc, m.T == "kd")
-			keyEvent(kc, m.T == "kd")
+			pressKey(k, typing) // a viewer can put a whole text in k
+		} else if kc, known := resolveKey(k); known {
+			down := m.T == "kd"
+			if down && ok(atKeys) || !down && (!guarded() || ss.isHeld(kc)) {
+				ss.trackHeld(kc, down)
+				keyEvent(kc, down)
+			}
 		}
 	case "combo":
 		var ks []string
-		if json.Unmarshal(m.K, &ks) == nil && len(ks) > 0 && len(ks) <= 6 {
+		if json.Unmarshal(m.K, &ks) == nil && len(ks) > 0 && len(ks) <= 6 && ok(atKeys) {
 			keyCombo(ks)
 		}
 	case "action":
 		switch m.A {
 		case "lock":
 			lockWorkstation()
-		case "taskmgr":
-			keyCombo([]string{"Control", "Shift", "Escape"})
-		case "desktop":
-			keyCombo([]string{"Meta", "d"})
+		case "taskmgr", "desktop": // Windows takes these, not the window in front; Win+D is the way out from behind one
+			if !ok(atMove) {
+				return refused
+			}
+			if m.A == "desktop" {
+				keyCombo([]string{"Meta", "d"})
+			} else {
+				keyCombo([]string{"Control", "Shift", "Escape"})
+			}
 		}
 	}
+	return refused
 }
 
 // waitForSlot blocks until fewer than maxInFlight frames are unacknowledged.
@@ -1025,6 +1101,7 @@ func (ss *session) captureLoop() {
 			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "clipfiles": true, "clipfolders": true, "clipnews": true, "downloads": true, "switch": true, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.power != nil, "power": power,
 			"cursor": true, "draw": true, "sysinfo": true, "wake": true, "macs": ownMACs(), "privacy": privacySupported(),
 			"fit": true, "res": canFitScreen(mon), "stat": true, "fine": vid.enc != nil,
+			"admin": ss.srv.adminPC, "elevate": ss.srv.elevator() != nil,
 		})
 		return nil
 	}
@@ -1111,6 +1188,9 @@ func (ss *session) captureLoop() {
 					msg = "Secure desktop (UAC / lock screen) is active - screen unavailable"
 				}
 				ss.sendJSON(map[string]string{"t": "status", "msg": msg})
+				if secure && !ss.adminWait.Load() && ss.srv.elevator() != nil && ss.permissions().Input {
+					ss.adminSay("The lock screen or one of Windows' own prompts is open there. MyDesk can only show and control those with administrator access.")
+				}
 				ss.forceKey.Store(true)
 			}
 		}

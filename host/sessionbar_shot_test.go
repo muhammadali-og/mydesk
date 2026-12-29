@@ -21,7 +21,7 @@ func TestSessionBarShot(t *testing.T) {
 		t.Fatal("no bar")
 	}
 	defer b.Close()
-	b.Set([]frontSession{{"s1", "Ali's Galaxy S23 Ultra", true}})
+	b.Set([]frontSession{{"s1", "Ali's Galaxy S23 Ultra", true, false}})
 	time.Sleep(500 * time.Millisecond)
 	w, h := b.px(barW), b.px(barH)
 	c, err := newCapturer(Monitor{W: w, H: h}, 1)
