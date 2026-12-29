@@ -48,6 +48,7 @@ type pressScene struct {
 	signIn    bool // ... nobody is signed in, or the PC is locked
 	consent   bool // ... Windows' administrator prompt is in front or under the pointer
 	front     bool // the window with the keyboard has more rights than the user
+	unknown   bool // a program is coming to the front but has no window there yet: keys already wait for it
 	pointer   bool // the window that gets the click has
 	touchKeys bool // the pointer is on Windows' touch keyboard, which types into the window in front
 }
@@ -62,7 +63,7 @@ func (s pressScene) blocked(at pressAt) bool {
 	case atWheel: // it goes to either, by a setting of the user
 		return s.front || s.pointer
 	case atKeys:
-		return s.front
+		return s.front || s.unknown
 	}
 	return false
 }
@@ -99,9 +100,15 @@ func lookAtPress(at pressAt) (s pressScene) {
 		s.consent = windowOf(front, "consent.exe") || windowOf(under, "consent.exe")
 		return s
 	}
-	gi := guiThreadInfo{}
-	gi.Size = uint32(unsafe.Sizeof(gi))
-	pGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&gi)))
+	gi, keys := focusInfo()
+	if at == atKeys && isElevated() { // else Windows itself refuses, once the window is there
+		for i := 0; front == 0 && keys && i < 10; i++ {
+			time.Sleep(10 * time.Millisecond)
+			front, _, _ = pGetForegroundWindow.Call()
+			gi, keys = focusInfo()
+		}
+		s.unknown = front == 0 && keys
+	}
 	shell, _, _ := pGetShellWindow.Call()
 	user := max(uint32(mediumIntegrity), windowIntegrity(shell)) // higher where the user's own programs are: UAC is off
 	s.front = aboveUser(front, user) || aboveUser(gi.Focus, user)
@@ -111,6 +118,13 @@ func lookAtPress(at pressAt) (s pressScene) {
 		s.touchKeys = s.front && under != 0 && windowOf(under, "textinputhost.exe")
 	}
 	return s
+}
+
+// focusInfo is about the program that gets the keys; false: there is none.
+func focusInfo() (gi guiThreadInfo, ok bool) {
+	gi.Size = uint32(unsafe.Sizeof(gi))
+	r, _, _ := pGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&gi)))
+	return gi, r != 0
 }
 
 const mediumIntegrity = 0x2000 // SECURITY_MANDATORY_MEDIUM_RID: a normal program

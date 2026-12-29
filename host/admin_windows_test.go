@@ -28,6 +28,7 @@ func TestPressScene(t *testing.T) {
 	}{
 		{"normal window", pressScene{}, ""},
 		{"administrator window in front, pointer elsewhere", pressScene{front: true}, "wheel keys"},
+		{"a program is coming to the front", pressScene{unknown: true}, "keys"},
 		{"pointer on an administrator window", pressScene{pointer: true}, "click wheel"},
 		{"both", pressScene{front: true, pointer: true}, "click wheel keys"},
 		{"touch keyboard over an administrator window", pressScene{front: true, touchKeys: true}, "click wheel keys"},
