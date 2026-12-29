@@ -87,11 +87,11 @@ export const wanted = (p, video, level, idle, fit = 1) => ({
  *  each picture's start to its end, added up) }? Pictures that arrive in a bunch or in part are dropped too: that is the network's
  *  doing, so drops count only when decoding fills the time. A decoder that works on several at once is slow with each, not too slow. */
 export function fellBehind(a, b) {
-  if (b.lost > a.lost) return false;
+  const lost = b.lost > a.lost;                          // then pictures wait for packets, not for this device
   const got = b.got - a.got, waiting = (s) => s.got - s.decoded - s.dropped, done = b.decoded - a.decoded;
   const spent = b.time - a.time, each = done > 0 && spent >= 0 ? spent / done : 0;
-  const busy = !each || (each * got >= 1 && (spent < 1.2 || each > 0.1));
-  return got >= 5 && ((b.dropped - a.dropped >= got * 0.2 && busy) || (waiting(b) > 15 && waiting(b) > waiting(a)));
+  const busy = each ? each * got >= 1 && (spent < 1.2 || each > 0.1) : !lost;
+  return got >= 5 && ((b.dropped - a.dropped >= got * 0.2 && busy) || (!lost && waiting(b) > 15 && waiting(b) > waiting(a)));
 }
 export function checkLag(a, b) {
   if (lag < 0) { lag++; return; }

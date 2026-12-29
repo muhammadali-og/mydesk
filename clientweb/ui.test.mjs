@@ -575,6 +575,7 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 48, 12), 1.7)), false);   // several at once, 35 ms each
   assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 40, 20), 6)), true);      // several at once, and all of them late
   assert.equal(v.fellBehind({ ...s(0, 0, 0), lost: 1 }, { ...s(60, 40, 20), lost: 9 }), false);   // packets were lost: the network's doing
+  assert.equal(v.fellBehind({ ...timed(s(0, 0, 0), 0), lost: 1 }, { ...timed(s(60, 40, 20), 1), lost: 2 }), true);    // but a decoder without a rest is too slow with or without them
   start(); sent = [];
   const bad = (n) => { for (let i = 0; i < n; i++) v.checkLag(s(0, 0, 0), s(60, 30, 30)); return sent.splice(0).map((m) => [m.fps, m.scale]); };
   assert.deepEqual(bad(2), []); v.checkLag(s(0, 0, 0), s(60, 60, 0));

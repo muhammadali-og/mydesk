@@ -962,7 +962,7 @@ function renderRotation() { viewer.choiceList($('rotateRow'), ROTATIONS, rotatio
 function renderArmed() {
   const mods = viewer.heldMods(), long = viewer.isLongHeld(), right = viewer.isPhone() ? 'long press' : 'right-click';
   const draws = viewer.isDrawing() && (stageSheet.hidden || openPanel !== 'draw');   // the open panel says it too
-  const text = long ? 'Lift: ' + right + '. Move: drag' : draws ? 'Drawing on their screen' : viewer.isRightNext() ? 'Next tap: ' + right : mods ? mods + ' + your next key or tap' : '';
+  const text = long ? 'Lift: ' + right + (viewer.isPhone() ? '' : '. Move: drag') : draws ? 'Drawing on their screen' : viewer.isRightNext() ? 'Next tap: ' + right : mods ? mods + ' + your next key or tap' : '';
   $('armed').hidden = !text;
   $('armedOff').hidden = long;
   $('armedOff').textContent = draws ? 'Stop' : 'Cancel';
