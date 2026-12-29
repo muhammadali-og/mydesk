@@ -905,7 +905,7 @@ const SHORTCUTS = {
 const keptKeys = new Set();
 document.addEventListener('keydown', (e) => {
   const run = conn?.phase === 'session' && SHORTCUTS[viewer.shortcutOf(e)];
-  if (!run) return;
+  if (!run) { keptKeys.delete(e.code); return; }          // its release may have gone to another window
   e.preventDefault(); e.stopPropagation();
   keptKeys.add(e.code);
   if (!e.repeat) run();
