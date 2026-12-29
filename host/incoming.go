@@ -560,6 +560,8 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 		return
 	}
 
+	granted = s.hostLimits(granted) // so that the viewer isn't told of rights it doesn't get
+
 	if gr == nil && ai.Resume {
 		gr = s.resume.newLineageGrant(name, dev, pwLineage, deviceAuth, pwTag)
 	}
