@@ -717,6 +717,9 @@ func checkKeepsID(dir, from, keepID string) error {
 	if err != nil {
 		return err
 	}
+	if c.NoInteractive { // settings of an earlier time as a service
+		return errors.New("the service would let nobody ask to connect")
+	}
 	if ok, err := c.identityKeyReady(); !ok {
 		return fmt.Errorf("no usable device key in %s: %v", dir, err)
 	}

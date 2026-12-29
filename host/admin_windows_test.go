@@ -352,10 +352,15 @@ func TestAskAdmin(t *testing.T) {
 	}
 	s.adminNo = nil
 
-	// The card only opens the prompt too.
+	// The card only opens the prompt too. What it takes away goes first.
 	h := trustUI(s)
 	ss.sid = "s1"
 	s.addSession(ss)
+	s.adminDenied(ss.adminKey())
+	if code, _ := uiCall(t, h, "POST", "/ui/api/sessions/s1/perm", `{"input":true,"files":true,"admin":true}`); code != 409 || ss.permissions().Clipboard {
+		t.Errorf("clipboard off while nobody can be asked: %d %+v", code, ss.permissions())
+	}
+	s.adminNo = nil
 	if code, m := uiCall(t, h, "POST", "/ui/api/sessions/s1/perm", `{"input":true,"clipboard":true,"files":true,"admin":true}`); code != 200 {
 		t.Fatalf("card: %d %v", code, m)
 	}
@@ -432,6 +437,10 @@ func TestCheckKeepsID(t *testing.T) {
 	}
 	if err := checkKeepsID(machine, user, other); err != nil {
 		t.Error(err)
+	}
+	updateConfigFile(machine, func(c *Config) (bool, error) { c.NoInteractive = true; return true, nil })
+	if checkKeepsID(machine, user, other) == nil {
+		t.Error("nobody could connect again")
 	}
 	if err := serviceCommand("uninstall", "", id); err == nil || !strings.Contains(err.Error(), "-keep-id") {
 		t.Error("-keep-id without install")

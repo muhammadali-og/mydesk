@@ -376,6 +376,9 @@ func (ss *session) askAdmin() error {
 		switch {
 		case err != nil:
 			s.logf("administrator access: %v", err)
+			if err != errNobodyThere {
+				err = errors.New("MyDesk could not ask the person at the PC.")
+			}
 			ss.adminSay(err.Error())
 		case !allowed:
 			s.adminDenied(ss.adminKey())

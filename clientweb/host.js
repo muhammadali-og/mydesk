@@ -314,7 +314,9 @@ export function initHost(bridge, hooks) {
           return;
         }
         const next = Object.assign({}, x.perm, { [key]: cb.checked });
-        run(() => bridge.setPerm(x.sid, next));
+        next.admin = next.admin && next.input;
+        x.perm = next;   // a second switch may follow before the next poll: it must not bring this one back
+        run(() => bridge.setPerm(x.sid, next)).then((r) => { if (!r) sessSig = ''; });   // refused: show what is true again
       });
       const hint = noFolder ? 'Share a folder in Settings first.' : !admin ? '' : vm.admin ? 'Windows’ own prompts and programs run as administrator' : 'Needs service mode, see Settings.';
       const sm = hint ? el('small', { text: hint }) : null;

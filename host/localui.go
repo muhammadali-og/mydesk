@@ -905,17 +905,17 @@ func (u *localUI) handleSessionPerm(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "session not found")
 		return
 	}
-	if p.Admin && !ss.permissions().Admin { // granted in MyDesk's own prompt, not here
-		if err := ss.askAdmin(); err != nil {
-			writeErr(w, http.StatusConflict, err.Error())
-			return
-		}
-	}
 	// service mode: the user's own programs can reach this window, so it
 	// may only take permissions away (see askUser)
 	if !ss.setPerm(p, u.srv.managed) {
 		writeErr(w, http.StatusForbidden, "In service mode permissions can only be reduced here.")
 		return
+	}
+	if p.Admin && !ss.permissions().Admin { // granted in MyDesk's own prompt, not here
+		if err := ss.askAdmin(); err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
