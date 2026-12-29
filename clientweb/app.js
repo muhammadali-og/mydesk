@@ -635,7 +635,6 @@ function bindFiles(c) {
   files.bind({
     sendJSON: (o) => sendJSON(o),
     sendChunk: (payload) => { if (c.channel && !c.channel.closed) c.channel.send(INNER_CHUNK, payload).catch(() => {}); },
-    buffered: () => (c.channel ? c.channel.bufferedAmount : 0),
   });
 }
 

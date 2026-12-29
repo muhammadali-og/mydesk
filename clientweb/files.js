@@ -1,16 +1,14 @@
 // File manager over the MDP channel (fs_* messages, inner-3 chunks). See docs/PROTOCOL_V2.md B4.
 import { $, el, toast, fmtSize, saveBlob, openSave } from './util.js';
+import { Pace } from './pace.js';
 
-const CHUNK = 256 * 1024;       // upload chunk size
-const WINDOW = 8;               // max unacked upload chunks
-const MAX_BUFFERED = 4 * 1024 * 1024;
 const LEAVE_MS = 8000;          // how long a card stays that needs no answer
 const OFFER_MS = 30000;
 const RATE_MS = 5000;           // the speed shown is that of the last 5 seconds
 const STALL_MS = 10000;
 export const LOST = 'Connection lost';
 
-let io = null;                  // { sendJSON(obj), sendChunk(Uint8Array), buffered() }
+let io = null;                  // { sendJSON(obj), sendChunk(Uint8Array) }
 let ridCounter = 0;             // u32, unique per session
 const nextRid = () => { ridCounter = (ridCounter + 1) >>> 0; return ridCounter; };
 
@@ -348,7 +346,7 @@ function uploadOne(dir, file, more, job) {
   const rid = nextRid();
   return new Promise((resolve) => {
     const u = {
-      rid, file, sent: 0, acked: 0, done: false, putOk: false, job, wake: null,
+      rid, file, pace: new Pace(), done: false, putOk: false, job, wake: null,
       signal() { if (u.wake) { const w = u.wake; u.wake = null; w(); } },
       waitSignal() { return new Promise((r) => { u.wake = r; }); },
       fail(msg, notify) {
@@ -382,19 +380,17 @@ async function run(u) {
   const total = u.file.size;
   let off = 0;
   while (off < total) {
-    // flow control: at most WINDOW unacked chunks, and don't overfill the socket buffer
-    while (!u.done && u.sent - u.acked >= WINDOW) await u.waitSignal();
-    while (!u.done && io.buffered() > MAX_BUFFERED) await new Promise((r) => setTimeout(r, 40));
+    while (!u.done && u.pace.full) await u.waitSignal();
     if (u.done) return;
-    const end = Math.min(total, off + CHUNK);
+    const end = Math.min(total, off + u.pace.chunk);
     const data = new Uint8Array(await u.file.slice(off, end).arrayBuffer());
     if (u.done) return;
     if (data.length !== end - off) throw new Error('it was changed while it was being copied');
     const payload = new Uint8Array(4 + data.length);
     new DataView(payload.buffer).setUint32(0, u.rid, true);
     payload.set(data, 4);
+    u.pace.send(data.length);
     io.sendChunk(payload);
-    u.sent++;
     off = end;
   }
   io.sendJSON({ t: 'fs_end', rid: u.rid });
@@ -411,8 +407,8 @@ function onPutR(m) {
 function onUpAck(m) {
   const u = uploads.get(m.rid);
   if (u) {
-    u.acked = Math.max(u.acked, Number(m.n) || 0);
-    u.job.at(Math.min(u.acked * CHUNK, u.file.size));
+    u.pace.ack(Number(m.n) || 0);
+    u.job.at(u.pace.bytes);
     u.signal();
   }
 }

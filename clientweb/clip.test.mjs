@@ -30,7 +30,7 @@ const paste = (text, list = []) => ({ getData: () => text, files: list, items: [
 const CAPS = { clipfiles: true, downloads: true, clipfolders: true, clipnews: true };
 let sent = [], fs = [], perm;
 clip.bind({ send: (o) => { sent.push(o); return true; }, perm: () => perm, host: () => 'H' });
-const channel = (log) => ({ sendJSON: (o) => log.push(o), sendChunk() {}, buffered: () => 0 });
+const channel = (log) => ({ sendJSON: (o) => log.push(o), sendChunk() {} });
 /** A new session. native: the app's own clipboard. */
 async function session(native = null) {
   perm = { clipboard: true, files: true, input: true };
