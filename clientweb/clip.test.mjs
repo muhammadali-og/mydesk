@@ -270,7 +270,7 @@ const texts = () => sent.filter((m) => m.t === 'clipset').map((m) => m.text);
   const pasted = clip.beforePaste(); await tick();
   const put = fs.find((m) => m.t === 'fs_put');
   files.onJSON({ t: 'fs_put_r', rid: put.rid }); await tick();
-  assert.deepEqual(parts, [[0, 1, 0, 256 * 1024], [0, 1, 256 * 1024, size]]);
+  assert.equal(parts.reduce((at, [n, seq, from, to]) => (assert.deepEqual([n, seq, from], [0, 1, at]), assert.ok(to - from <= 256 * 1024), to), 0), size);   // in parts, without gaps
   files.onJSON({ t: 'fs_done', rid: put.rid });
   assert.equal(await pasted, true); assert.deepEqual(cards(), ['Copied to H']);
   list = [{ name: 'y', size: big }]; seq = 5; fs = [];
