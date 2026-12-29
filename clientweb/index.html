@@ -207,11 +207,16 @@
             <input id="hsLock" type="checkbox" role="switch">
             <span class="switch" aria-hidden="true"></span>
           </label>
+          <label id="hsAdminRow" class="switch-row" hidden>
+            <span class="switch-text"><b>Administrator access when nobody is at this PC</b><small>Password and trusted devices may answer Windows’ own prompts and use programs that run as administrator. Off: someone here has to allow it.</small></span>
+            <input id="hsAdmin" type="checkbox" role="switch">
+            <span class="switch" aria-hidden="true"></span>
+          </label>
           <div id="hsIdleRow" class="field" hidden>
             <label class="lbl" for="hsIdle">End a session when nothing happens for</label>
             <select id="hsIdle"></select>
           </div>
-          <p id="hsService" class="note" hidden>MyDesk runs as a Windows service on this PC. <span id="hsServiceAsk" hidden>Windows asks for administrator approval when you change a setting.</span><span id="hsServiceCli">An administrator manages these settings with <code>mydesk -machine</code>: <code>-set-password</code>, <code>-totp on</code>, <code>-idle-minutes 15</code>, <code>-lock-on-end on</code>, <code>-sound off</code>.</span></p>
+          <p id="hsService" class="note" hidden>MyDesk runs as a Windows service on this PC. <span id="hsServiceAsk" hidden>Windows asks for administrator approval when you change a setting.</span><span id="hsServiceCli">An administrator manages these settings with <code>mydesk -machine</code>: <code>-set-password</code>, <code>-totp on</code>, <code>-idle-minutes 15</code>, <code>-lock-on-end on</code>, <code>-sound off</code>, <code>-unattended-admin off</code>.</span></p>
           <div id="smRow" class="svc-mode" hidden>
             <h3>Service mode</h3>
             <p id="smText" class="note"></p>
@@ -441,6 +446,7 @@
     <span class="spin" aria-hidden="true"></span><span id="reconnTxt">Connection lost. Reconnecting…</span>
     <button id="reconnCancel" type="button" class="btn">Cancel</button>
   </div>
+  <div id="adminBar" hidden><span id="adminTxt" role="status"></span><button id="adminAsk" type="button" class="btn">Ask to allow</button></div>
   <div id="armed" hidden><span id="armedTxt" role="status"></span><button id="armedOff" type="button" class="btn">Cancel</button></div>
   <button id="fab" type="button" aria-label="Open toolbar"><span></span><span></span><span></span><i id="fabDot" hidden></i></button>
 
@@ -488,6 +494,7 @@
       <div class="row"><button type="button" id="fnToggle" class="btn small" aria-expanded="false">F1 to F12</button></div>
       <div class="row" id="fnRow" hidden></div>
       <div class="row" id="shortRow"></div>
+      <div class="row" id="adminRow" hidden><button type="button" id="adminKey" class="btn small">Ask for administrator access</button></div>
     </section>
 
     <section id="p-draw" class="panel" hidden>

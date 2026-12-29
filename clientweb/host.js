@@ -10,8 +10,8 @@ import { qrSvg } from './qr.js';
 
 const POLL_MS = 1000;
 const CHAT_KEEP = 200;
-const SERVICE_OFF_TEXT = 'Off. Turn it on to reach this PC at the Windows sign-in screen, after a restart and in administrator (UAC) prompts.';
-const SERVICE_ON_TEXT = 'On. MyDesk runs as a Windows service and works at the sign-in screen, after a restart and in UAC prompts.';
+const SERVICE_OFF_TEXT = 'Off. Turn it on to reach this PC at the Windows sign-in screen, after a restart and, when you allow it, in administrator (UAC) prompts.';
+const SERVICE_ON_TEXT = 'On. MyDesk runs as a Windows service and works at the sign-in screen and after a restart. UAC prompts and programs run as administrator are only for sessions with administrator access.';
 const SERVICE_ON_CONFIRM = 'Turn on service mode?\n\nWindows asks for administrator approval. MyDesk then restarts as a service with the same ID; open sessions end.\n\n'
   + 'Your trusted devices and unattended password are not carried over, and they are removed here too: approve your devices once more '
   + '(set a password again here in Settings).';
@@ -249,8 +249,8 @@ export function initHost(bridge, hooks) {
 
   // ------------------------------------------------------------ sessions + chat
   function renderSessions() {
-    const sig = vm.sessions.map((x) => [x.sid, x.name, x.ip, x.since, x.relay ? 1 : 0, +x.perm.input, +x.perm.clipboard, +x.perm.files,
-      x.deviceId, x.trustedUntil, trustKeyFor(x.deviceId), x.offer ? x.offer.code : ''].join('~')).join('|') + '#' + (vm.folders || []).length + '#' + vm.managed + '#' + vm.trust.supported + '#' + vm.trust.enabled;
+    const sig = vm.sessions.map((x) => [x.sid, x.name, x.ip, x.since, x.relay ? 1 : 0, +x.perm.input, +x.perm.clipboard, +x.perm.files, +x.perm.admin,
+      x.deviceId, x.trustedUntil, trustKeyFor(x.deviceId), x.offer ? x.offer.code : ''].join('~')).join('|') + '#' + (vm.folders || []).length + '#' + vm.managed + '#' + vm.admin + '#' + vm.trust.supported + '#' + vm.trust.enabled;
     if (sig !== sessSig) {
       sessSig = sig;
       const box = $('sessList');
@@ -300,16 +300,24 @@ export function initHost(bridge, hooks) {
     ]);
     const perms = el('div', { class: 'perms' });
     const defs = [['input', 'Control mouse and keyboard'], ['clipboard', 'Clipboard'], ['files', 'File transfer']];
+    if (vm.admin !== null) defs.push(['admin', 'Administrator access']);
     for (const [key, label] of defs) {
       const cb = el('input', { type: 'checkbox', role: 'switch' });
       cb.checked = !!x.perm[key];
       const noFolder = key === 'files' && vm.folders !== null && vm.folders.length === 0;
-      cb.disabled = noFolder;
+      const admin = key === 'admin';
+      cb.disabled = noFolder || admin && !(vm.admin && x.perm.input);
       cb.addEventListener('change', () => {
+        if (admin && cb.checked) {   // only MyDesk's own prompt gives it, out of the viewer's reach
+          cb.checked = false;
+          run(() => bridge.setPerm(x.sid, Object.assign({}, x.perm, { admin: true })), 'Answer the MyDesk prompt on this screen');
+          return;
+        }
         const next = Object.assign({}, x.perm, { [key]: cb.checked });
         run(() => bridge.setPerm(x.sid, next));
       });
-      const sm = noFolder ? el('small', { text: 'Share a folder in Settings first.' }) : null;
+      const hint = noFolder ? 'Share a folder in Settings first.' : !admin ? '' : vm.admin ? 'Windows’ own prompts and programs run as administrator' : 'Needs service mode, see Settings.';
+      const sm = hint ? el('small', { text: hint }) : null;
       const text = el('span', { class: 'switch-text' }, [el('b', { text: label })].concat(sm ? [sm] : []));
       perms.appendChild(el('label', { class: 'switch-row' }, [text, cb, el('span', { class: 'switch', 'aria-hidden': 'true' })]));
     }
@@ -577,6 +585,9 @@ export function initHost(bridge, hooks) {
     $('hsLockRow').hidden = vm.lockOnEnd === null;
     if (document.activeElement !== $('hsLock')) $('hsLock').checked = !!vm.lockOnEnd;
     $('hsLock').disabled = locked;
+    $('hsAdminRow').hidden = vm.unattendedAdmin === null;
+    if (document.activeElement !== $('hsAdmin')) $('hsAdmin').checked = !!vm.unattendedAdmin;
+    $('hsAdmin').disabled = locked;
     $('hsIdleRow').hidden = vm.idleMinutes === null;
     if (document.activeElement !== $('hsIdle')) $('hsIdle').value = String(vm.idleMinutes || 0);
     $('hsIdle').disabled = locked;
@@ -655,6 +666,11 @@ export function initHost(bridge, hooks) {
   fillSelect($('hsIdle'), IDLE_CHOICES, 0);
   $('hsIdle').addEventListener('change', (e) => run(() => bridge.saveSettings({ idle_minutes: Number(e.target.value) }), 'Saved'));
   $('hsLock').addEventListener('change', (e) => run(() => bridge.saveSettings({ lock_on_end: e.target.checked })));
+  $('hsAdmin').addEventListener('change', (e) => {
+    const on = e.target.checked;
+    if (!on && !confirm('Switch this off?\n\nFrom far away you can’t switch it back on.')) { e.target.checked = true; return; }
+    run(() => bridge.saveSettings({ unattended_admin: on })).then((r) => { if (!r) e.target.checked = !on; });
+  });
 
   $('hsAudio').addEventListener('change', (e) => run(() => bridge.saveSettings({ audio: e.target.checked })));
 

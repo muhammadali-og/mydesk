@@ -15,7 +15,7 @@ import * as files from './files.js';
 import * as clip from './clipsync.js';
 import { wake } from './wake.js';
 import { icon } from './icons.js';
-import { detectBridge, visibleTabs, supportCodeOf } from './hostbridge.js';
+import { detectBridge, visibleTabs, supportCodeOf, permOf } from './hostbridge.js';
 import { initHost } from './host.js';
 
 const hasCrypto = !!(globalThis.crypto && globalThis.crypto.subtle);
@@ -65,6 +65,7 @@ function goHome(msg, reconnectId) {
   stopRecording();
   viewer.setVideo(null);                        // an ended stream still counts as playing: the phone's screen would stay on
   attachSound(null);
+  adminHide();
   dropConnection();
   viewer.reset();
   files.reset();
@@ -92,7 +93,7 @@ function showConnecting(text) {
 
 /**
  * @param {string} id
- * @param {{noTrust?:boolean, notice?:string}} [opts] noTrust: skip the trusted-device sign-in (used for the
+ * @param {{noTrust?:boolean, notice?:string, ask?:boolean}} [opts] ask: send the request to accept at once; noTrust: skip the trusted-device sign-in (used for the
  *   one automatic retry after not_trusted); notice: message shown above the sign-in form.
  */
 async function connectTo(id, opts = {}) {
@@ -104,7 +105,7 @@ async function connectTo(id, opts = {}) {
   showConnecting('Finding device…');
 
   const abort = new AbortController();
-  const c = { id, abort, channel: null, hello: null, th: null, fp: '', phase: 'connecting', perm: { input: false, clipboard: false, files: false }, host: 'the remote device', ending: false, authMode: '', sentDevice: false, deviceId: '', noTrust: !!opts.noTrust };
+  const c = { id, abort, channel: null, hello: null, th: null, fp: '', phase: 'connecting', perm: permOf(null), host: 'the remote device', ending: false, authMode: '', sentDevice: false, deviceId: '', noTrust: !!opts.noTrust };
   conn = c;
   const entry = book.findEntry(id);
   // Bound "Finding device…": short when presence already says offline, else a little under the handshake's own 25 s.
@@ -148,6 +149,7 @@ async function connectTo(id, opts = {}) {
   else if (!c.noTrust && au.device === true && entry && entry.pub && book.trustActive(entry.trustedUntil)) { trustedAuth(c); return; }
   showAuth(opts.notice || '');
   if (opts.support && au.support) { $('authPw').value = opts.support; $('authForm').requestSubmit(); }
+  else if (opts.ask && au.interactive) $('authReq').click();
 }
 
 async function trustedAuth(c) {
@@ -333,8 +335,7 @@ function onAuthMessage(m) {
   if (c.phase === 'resumewait') { onResumeAuth(c, m); return; }
   if (m.t === 'auth_ok') {
     c.ticket = ticketOf(m);
-    const p = m.perm && typeof m.perm === 'object' ? m.perm : {};
-    c.perm = { input: !!p.input, clipboard: !!p.clipboard, files: !!p.files };
+    c.perm = permOf(m.perm);
     if (typeof m.host === 'string' && m.host) c.host = m.host; else c.host = c.hello.name || c.host;
     const trusted = trustedOf(m);
     const old = book.findEntry(c.id);
@@ -346,7 +347,7 @@ function onAuthMessage(m) {
     if (c.sentDevice) patch.trustedUntil = trusted;
     book.upsert(c.id, patch);
     startSession();
-    const granted = ['input', 'clipboard', 'files'].filter((k) => c.perm[k]).map((k) => ({ input: 'control', clipboard: 'clipboard', files: 'files' }[k]));
+    const granted = ['input', 'clipboard', 'files', 'admin'].filter((k) => c.perm[k]).map((k) => ({ input: 'control', clipboard: 'clipboard', files: 'files', admin: 'administrator access' }[k]));
     if (c.authMode === 'device') toast('Connected as a trusted device. ' + (c.perm.input ? 'Allowed: ' + granted.join(', ') : 'View only.'), true);
     else if (trusted !== null && c.sentDevice) toast('Connected. ' + c.host + ' now trusts this device ' + fmtTrust(trusted) + '.', true);
     else toast(c.perm.input ? 'Connected. Allowed: ' + granted.join(', ') : 'Connected in view-only mode', true);
@@ -474,17 +475,19 @@ function showReconnecting(text) {
 function startReconnect(c, lostMsg, restart = false) {
   c.phase = 'reconnecting';
   c.channel = null;
-  c.lostMsg = restart ? (c.host || 'The remote device') + ' did not come back after the restart.' : lostMsg;
+  adminHide();
+  const admin = c.restarting === 'admin';
+  c.lostMsg = admin ? (c.host || 'The remote device') + ' did not come back as a service.' : restart ? (c.host || 'The remote device') + ' did not come back after the restart.' : lostMsg;
   c.resumeTry = 0;
   c.resumeCloses = 0;
   if (!restart) { c.lostMsg += info.cause() && ' ' + info.cause(); info.note('lost'); }
   viewer.suspend();
   files.reset();
-  showReconnecting(restart ? (c.host || 'The remote device') + ' is restarting. MyDesk reconnects when it is back; this can take a few minutes.'
+  showReconnecting(admin ? 'MyDesk on ' + (c.host || 'the remote device') + ' starts again as a service. Reconnecting…' : restart ? (c.host || 'The remote device') + ' is restarting. MyDesk reconnects when it is back; this can take a few minutes.'
     : 'Connection to ' + (c.host || 'the remote device') + ' lost. Reconnecting…');
   clearTimeout(c.resumeDeadlineTimer);
   c.resumeDeadlineTimer = setTimeout(() => { if (conn === c && c.phase !== 'session') giveUpResume(c, ''); }, restart ? RESTART_TOTAL_MS : RESUME_TOTAL_MS);
-  scheduleResume(c, restart ? RESTART_FIRST_MS : 0);
+  scheduleResume(c, admin ? 6000 : restart ? RESTART_FIRST_MS : 0);
 }
 
 function scheduleResume(c, delay) {
@@ -565,12 +568,13 @@ function resumeSession(perm) {
 }
 
 // signInAgain replaces a lost session with a fresh connection (trusted device: no form).
+// After a switch to service mode nobody is trusted there any more: ask again.
 function signInAgain(c) {
   clearTimeout(c.resumeTimer);
   clearTimeout(c.resumeDeadlineTimer);
   showReconnecting('');
   viewer.reset();
-  connectTo(c.id);
+  connectTo(c.id, c.restarting === 'admin' ? { noTrust: true, ask: true } : {});
 }
 
 function giveUpResume(c, why) {
@@ -642,12 +646,14 @@ function bindFiles(c) {
 function applyPerm(perm, initial) {
   const c = conn;
   const prev = c.perm;
-  c.perm = { input: !!perm.input, clipboard: !!perm.clipboard, files: !!perm.files };
+  c.perm = permOf(perm);
+  if (c.perm.admin || !c.perm.input) adminHide();
   viewer.setPermInput(c.perm.input);
   renderBadge();
   if (!c.perm.clipboard && openPanel === 'clip') togglePanel('clip');
   if (!c.perm.files && openPanel === 'files') togglePanel('files');
-  if (!initial && (prev.input !== c.perm.input || prev.clipboard !== c.perm.clipboard || prev.files !== c.perm.files)) {
+  if (!initial && c.perm.admin && !prev.admin) toast('You have administrator access now', true);
+  else if (!initial && (prev.admin !== c.perm.admin || prev.input !== c.perm.input || prev.clipboard !== c.perm.clipboard || prev.files !== c.perm.files)) {
     toast('Permissions changed by the PC', true);
   }
   renderTools();
@@ -664,6 +670,27 @@ function renderBadge() {
   if (no && no !== conn.noInput) toast(NO_INPUT[no], true);
   conn.noInput = no;
 }
+
+// ---------------------------------------------------------------- administrator access
+// The host refused something that needs it, or answers our wish for it: its words, and the way to ask.
+let adminTimer = 0;
+const adminOffered = () => !!(conn?.caps?.admin && conn.perm.input && !conn.perm.admin);
+function adminNotice(text, waiting = false) {
+  clearTimeout(adminTimer);
+  $('adminTxt').textContent = text;
+  $('adminAsk').hidden = waiting || !adminOffered();
+  $('adminBar').hidden = false;
+  if (!waiting) adminTimer = setTimeout(adminHide, 10000);
+}
+function adminHide() { clearTimeout(adminTimer); $('adminBar').hidden = true; }
+function askAdmin() {
+  if (!adminOffered()) return;
+  if (conn.caps.elevate && !confirm('Ask for administrator access?\n\nMyDesk on ' + conn.host + ' has to become a Windows service for that. The person there says yes to MyDesk and then to Windows. ' +
+    'This session then ends, MyDesk connects again by itself, and they accept you once more.')) return;
+  if (sendJSON({ t: 'askadmin' })) adminNotice('Waiting for the person at that PC. If a Windows prompt is open there, they have to answer it first.', true);
+}
+$('adminAsk').addEventListener('click', askAdmin);
+$('adminKey').addEventListener('click', askAdmin);
 
 let lastError = { text: '', at: 0 };
 /** The other device's error, not again for every key and mouse move that causes it. */
@@ -685,8 +712,11 @@ function onSessionMessage(m) {
     case 'clipnew': clip.changedThere(m.hidden === true); break;
     case 'sysinfo': renderSystem(m.items); break;
     case 'status': setBanner(typeof m.msg === 'string' ? m.msg : ''); break;
-    case 'error': conn.restarting = false; hostError(typeof m.msg === 'string' ? m.msg : 'Error'); break;   // e.g. the restart failed
+    case 'error':
+      if (m.admin === true && typeof m.msg === 'string') { adminNotice(m.msg); break; }
+      conn.restarting = false; hostError(typeof m.msg === 'string' ? m.msg : 'Error'); break;   // e.g. the restart failed
     case 'chat': if (typeof m.text === 'string') addChat(m.text.slice(0, 4000), false); break;
+    case 'elevating': conn.restarting = 'admin'; adminHide(); break;   // MyDesk there comes back as a service
     case 'perm': if (m.perm && typeof m.perm === 'object') applyPerm(m.perm, false); break;
     case 'privacy':
       if (!!m.on !== !!conn.privacy) toast(m.on ? 'Privacy mode on: the PC\'s screen is black and its keyboard and mouse are blocked' : 'Privacy mode off', true);
@@ -709,7 +739,7 @@ function onSessionMessage(m) {
 function onHello(m) {
   const c = conn;
   c.caps = {
-    privacy: m.privacy === true, draw: m.draw === true, sysinfo: m.sysinfo === true, switch: m.switch === true, res: m.res === true,
+    admin: m.admin === true || m.elevate === true, elevate: m.elevate === true, privacy: m.privacy === true, draw: m.draw === true, sysinfo: m.sysinfo === true, switch: m.switch === true, res: m.res === true,
     power: Array.isArray(m.power) ? m.power.filter((k) => k in POWER) : m.restart === true ? ['restart'] : [],
   };
   if (typeof m.host === 'string' && m.host) c.host = m.host;
@@ -888,6 +918,7 @@ function renderArmed() {
 function renderTools() {
   if (!conn || conn.phase !== 'session') { $('armed').hidden = true; return; }
   renderArmed();
+  $('adminRow').hidden = !adminOffered();
   const toolsEl = el('div');
   const perm = conn.perm, caps = conn.caps || {};
   let box = null;

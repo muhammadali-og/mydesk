@@ -51,6 +51,7 @@ export function permSummary(perm) {
   else out.push('View only');
   if (p.clipboard) out.push('Clipboard');
   if (p.files) out.push('Files');
+  if (p.admin) out.push('Administrator');
   return out;
 }
 
@@ -156,7 +157,7 @@ export function fmtLastUsed(ts, nowSec) {
 
 const deviceIdOf = (v) => { const d = typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\D/g, '') : ''; return /^[1-9]\d{9}$/.test(d) ? d : ''; };
 const unixOrNull = (v) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
-const permOf = (p) => { const o = p && typeof p === 'object' ? p : {}; return { input: !!o.input, clipboard: !!o.clipboard, files: !!o.files }; };
+export const permOf = (p) => { const o = p && typeof p === 'object' ? p : {}; return { input: !!o.input, clipboard: !!o.clipboard, files: !!o.files, admin: !!o.admin }; };
 
 /** Normalise any bridge's state JSON to a predictable shape the UI can render without guards. */
 export function viewModel(raw) {
@@ -229,6 +230,8 @@ export function viewModel(raw) {
     idleMinutes: typeof s.idle_minutes === 'number' ? s.idle_minutes : null,
     folders: Array.isArray(s.folders) ? s.folders.filter((x) => typeof x === 'string') : null,   // null = this host has no such setting
     audio: typeof s.audio === 'boolean' ? s.audio : null,
+    admin: typeof s.admin === 'boolean' ? s.admin : null,   // administrator access means something on this host
+    unattendedAdmin: typeof s.unattended_admin === 'boolean' ? s.unattended_admin : null,
     lockOnEnd: typeof s.lock_on_end === 'boolean' ? s.lock_on_end : null,
     totp: totp && { enabled: !!totp.enabled, backupLeft: Number(totp.backup_left) || 0 },
     support: sup && { code: supportCodeOf(sup.code), expiresIn: Math.max(0, Number(sup.expires_in) || 0) },
