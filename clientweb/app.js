@@ -688,6 +688,7 @@ function askAdmin() {
   if (conn.caps.elevate && !confirm('Ask for administrator access?\n\nMyDesk on ' + conn.host + ' has to become a Windows service for that. The person there says yes to MyDesk and then to Windows. ' +
     'This session then ends, MyDesk connects again by itself, and they accept you once more.')) return;
   if (sendJSON({ t: 'askadmin' })) adminNotice('Waiting for the person at that PC. If a Windows prompt is open there, they have to answer it first.', true);
+  viewer.focusStage();   // the button goes: the keyboard belongs to the picture again
 }
 $('adminAsk').addEventListener('click', askAdmin);
 $('adminKey').addEventListener('click', askAdmin);
