@@ -59,6 +59,9 @@ export function sample(s, now = Date.now()) {
   if (sure || (!PAST[k] && (!verdict || (PAST[verdict] && fine >= STEADY)))) verdict = k;
   if (sure && PAST[k]) note(k, now, run.at);
 }
+/** Bars of the signal, 0 to 3, -1 while it is measured. */
+export const level = () => ({ good: 3, still: 3, here: 2, there: 2, heavy: 2, net: 1, silent: 0 })[verdict] ?? -1;
+export const delay = () => (last && last.rtt > 0 ? Math.round(last.rtt) + ' ms' : '');
 export const label = () => (verdict ? VERDICTS[verdict][0] : 'Measuring…');
 /** Why the connection may have dropped: the last problem, when it was there just before. */
 export const cause = (now = Date.now()) => (past[0] && past[0].kind !== 'lost' && now - past[0].until < 15000 ? PAST[past[0].kind] + ' just before.' : '');

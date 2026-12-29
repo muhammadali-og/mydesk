@@ -159,6 +159,7 @@ export function saveNetwork({ brokersText, stunText, turnText }) {
   if (String(turnText || '').trim()) LS.set('turn', String(turnText).trim()); else LS.del('turn');
   return '';
 }
+export const usesOwnServers = () => LS.get('brokers', '') !== '' || LS.get('stun', null) !== null || LS.get('turn', '') !== '';
 export function resetNetwork() { LS.del('brokers'); LS.del('stun'); LS.del('turn'); }
 export function getBrokersText() { return getBrokers().join('\n'); }
 export function getStunText() { return getStun().join('\n'); }

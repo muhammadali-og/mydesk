@@ -74,6 +74,38 @@ export function glide(list, change) {
   }
 }
 
+const OUT = 'cubic-bezier(.33,1,.68,1)', edges = new WeakMap();
+/** The mark of what is chosen stretches to its new place: its front edge goes first, the other one follows. The mark lies over the
+ *  whole box of `to`; only what it shows is cut (clip-path). It can be sent elsewhere at any moment. */
+export function slideMark(mark, to, round, still = false) {
+  const W = mark?.offsetWidth, H = mark?.offsetHeight;
+  if (!to || !W) return;
+  const at = [to.offsetTop, W - to.offsetLeft - to.offsetWidth, H - to.offsetTop - to.offsetHeight, to.offsetLeft].map((v) => Math.max(0, v));
+  const css = (a) => 'inset(' + a.map((v) => v.toFixed(1) + 'px').join(' ') + ' round ' + round + 'px)';
+  const was = edges.get(mark);
+  if (was && String(was) === String(at)) return;
+  let from = was;
+  if (was && mark.getAnimations?.().length) {            // on its way: from where it is now
+    const now = (getComputedStyle(mark).clipPath.split('round')[0].match(/-?[\d.]+(?=px)/g) || []).map(Number);
+    if (now.length) from = [now[0], now[1] ?? now[0], now[2] ?? now[0], now[3] ?? now[1] ?? now[0]];
+  }
+  edges.set(mark, at);
+  mark.style.clipPath = css(at);
+  for (const a of mark.getAnimations?.() || []) a.cancel();
+  if (from && !still && !calm() && mark.animate) mark.animate([{ clipPath: css(from), easing: OUT }, { clipPath: css(at.map((v, i) => Math.min(v, from[i]))), offset: 0.4, easing: OUT }, { clipPath: css(at) }], 360);
+}
+/** A page comes in: its title rises from behind a line, the rest follows one after the other from the side it lies on. */
+export function arrive(root, x = 0, y = 12) {
+  if (calm() || !root.animate) return;
+  const seen = [...root.querySelectorAll('h1, h2[tabindex], .card, .dev, .set-nav button, .looks button, .quiet, .over-card, .first, .rowbox, .note')]
+    .filter((n) => n.offsetParent && !n.parentElement.closest('.card, .dev, .first, .quiet, .over-card, .set-nav button') && n.getBoundingClientRect().top < innerHeight).slice(0, 18);
+  let i = 0;
+  for (const n of seen) {
+    if (/^H[12]$/.test(n.tagName)) n.animate([{ transform: 'translateY(100%)', clipPath: 'inset(0 0 100% 0)' }, { transform: 'none', clipPath: 'inset(0 0 -20% 0)' }], { duration: 380, easing: 'cubic-bezier(.16,1,.3,1)' });
+    else n.animate([{ opacity: 0, transform: `translate(${x}px,${y}px)` }, { opacity: 1, transform: 'none' }], { duration: 300, delay: 30 * i++, easing: OUT, fill: 'backwards' });
+  }
+}
+
 export function fmtSize(n) {
   if (!Number.isFinite(n) || n < 0) return '';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];

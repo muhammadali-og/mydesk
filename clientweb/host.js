@@ -3,6 +3,7 @@
 import { $, el, toast, ask, copyText } from './util.js';
 import { scene, words } from './place.js';
 import { sunrise } from './stage.js';
+import { icon } from './icons.js';
 import {
   viewModel, fmtDuration, countdownLeft, countdownFraction, permSummary, validatePassword, fmtHostId,
   TRUST_REQUEST_CHOICES, TRUST_SESSION_CHOICES, REMEMBER_DAYS_CHOICES, TRUST_ALWAYS_WARNING, normTrustDays, fmtExpiry, fmtLastUsed,
@@ -99,20 +100,25 @@ export function initHost(bridge, hooks) {
     $('hostCard').hidden = false;
     $('aboutVer').textContent = vm.version ? 'MyDesk ' + vm.version : '';
     $('noSessions').hidden = n > 0;
-    $('noSessNote').textContent = $('acSum').textContent = whoCanGetIn();
+    const ways = whoCanGetIn(), open = !ways[0].startsWith('Nobody');
+    $('noSessNote').textContent = ways.join(' ');
+    if ($('acSum').dataset.is !== ways.join()) {
+      $('acSum').dataset.is = ways.join();
+      $('acSum').replaceChildren(...ways.map((t) => (t.startsWith('The screen') ? el('li', { class: 'but', text: t }) : el('li', null, [el('span', { class: 'mark ' + (open ? 'on' : 'off'), 'aria-hidden': 'true' }), el('span', { text: t })]))));
+    }
     if (typeof hooks.onState === 'function') hooks.onState(vm);
   }
 
-  /** One sentence for all the switches together. */
+  /** What all the switches together mean, a sentence for each way in. */
   function whoCanGetIn() {
-    if (isAndroid && !vm.platform.hosting) return 'Nobody can reach this phone: it is not shared.';
+    if (isAndroid && !vm.platform.hosting) return ['Nobody can reach this phone: it is not shared.'];
     const out = [], n = vm.trust.enabled ? vm.trusted.length : 0;
     if (vm.interactive) out.push('Whoever has the ID can ask, and someone here says yes or no.');
     if (vm.passwordSet) out.push('With the password' + (vm.totp && vm.totp.enabled ? ' and a two-step code' : '') + ' they get in without asking.');
     if (n) out.push(n === 1 ? vm.trusted[0].name + ' gets in without asking and without a password.' : n + ' trusted devices get in without asking and without a password.');
     if (vm.support && vm.support.code) out.push('One person gets in without asking with the support code on Home.');
     if (out.length && vm.platform && vm.platform.has.includes('captureMode') && vm.platform.captureMode !== 'always') out.push('The screen is shown only after someone allows it on this phone, because unattended access is off. Whoever connects while it is shown sees it too.');
-    return out.length ? out.join(' ') : 'Nobody can get in: requests are off and no password is set.';
+    return out.length ? out : ['Nobody can get in: requests are off and no password is set.'];
   }
 
   // "Update available": the host only tells us. Notes are plain text.
@@ -169,6 +175,10 @@ export function initHost(bridge, hooks) {
     // who is here stays readable, whatever they write
     $('connBannerTxt').textContent = !n ? '' : (one ? 'Someone ' + doing(one.perm) + ': ' + quoted(one.name) : n + ' devices are connected to this one: ' + vm.sessions.map((x) => quoted(x.name)).join(', '));
     $('connBannerMsg').textContent = last ? (fresh.length > 1 ? fresh.length + ' new messages, the last' : 'Message') + (one ? '' : ' from ' + quoted(last.name)) + ': ' + last.text.slice(0, 140) : '';
+    const at = one ? hooks.placeOf(one.deviceId) : null, pic = $('connBannerPic');
+    pic.hidden = !at || !at.fp;                          // only a device from the address book has a view here; a name proves nothing
+    if (!pic.hidden && pic.dataset.fp !== at.fp) { pic.dataset.fp = at.fp; pic.innerHTML = scene(at.fp, 72, 56); }
+    $('connBannerTime').textContent = one ? 'Connected for ' + fmtDuration(Date.now() / 1000 - one.since) : '';
     $('connBannerOpen').textContent = last ? 'Answer' : 'Show';
     $('connBannerEnd').hidden = !one;
   }
@@ -195,6 +205,7 @@ export function initHost(bridge, hooks) {
     ownLook = look; ownDay = awake;
     pic.disabled = !fp;
     $('selfPic').innerHTML = scene(vm.fingerprint, 440, 172);
+    $('setMePic').innerHTML = scene(fp, 272, 104, { night: !awake });
     $('selfWords').textContent = words(vm.fingerprint);
   }
   $('ownPlace').addEventListener('click', () => $('selfDlg').showModal());
@@ -332,11 +343,13 @@ export function initHost(bridge, hooks) {
     dc.addEventListener('click', async () => {
       if (await ask(disconnectPrompt(x.name, wasTrusted), 'Disconnect', true)) run(() => bridge.disconnect(x.sid, false), wasTrusted ? 'Disconnected. It is still trusted.' : 'Disconnected');
     });
-    const head = el('div', { class: 'sess-head' }, [el('div', { class: 'sess-who' }, [el('h2', { class: 'sess-name', text: x.name }), sub]), dc]);
+    const pic = el('div', { class: 'pic', 'aria-hidden': 'true' });
+    pic.innerHTML = scene(hooks.placeOf(x.deviceId).fp, 88, 64);
+    const head = el('div', { class: 'sess-head' }, [pic, el('div', { class: 'sess-who' }, [el('h2', { class: 'sess-name', text: x.name }), sub]), dc]);
     const perms = el('div', { class: 'perms' });
-    const defs = [['input', 'Use mouse and keyboard'], ['clipboard', 'Use the clipboard'], ['files', 'Send and fetch files']];
-    if (vm.admin !== null) defs.push(['admin', 'Use Windows as administrator']);
-    for (const [key, label] of defs) {
+    const defs = [['input', 'Use mouse and keyboard', 'keyboard'], ['clipboard', 'Use the clipboard', 'clip'], ['files', 'Send and fetch files', 'files']];
+    if (vm.admin !== null) defs.push(['admin', 'Use Windows as administrator', 'shield']);
+    for (const [key, label, pic] of defs) {
       const cb = el('input', { type: 'checkbox', role: 'switch' });
       cb.checked = !!x.perm[key];
       const noFolder = key === 'files' && vm.folders !== null && vm.folders.length === 0;
@@ -356,7 +369,7 @@ export function initHost(bridge, hooks) {
       const hint = noFolder ? 'Share a folder in Settings first.' : !admin ? '' : vm.admin ? 'Windows’ own prompts and programs run as administrator' : 'Needs service mode, see Settings.';
       const sm = hint ? el('small', { text: hint }) : null;
       const text = el('span', { class: 'switch-text' }, [el('b', { text: label })].concat(sm ? [sm] : []));
-      perms.appendChild(el('label', { class: 'switch-row' }, [text, cb, el('span', { class: 'switch', 'aria-hidden': 'true' })]));
+      perms.appendChild(el('label', { class: 'switch-row opt' }, [el('i', { class: 'tile' }, [icon(pic)]), text, cb, el('span', { class: 'switch', 'aria-hidden': 'true' })]));
     }
     const card = el('article', { class: 'card', 'aria-label': 'Session with ' + x.name }, [head]);
     const trust = trustBlock(x);
@@ -451,7 +464,7 @@ export function initHost(bridge, hooks) {
     // Revoking stays possible even when the other settings are locked: removing trust only takes access away.
     const canRemove = can('untrust');
     const rows = vm.trusted.map((d) => ({
-      key: d.key, name: d.name, until: d.until,
+      key: d.key, name: d.name, until: d.until, at: hooks.placeOf(d.id),
       sub: [d.id ? 'Device ID ' + fmtHostId(d.id) : '', fmtExpiry(d.until), fmtLastUsed(d.lastUsed)].filter(Boolean),
       via: d.via === 'password' ? 'Remembered after a password sign-in' : '',
       chips: permSummary(d.perm),
@@ -468,7 +481,8 @@ export function initHost(bridge, hooks) {
         el('span', { class: 'bname', text: r.name }),
         el('span', { class: 'bsub' }, [...r.sub, r.chips.join(', '), r.via].filter(Boolean).map((t) => el('span', { text: t }))),
       ]);
-      const row = el('div', { class: 'rowbox', role: 'listitem' }, [main]);
+      const pic = el('div', { class: 'pic', 'aria-hidden': 'true' }), acts = el('div', { class: 'row acts' }), row = el('div', { class: 'rowbox', role: 'listitem' }, [pic, main, acts]);
+      pic.innerHTML = scene(r.at.fp, 72, 56, r.at);              // our own drawing, made of numbers from the fingerprint
       const choices = can('retrust') ? retimeChoices(r.until, vm.managed) : [];
       if (choices.length) {
         const sel = el('select', { 'aria-label': 'Change how long ' + r.name + ' may connect without asking' });
@@ -480,12 +494,12 @@ export function initHost(bridge, hooks) {
           if (days === 0 || (days === -1 && !await confirmAlways(r.name))) return;
           run(() => bridge.retrust(r.key, days), trustedToast(days));
         });
-        row.appendChild(sel);
+        acts.appendChild(sel);
       }
       if (canRemove) {
         const rm = el('button', { type: 'button', class: 'btn danger', text: 'Remove', 'aria-label': 'Remove ' + r.name + ' from trusted devices' });
         rm.addEventListener('click', () => run(() => bridge.untrust(r.key), r.name + ' is no longer trusted'));
-        row.appendChild(rm);
+        acts.appendChild(rm);
       }
       list.appendChild(row);
     }
@@ -513,8 +527,7 @@ export function initHost(bridge, hooks) {
     return REMEMBER_DAYS_CHOICES.some((c) => c.days === n) ? n : 30;
   }
   $('trustManage').addEventListener('click', () => {
-    document.querySelector('.tab[data-tab="settings"]').click();
-    $('accessCard').scrollIntoView();
+    hooks.openSettings('accessCard');
   });
   $('tdClear').addEventListener('click', async () => {
     const n = vm.trusted.length;
@@ -599,7 +612,18 @@ export function initHost(bridge, hooks) {
 
   function renderSettings() {
     $('hostSettings').hidden = $('accessCard').hidden = false;
-    const locked = lockedSettings();
+    const locked = lockedSettings(), up = can('openUpdate') && vm.update;
+    $('setMe').hidden = false;
+    $('setMeName').textContent = vm.name;
+    setPill($('setMeState'), pillState());
+    const say = (id, t) => { $(id).dataset.sub = t; };
+    say('accessCard', [vm.interactive && 'Requests', vm.passwordSet && 'password', vm.trust.enabled && vm.trusted.length && vm.trusted.length + ' trusted'].filter(Boolean).join(', ').replace(/^p/, 'P') || 'Nobody');
+    say('hostSettings', vm.name);
+    say('folderCard', vm.folders && vm.folders.length ? vm.folders.length + ' shared' : 'None');
+    say('updCard', up ? up.version + ' is ready' : vm.version);
+    say('svcCard', isDesktop && vm.serviceSwitch.available ? 'Service mode ' + (vm.managed ? 'on' : 'off') : '');
+    $('updVer').textContent = 'MyDesk ' + vm.version;
+    if (!$('hsUpdTxt').textContent && up) $('hsUpdTxt').textContent = isThere(up.version);
     $('hsService').hidden = !(vm.managed || locked);
     $('hsServiceAsk').hidden = !vm.elevate;
     $('hsServiceCli').hidden = !!vm.elevate;
@@ -614,6 +638,8 @@ export function initHost(bridge, hooks) {
     $('hsUpdRow').hidden = $('hsUpdNow').hidden = vm.updateCheck === null || !can('checkUpdate');
     if (document.activeElement !== upd) upd.checked = vm.updateCheck !== false;
     upd.disabled = locked;
+    $('updCard').hidden = $('hsUpdRow').hidden;
+    $('aboutVer').hidden = !$('updCard').hidden;            // it stands there
     const auto = $('hsAutostart');
     $('hsAutoRow').hidden = vm.managed && !vm.elevate || !(isDesktop && typeof bridge.setAutostart === 'function');
     if (document.activeElement !== auto) auto.checked = vm.platform.autostart;
@@ -632,9 +658,7 @@ export function initHost(bridge, hooks) {
     $('hsIdle').disabled = locked;
     renderTotp(locked);
     renderFolders();
-    $('pwState').textContent = vm.passwordSet
-      ? 'Set. A new one replaces it.'
-      : 'Not set.';
+    $('pwState').textContent = vm.passwordSet ? 'Set' : 'Not set';
     $('pwSave').textContent = vm.passwordSet ? 'Change password' : 'Set password';
     renderServiceMode();
     $('svcCard').hidden = $('smRow').hidden && $('exitRow').hidden;
@@ -720,6 +744,7 @@ export function initHost(bridge, hooks) {
     const t = vm.totp;
     $('tfBox').hidden = !t;
     if (!t) return;
+    $('tfVal').textContent = t.enabled ? 'On' : 'Off';
     $('tfState').textContent = t.enabled
       ? 'On. Signing in with the password also needs a code from your authenticator app. ' + t.backupLeft + (t.backupLeft === 1 ? ' backup code left.' : ' backup codes left.')
       : vm.passwordSet ? 'Off. Turn it on so a leaked password alone lets nobody in.'
@@ -782,6 +807,7 @@ export function initHost(bridge, hooks) {
     try {
       await bridge.setPassword(pw);
       $('pwNew').value = ''; $('pwConfirm').value = '';      // never kept
+      $('pwFold').open = false;
       toast('Password saved', true);
       poll();
     } catch (ex) { $('pwErr').textContent = ex.message || String(ex); }
@@ -899,7 +925,7 @@ export function initHost(bridge, hooks) {
     refresh: poll,
     fmtHostId,
     /** This device's own MyDesk ID and name (empty until the first poll). */
-    self: () => ({ id: vm.id, name: vm.name }),
+    self: () => ({ id: vm.id, name: vm.name, fp: vm.fingerprint }),
     history: () => vm.history,
     /** Wake a device in this device's own network, or null when this platform can't. */
     wake: can('wake') ? (mac) => bridge.wake(mac) : null,
@@ -926,7 +952,7 @@ export function initHost(bridge, hooks) {
     },
     stopSharing: () => run(() => bridge.setHosting(false)),
     clearHistory: () => run(() => bridge.clearHistory(), 'The list is empty now'),
-    setImmersive: (on, night) => { if (typeof bridge.setImmersive === 'function') bridge.setImmersive(on, night).catch(() => {}); },
+    setImmersive: (on, night) => { if (typeof bridge.setImmersive === 'function') bridge.setImmersive(on, night ? 'night' : window.mydeskLook.get()).catch(() => {}); },
     hasImmersive: () => typeof bridge.setImmersive === 'function',
   };
 }

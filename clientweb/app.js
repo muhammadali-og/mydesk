@@ -6,7 +6,7 @@ import {
 } from './mdp.js';
 import { connectP2P, ERR_DIRECT } from './p2p.js';
 import { createPresence } from './presence.js';
-import { $, el, LS, clamp, toast, clearToasts, ask, closeAsk, copyText, glide, calm, fmtId, timeAgo, saveBlob, setSaver } from './util.js';
+import { $, el, LS, clamp, toast, clearToasts, ask, closeAsk, copyText, glide, slideMark, arrive, calm, fmtId, timeAgo, saveBlob, setSaver } from './util.js';
 import * as book from './book.js';
 import * as devicekey from './devicekey.js';
 import * as viewer from './viewer.js';
@@ -109,7 +109,22 @@ $('homeMsgClose').addEventListener('click', () => setHomeMsg('', ''));
 /** The name the user knows a device by. */
 const nameOf = (id) => book.findEntry(id)?.alias || fmtId(id);
 const STEPS = { 'Finding device…': (n) => 'Looking for ' + n, 'Connecting directly…': () => 'Connecting', 'Securing…': () => 'Connecting' };
+const STEP_AT = { 'Finding device…': 0, 'Connecting directly…': 1, 'Securing…': 2 };
+/** The sun travels from this device to the other one, a stretch for each step that is done. */
+let way = 0;
+function travel(n, bad = false) {
+  way = n;
+  $('route').style.setProperty('--at', n);
+  $('route').classList.toggle('bad', bad);
+  [...$('steps').children].forEach((li, i) => { li.className = i < n ? 'done' : i > n ? '' : bad ? 'bad' : 'now'; });
+}
+function routePics(fp, opts) {
+  const mine = host && host.self().fp;
+  if (mine) $('routeMe').innerHTML = scene(mine, 64, 64); else $('routeMe').replaceChildren(icon('monitor'));
+  $('routeThem').innerHTML = scene(fp, 64, 64, opts);
+}
 function showConnecting(text) {
+  travel(STEP_AT[text] ?? 3);
   authView('work', STEPS[text] ? STEPS[text](book.findEntry(lastId)?.alias || 'this device') : text);
   if (currentScreen !== 'connecting') show('connecting');
 }
@@ -130,6 +145,7 @@ async function connectTo(id, opts = {}) {
   $('authId').textContent = entry?.alias ? fmtId(id) : '';
   $('authSame').hidden = true;
   showConnecting('Finding device…');
+  routePics(entry?.fp, { night: stateOf(id) !== 'on', moon: stateOf(id) === 'off' });
   if (!stage.isUp()) stage.open(entry?.fp, stateOf(id) !== 'on', viewOf(id), () => { if (currentScreen !== 'home') $('home').hidden = true; });
 
   const abort = new AbortController();
@@ -158,6 +174,7 @@ async function connectTo(id, opts = {}) {
     c.host = (hs.hello && typeof hs.hello.name === 'string' && hs.hello.name) || c.host;
     c.phase = 'auth';
     stage.reveal(c.fp);
+    routePics(c.fp);
     viewer.setVideo(hs.video, hs.videoRx, hs.stats); attachSound(hs.audio);
     hs.channel.onmessage = onInner;
     hs.channel.onclose = onChannelClose;
@@ -265,6 +282,8 @@ function authView(state, text) {
   const form = state === 'form';
   const au = conn && conn.hello && conn.hello.auth || {};
   $('connectingTxt').textContent = state === 'work' ? text : '';
+  $('steps').hidden = state !== 'work' && state !== 'fail';
+  if (state !== 'work') travel(state === 'fail' ? way : state === 'first' ? 2 : 3, state === 'fail');
   $('firstBox').hidden = state !== 'first';
   $('authForm').hidden = !form;
   $('pwBox').hidden = !(form && (au.password || au.support));
@@ -696,6 +715,7 @@ let unread = 0, liftTimer = 0;
 function startSession() {
   const c = conn;
   c.phase = 'session';
+  c.since = Date.now();
   viewer.reset();
   viewer.setDevice(c.id);
   soundOn = viewer.remembered('sound', LS.get('sound', '1') === '1');
@@ -714,11 +734,27 @@ function startSession() {
   applyPerm(c.perm, true);
   renderStatus();
   viewer.focusStage();
+  welcome(c);
   immersive = true;
   if (host) host.setImmersive(true, true);
   keyBridge?.setSession?.(true, conn.host).catch(() => {});
   keepAwake();
   if (!keyBridge && !history.state?.session) history.pushState({ session: true }, '');   // never in the apps: theirs asks __mydeskBack
+}
+
+/** It worked: said once, large, and then it goes into the status in the bar. */
+let helloTimer = 0;
+function welcome(c) {
+  const box = $('hello');
+  $('helloWho').textContent = 'Connected to ' + nameOf(c.id);
+  $('helloHow').textContent = (viewer.isViewOnly() ? 'You can watch. ' : 'You see and control it. ') + 'Encrypted from end to end.';
+  box.hidden = false;
+  clearTimeout(helloTimer);
+  helloTimer = setTimeout(() => {
+    const a = box.getBoundingClientRect(), b = $('barWho').getBoundingClientRect();
+    if (calm() || !box.animate || !b.width) { box.hidden = true; return; }
+    box.animate({ transform: ['translateX(-50%)', `translate(calc(-50% + ${b.left + b.width / 2 - a.left - a.width / 2}px), ${b.top + b.height / 2 - a.top - a.height / 2}px) scale(.4)`], opacity: [1, 0] }, { duration: 340, easing: 'cubic-bezier(.32,.72,0,1)' }).onfinish = () => { box.hidden = true; };
+  }, 2800);
 }
 
 // The screen of this device stays on during a session (the Android app does that itself).
@@ -897,7 +933,15 @@ function renderWho() {
   if (!conn) return;
   const up = conn.phase === 'session', name = nameOf(conn.id), word = up ? info.label() : 'Connection lost';
   $('barName').textContent = name;
-  $('barWord').textContent = word;
+  $('barWord').textContent = $('connWord').textContent = word;
+  const s = Math.max(0, Math.round((Date.now() - (conn.since || Date.now())) / 1000)), two = (n) => String(n).padStart(2, '0'), ms = up ? info.delay() : '';
+  const time = (s >= 3600 ? Math.floor(s / 3600) + ':' + two(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + two(s % 60);
+  $('barMs').textContent = ms;
+  $('barTime').textContent = time;
+  $('connName').textContent = name;
+  $('connMore').textContent = [ms && ms + ' delay', time, 'encrypted'].filter(Boolean).join(', ');
+  $('barSig').className = $('connSig').className = 'sig l' + (up ? info.level() : -1);
+  if ($('connPic').dataset.fp !== conn.fp) { $('connPic').dataset.fp = conn.fp; $('connPic').innerHTML = scene(conn.fp, 88, 72); }
   $('barMark').className = 'mark ' + (up ? 'on' : 'ask');
   $('barWho').title = 'Show the connection';
   $('dock').inert = $('barWho').inert = !up;
@@ -937,18 +981,26 @@ $('clipAuto').checked = clip.enabled();
 $('clipAuto').addEventListener('change', () => { clip.setEnabled($('clipAuto').checked); renderTools(); });
 
 // ---------------------------------------------------------------- toolbar / sheet
-function openSheet() { stageSheet.hidden = false; $('app').classList.add('sheeted'); entered(); renderStatus(); viewer.layout(); }
+function openSheet() { if (stageSheet.hidden && !openPanel) cascade(); stageSheet.hidden = false; $('app').classList.add('sheeted'); entered(); renderStatus(); viewer.layout(); }
 function closeSheet() {
   const had = stageSheet.contains(document.activeElement);
   autoKeys = false; stageSheet.hidden = true; $('app').classList.remove('sheeted');
   if (had && conn?.phase === 'session') viewer.focusStage();       // what is typed next goes there again
   viewer.layout(); renderTools();
 }
+/** What is in the menu comes one after the other, from the side it lies on. */
+function cascade(x = 0) {
+  if (calm() || !stageSheet.animate) return;
+  requestAnimationFrame(() => [...stageSheet.querySelectorAll(openPanel ? '#p-' + openPanel + ' > *' : '#connCard, .tgroup')].filter((n) => n.offsetParent).slice(0, 10).forEach((n, i) => n.animate([{ opacity: 0, transform: `translate(${x}px, ${x ? 0 : 14}px)` }, { opacity: 1, transform: 'none' }],
+    { duration: 280, delay: x ? 0 : 40 + 35 * i, easing: 'cubic-bezier(.33,1,.68,1)', fill: 'backwards' })));
+}
 /** Opens one tool; the same button again closes it. */
 function pressTool(name) { if (!stageSheet.hidden && openPanel === name) closeSheet(); else showTool(name); }
-function showTool(name) { if (openPanel !== name) showPanel(name); openSheet(); }
+function showTool(name) { const inside = !stageSheet.hidden && openPanel !== name; if (openPanel !== name) showPanel(name); openSheet(); if (inside) cascade(32); }
 fab.addEventListener('click', () => { if (!stageSheet.hidden && !openPanel) closeSheet(); else { showPanel(''); openSheet(); } });
-fab.prepend(icon('more'));
+fab.prepend(el('span', { class: 'burger', 'aria-hidden': 'true' }, [el('i'), el('i'), el('i')]));      // three lines, and a cross while the menu is open
+$('connCard').append(icon('next'));
+$('connCard').addEventListener('click', () => pressTool('info'));
 $('barWho').addEventListener('click', () => pressTool('info'));
 // On a phone the keys a keyboard lacks (Ctrl, Esc, arrows) come with the keyboard and go with it.
 let autoKeys = false;
@@ -991,12 +1043,13 @@ function showPanel(name) {
   for (const p of panelIds) $('p-' + p).hidden = p !== openPanel;
   stageSheet.classList.toggle('has-panel', !!openPanel);
   stageSheet.scrollTop = 0;
-  $('sheetTitle').textContent = PANEL_TITLES[openPanel] || 'More tools';
+  $('sheetTitle').textContent = PANEL_TITLES[openPanel] || 'Menu';
   viewer.layout();
 }
 function togglePanel(name) {
   showPanel(openPanel === name ? '' : name);
   entered();
+  cascade(openPanel ? 32 : -32);
 }
 /** What a panel needs when it comes into sight. */
 function entered() {
@@ -1104,11 +1157,11 @@ function renderArmed() {
   if ($('armedTxt').textContent !== text) $('armedTxt').textContent = text;
 }
 
-// The tools beside the picture, as many as there is room for; the rest is behind "More".
+// The tools beside the picture, as many as there is room for; the rest is in the menu.
 const QUICK = { control: ['clip', 'keys', 'keyboard', 'rightclick'], watch: ['clip', 'files', 'chat'], desk: ['files', 'chat', 'clip', 'keys', 'monitor', 'fullscreen', 'keyboard', 'rightclick'] };
 function quickTools(all) {
   if (!viewer.isDesk()) return QUICK[viewer.isViewOnly() ? 'watch' : 'control'].filter((k) => all.has(k));
-  let left = shell.clientWidth - 400 - $('barTags').offsetWidth;              // who, More and Leave
+  let left = shell.clientWidth - (shell.clientWidth < 1000 ? 440 : 560) - $('barTags').offsetWidth;              // who, Menu and Leave
   return QUICK.desk.filter((k) => { const t = all.get(k); if (!t || (k === 'keyboard' && !hasTouch)) return false; left -= 48 + t.label.length * 7.5; return left > 0; });
 }
 /** New buttons only when something changed: one swapped under a finger or a mouse button loses its click. */
@@ -1177,7 +1230,7 @@ function renderTools() {
   }
 
   const shown = !stageSheet.hidden;
-  const button = (t) => {
+  const button = (t, listed) => {
     const text = el('span', { text: t.label });
     if (t.sub) text.appendChild(el('small', { text: t.sub }));
     const b = el('button', { type: 'button', class: 'tool', 'data-tool': t.pic }, [icon(t.pic), text]);
@@ -1185,19 +1238,21 @@ function renderTools() {
     if (t.on !== null) b.setAttribute('aria-pressed', String(!!t.on));
     if (t.panel) b.setAttribute('aria-expanded', String(shown && openPanel === t.panel));
     if (t.badge) b.appendChild(el('i', { class: 'bdg', text: String(t.badge) }));
+    if (listed && t.panel) b.appendChild(icon('next'));
     b.addEventListener('click', t.fn);
     return b;
   };
   const quick = quickTools(all);
   swap($('quick'), quick.map((k) => button(all.get(k))));
   for (const k of quick) all.delete(k);
+  all.delete('info');                                   // the card above them
   const boxes = [];
   let last = null;
   for (const t of all.values()) {
-    if (last?.title !== t.group) boxes.push(last = { title: t.group, list: [] });
-    last.list.push(button(t));
+    if (last?.title !== t.group) boxes.push(last = { title: t.group, rows: [], tiles: [] });
+    (t.panel ? last.rows : last.tiles).push(button(t, true));
   }
-  swap($('tools'), boxes.map((g) => el('div', { class: 'tgroup', role: 'group', 'aria-label': g.title }, [el('h3', { text: g.title }), ...g.list])));
+  swap($('tools'), boxes.map((g) => el('div', { class: 'tgroup', role: 'group', 'aria-label': g.title }, [el('h3', { text: g.title }), ...(g.rows.length ? [el('div', { class: 'trows' }, g.rows)] : []), ...(g.tiles.length ? [el('div', { class: 'tiles' }, g.tiles)] : [])])));
   fab.setAttribute('aria-expanded', String(shown && !openPanel));
   $('fabDot').hidden = $('markDot').hidden = !unread;
   $('fabDot').textContent = $('markDot').textContent = unread || '';
@@ -1746,7 +1801,8 @@ const TAB_IDS = ['home', 'sessions', 'book', 'settings'];
 
 function setTab(name) {
   if (!visibleTabs(!!host).includes(name)) name = 'home';
-  if (name !== currentTab) setHomeMsg('', '');            // an old "session ended" notice is stale once you move on
+  const step = TAB_IDS.indexOf(name) - TAB_IDS.indexOf(currentTab);
+  if (step) setHomeMsg('', '');                           // an old "session ended" notice is stale once you move on
   currentTab = name;
   for (const t of TAB_IDS) $('v-' + t).hidden = t !== name;
   for (const b of document.querySelectorAll('.tab')) {
@@ -1759,18 +1815,19 @@ function setTab(name) {
   if (name === 'settings') loadSettings();
   if (host) host.setTab(name);
   if (name === 'settings') settingsNav();
-  const main = document.querySelector('.main');
-  if (main) main.scrollTop = 0;
+  if (name === 'settings' && step) openTopic('');
+  document.querySelector('.main').scrollTop = 0;
+  if (step) arrive($('v-' + name), innerWidth < 700 ? 20 * Math.sign(step) : 0, innerWidth < 700 ? 0 : 14 * Math.sign(step));
 }
 for (const b of document.querySelectorAll('.tab')) b.addEventListener('click', () => setTab(b.dataset.tab));
 
 /** The mark of the current place slides to it. */
-function moveMark() {
+function moveMark(still = false) {
   const tabs = [...document.querySelectorAll('.tab:not([hidden])')], b = tabs.find((t) => t.dataset.tab === currentTab), box = b.parentElement;
   box.style.setProperty('--tabs', tabs.length);
-  $('tabMark').style.transform = 'translate(' + b.offsetLeft + 'px,' + b.offsetTop + 'px)';
+  slideMark($('tabMark'), b, innerWidth < 700 ? 0 : 10, still);
 }
-window.addEventListener('resize', moveMark);
+window.addEventListener('resize', () => { moveMark(true); markTopic(true); });
 
 // ---------------------------------------------------------------- settings (app-level: name, brokers, STUN, TURN)
 function loadSettings() {
@@ -1780,19 +1837,80 @@ function loadSettings() {
   $('setTurn').value = book.getTurnText();
   $('setErr').textContent = '';
   $('setSave').hidden = true;
+  renderLook();
 }
 for (const n of ['setName', 'setBrokers', 'setStun', 'setTurn']) $(n).addEventListener('input', () => { $('setSave').hidden = false; });
-/** The headings of the settings that exist on this device, to jump to. */
+for (const i of document.querySelectorAll('i[data-ic]')) i.append(icon(i.dataset.ic));
+for (const s of document.querySelectorAll('summary.opt')) s.append(icon('next'));
+$('setBack').prepend(icon('back'));
+// The topics that exist on this device, beside the one that is open. Without room for both a phone shows the list first.
+let topic = '';
+const slim = matchMedia('(max-width: 979px)');
+const topics = () => [...document.querySelectorAll('.set-in > .topic:not([hidden])')];
+const markTopic = (still) => slideMark($('setMark'), slim.matches ? null : $('setNav').querySelector('[aria-current]'), 12, still);
 function settingsNav() {
-  const list = [...document.querySelectorAll('.set-in > .card:not([hidden])')], sig = list.map((c) => c.dataset.group).join('|');
-  if ($('setNav').dataset.sig === sig) return;
-  $('setNav').dataset.sig = sig;
-  $('setNav').hidden = list.length < 2;
-  $('setNav').replaceChildren(...list.map((c) => {
-    const b = el('button', { type: 'button', text: c.dataset.group });
-    b.addEventListener('click', () => c.scrollIntoView({ behavior: calm() ? 'auto' : 'smooth', block: 'start' }));
+  const list = topics(), sig = list.map((c) => c.id).join('|'), nav = $('setNav');
+  if (nav.dataset.sig !== sig) {
+    nav.dataset.sig = sig;
+    nav.replaceChildren(el('i', { id: 'setMark', class: 'slide-mark', 'aria-hidden': 'true' }), ...list.map((c) => {
+      const b = el('button', { type: 'button', 'data-for': c.id }, [el('i', { class: 'tile' }), el('span', { class: 'nav-t' }, [el('b', { text: c.dataset.group }), el('small')]), icon('next')]);
+      b.firstChild.append(icon(c.dataset.ic));
+      b.addEventListener('click', () => openTopic(c.id));
+      return b;
+    }));
+    if (!list.some((c) => c.id === topic)) topic = '';
+    showTopic(true);
+  }
+  $('lookCard').dataset.sub = LOOKS.find(([k]) => k === window.mydeskLook.get())[1];
+  $('netCard').dataset.sub = $('netVal').textContent = book.usesOwnServers() ? 'Your own servers' : 'Built-in servers';
+  for (const c of list) { const s = nav.querySelector('[data-for=' + c.id + '] small'), t = c.dataset.sub || ''; if (s.textContent !== t) s.textContent = t; }
+}
+function showTopic(still) {
+  const list = topics(), now = list.find((c) => c.id === topic) || (slim.matches ? null : list[0]);
+  $('set').classList.toggle('open', !!now);
+  for (const c of document.querySelectorAll('.set-in > .topic')) c.classList.toggle('now', c === now);
+  for (const b of $('setNav').querySelectorAll('button')) { if (now && b.dataset.for === now.id) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); }
+  markTopic(still);
+  return now;
+}
+/** Opens a topic, or the list ('') where there is room for one of them only. back: the list comes from the other side. */
+function openTopic(id, back = false) {
+  const was = topics().findIndex((c) => c.classList.contains('now')), from = topic;
+  topic = id;
+  const now = showTopic(!from && !id), step = Math.sign(topics().indexOf(now) - was);
+  if (id === from && !back) return;
+  document.querySelector('.main').scrollTop = 0;
+  if (slim.matches) { arrive(now || document.querySelector('.set-side'), back ? -24 : 24, 0); if (back) $('setNav').querySelector('[data-for=' + from + ']')?.focus({ preventScroll: true }); } else if (now && step) arrive(now, 0, 14 * step);
+  if (id) now?.querySelector('h2').focus({ preventScroll: true });
+}
+slim.addEventListener('change', () => showTopic(true));
+$('setBack').addEventListener('click', () => openTopic('', true));
+
+// Day or night, whatever this device is set to: look.js remembers it and sets it before the page is drawn.
+const LOOKS = [['auto', 'Like this device', 'Day or night, as it is set'], ['day', 'Day', 'Always light'], ['night', 'Night', 'Always dark']];
+function renderLook() {
+  const fp = host && host.self().fp || '3F9A 1C07 E2B4 58D6 9A21', cur = window.mydeskLook.get();
+  $('lookRow').replaceChildren(...LOOKS.map(([k, name, note]) => {
+    const pic = el('span', { class: 'pic', 'aria-hidden': 'true' });
+    pic.innerHTML = (k === 'night' ? '' : scene(fp, 200, 124)) + (k === 'day' ? '' : scene(fp, 200, 124, { night: true }));
+    const b = el('button', { type: 'button', class: 'look', 'data-look-is': k, 'aria-pressed': String(k === cur) }, [pic, el('span', { class: 'look-t' }, [el('b', { text: name }), el('small', { text: note })])]);
+    b.addEventListener('click', () => { if (k !== window.mydeskLook.get()) setLook(k, b); });
     return b;
   }));
+}
+/** The new light spreads from the button that was pressed. */
+function setLook(k, from) {
+  const change = () => {
+    window.mydeskLook.set(k);
+    for (const b of $('lookRow').children) b.setAttribute('aria-pressed', String(b.dataset.lookIs === k));
+    settingsNav();
+    if (host) host.setImmersive(false);
+  };
+  if (calm() || !document.startViewTransition) { change(); return; }
+  const r = from.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, far = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  document.startViewTransition(change).ready.then(() => document.documentElement.animate(
+    { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${far}px at ${x}px ${y}px)`] },
+    { duration: 620, easing: 'cubic-bezier(.65,0,.35,1)', pseudoElement: '::view-transition-new(root)' })).catch(() => { /* the page was hidden: it has changed all the same */ });
 }
 $('setReset').addEventListener('click', () => {
   book.resetNetwork();
@@ -1838,6 +1956,7 @@ window.__mydeskBack = () => {
   }
   if (currentScreen === 'connecting' || currentScreen === 'auth') { attempt++; disconnect(''); return true; }
   if (currentScreen === 'keywarn') { goHome(''); return true; }
+  if (currentTab === 'settings' && $('set').classList.contains('open') && slim.matches) { openTopic('', true); return true; }
   if (currentTab !== 'home') { setTab('home'); return true; }
   return false;
 };
@@ -1864,6 +1983,8 @@ detectBridge().then((bridge) => {
   host = initHost(bridge, {
     onSwitch: (id, code) => connectTo(id, { support: code }),
     isSessionsTabOpen: () => currentTab === 'sessions' && currentScreen === 'home',
+    placeOf: (id) => { const s = stateOf(id); return { fp: book.findEntry(id)?.fp || '', night: s !== 'on', moon: s === 'off' }; },
+    openSettings: (id) => { setTab('settings'); openTopic(id); },
     onState: (vm) => {
       const sig = vm.history.map((h) => h.id + '~' + h.name + '~' + h.ts).join('|');
       if (sig !== incomingSig) { incomingSig = sig; if (currentTab === 'sessions') renderIncoming(); }
@@ -1874,7 +1995,7 @@ detectBridge().then((bridge) => {
   $('v-home').classList.remove('solo');
   setTab(currentTab);
 }).catch(() => { $('v-home').classList.add('solo'); });
-document.fonts?.ready.then(moveMark);
+document.fonts?.ready.then(() => { moveMark(true); markTopic(true); });
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => { /* ignore */ }); });

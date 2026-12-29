@@ -365,7 +365,7 @@ export function androidBridge(native) {
     wake: (mac) => call('wake', { mac }),
     pickFolder: () => call('pickFolder', {}),
     removeFolder: (name) => call('removeFolder', { name }),
-    setImmersive: (on, night) => call('setImmersive', { on: !!on, night: !!night }),   // night: a session is always dark, also around the page
+    setImmersive: (on, look) => call('setImmersive', { on: !!on, night: look === 'night', day: look === 'day' }),   // night: a session is always dark, also around the page
     /** How far the round corners of the phone's screen reach into the page: [left, top, right, bottom] in px. */
     corners() {
       try { const c = JSON.parse(native.corners()); if (Array.isArray(c) && c.length === 4 && c.every(Number.isFinite)) return c; } catch { /* an older app */ }

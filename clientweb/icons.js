@@ -1,4 +1,4 @@
-// Icons of the session tools: one set, 24 x 24, drawn with the current text colour (style.css ".tool svg"). Always with a word.
+// Icons of the session tools and the settings: one set, 24 x 24, drawn with the current text colour (style.css ".tool svg"). Always with a word.
 const PATHS = {
   keyboard: 'M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M18 10h.01M8 14h8',
   keys: 'M4 4h7v7H4zM13 13h7v7h-7zM7.5 14v6M4.5 17h6M14 7.5h5',
@@ -27,6 +27,25 @@ const PATHS = {
   swap: 'M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4',
   back: 'M15 5l-7 7 7 7',
   more: 'M6 11.5v1M12 11.5v1M18 11.5v1',
+  next: 'M9 5l7 7-7 7',
+  check: 'M4 12.5l5.5 5.5L20 6.5',
+  door: 'M6 21V3h12v18M3 21h18M14.5 12h.01',
+  hand: 'M12 3a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21c0-5 3-7 8-7s8 2 8 7',
+  moon: 'M20 14.5A8.5 8.5 0 1 1 9.5 4 7 7 0 0 0 20 14.5z',
+  sun: 'M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M19 5l-1.4 1.4M6.4 17.6L5 19',
+  key: 'M8 11a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM11 12.2L20 4M16 7.5l3 3',
+  codes: 'M7 2.5h10v19H7zM10 9h4M10 13h4M11.5 18h1',
+  shield: 'M12 3l8 3v6c0 5-3.5 7.5-8 9-4.5-1.5-8-4-8-9V6z',
+  trust: 'M12 3l8 3v6c0 5-3.5 7.5-8 9-4.5-1.5-8-4-8-9V6zM8.5 12l2.5 2.5 4.5-5',
+  remember: 'M6 3h12v18l-6-4.5L6 21z',
+  clock: 'M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM12 8v4.5l3 2',
+  tag: 'M3 5h18v14H3zM7 15c0-2 1-3 2.5-3S12 13 12 15M9.5 8.5h.01M15 10h3M15 14h3',
+  start: 'M7 4l12 8-12 8z',
+  lock: 'M5 11h14v10H5zM8 11V7.5a4 4 0 0 1 8 0V11M12 15v2',
+  globe: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM3 12h18M12 3c-5 5-5 13 0 18M12 3c5 5 5 13 0 18',
+  servers: 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01',
+  download: 'M12 3v12M7 10.5l5 5 5-5M4 20h16',
+  service: 'M3 4h18v12H3zM8 20h8M9 10l2 2 4-4',
   close: 'M5 5l14 14M19 5L5 19',
 };
 const NS = 'http://www.w3.org/2000/svg';
