@@ -514,9 +514,14 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   // a Ctrl+V typed on the soft keyboard brings this device's clipboard along; no key when that failed
   let ready;
   v.setHooks({ beforePaste: async () => ready });
-  const ctrlV = async () => { for (const f of nodes.kbd.l.keydown) f({ key: 'v', ctrlKey: true, preventDefault() {} }); await new Promise((r) => setImmediate(r)); return said(); };
+  const ctrlV = async () => { for (const f of nodes.kbd.l.keydown) f({ key: 'v', ctrlKey: true, preventDefault() {} }); await new Promise((r) => setTimeout(r, 160)); return said(); };
   assert.equal(await ctrlV(), 'combo');
   ready = false; assert.equal(await ctrlV(), '');
+  // keys with a held modifier and F keys go to the other device, AltGr characters are text
+  let kept = 0; sent = [];
+  const kbdKey = (o) => { for (const f of nodes.kbd.l.keydown) f({ preventDefault() { kept++; }, getModifierState: () => !!o.altGr, ...o }); };
+  kbdKey({ key: 'ArrowRight', shiftKey: true }); kbdKey({ key: 'F5' }); kbdKey({ key: 'é', ctrlKey: true, altKey: true, altGr: true });
+  assert.equal(kept, 2); assert.deepEqual(sent[0], { t: 'combo', k: ['Shift', 'ArrowRight'] }); assert.ok(sent.slice(1).every((m) => (m.k || '').includes('F5')) && sent.length > 1); sent = [];
 
   // Android's Back closes the keyboard but not our field's focus: the height says so
   let blurred = 0;

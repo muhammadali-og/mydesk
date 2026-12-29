@@ -870,6 +870,7 @@ $('mark').addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse
 $('mark').addEventListener('pointerleave', () => clearTimeout(barTimer));
 $('bar').addEventListener('pointerenter', () => clearTimeout(barTimer));
 $('bar').addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && shell.classList.contains('open')) barSoon(false, 600); });
+$('stage').addEventListener('focus', () => { if (stageSheet.hidden) openBar(false); });      // the keyboard is back at the picture
 $('stage').addEventListener('pointerdown', () => { if (shell.classList.contains('open') && stageSheet.hidden) openBar(false); }, true);
 $('armedOff').addEventListener('click', viewer.cancelPending);
 $('sheetClose').addEventListener('click', () => { if (autoKeys && viewer.kbdFocused()) viewer.toggleKeyboard(); else closeSheet(); });
@@ -1320,13 +1321,13 @@ function movable(node, key, pos, m, onClick) {   // pos: 0..1 of the room it can
   node.addEventListener('pointercancel', up);
   // On click, not on pointerup: the click that follows would land on whatever tool the opened toolbar puts under
   // the finger, and switch it (right-click, view only, sound...) without the user knowing.
-  node.addEventListener('click', () => { if (!dragging) onClick?.(); dragging = false; });
+  node.addEventListener('click', (e) => { if (!dragging) onClick?.(e); dragging = false; });
   window.addEventListener('resize', place);
   window.visualViewport?.addEventListener('resize', place);
   place();
   return place;
 }
-movable($('mark'), 'mark', { x: 0.5, y: 0 }, 8, () => openBar(true));
+movable($('mark'), 'mark', { x: 0.5, y: 0 }, 8, (e) => { openBar(true); if (!e.detail) fab.focus(); });       // pressed with the keyboard: it goes on in the bar
 const placeLine = movable($('infoLine'), 'infopos', { x: 0, y: 1 }, 8);
 
 // ---------------------------------------------------------------- home screen

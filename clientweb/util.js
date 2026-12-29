@@ -24,10 +24,10 @@ export function el(tag, props, children) {
 /** Copies a text; false when this device does not let us. */
 export async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch {     // no permission or not a secure page
-    const t = el('textarea', { class: 'offscreen' });
+    const t = el('textarea', { class: 'offscreen' }), had = document.activeElement;
     t.value = text;
     document.body.appendChild(t); t.select();
-    try { return document.execCommand('copy'); } catch { return false; } finally { t.remove(); }
+    try { return document.execCommand('copy'); } catch { return false; } finally { t.remove(); had?.focus({ preventScroll: true }); }
   }
 }
 

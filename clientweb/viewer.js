@@ -501,9 +501,11 @@ function fit() {
   const w = app.clientWidth, h = app.clientHeight, up = w < 600, wide = !up && h < 500 && coarse();
   const beside = w - (stretch ? w : h * streamW / streamH) >= TOOLS_W;    // they take nothing from the picture there
   const set = { up, wide, desk: !up && !wide, float: wide ? !beside : !up && hooks.full(), strip: (up || wide) && !sheet.hidden && !$('p-keys').hidden };
+  const desk = app.classList.contains('desk');
   for (const k in set) app.classList.toggle(k, set[k]);
   if (!set.float) app.classList.remove('open');
   watchKeyboard(w, h);
+  if (desk !== set.desk) hooks.renderTools();           // a tablet's keyboard changes the height only
 }
 /** by finger the picture goes to the top of an upright phone: what is free below it is the trackpad */
 const onTop = () => app.classList.contains('up') && inputMode === 'trackpad' && coarse() && !isViewOnly();
@@ -990,7 +992,7 @@ stage.addEventListener('mousemove', (e) => {
 });
 stage.addEventListener('mousedown', (e) => {
   if (recentTouch()) return;
-  stage.focus({ preventScroll: true });
+  if (kbdFocused()) e.preventDefault(); else stage.focus({ preventScroll: true });      // the text field stays open while one clicks where to write
   if (!inCanvas(e)) return;
   e.preventDefault();
   const p = toNorm(e.clientX, e.clientY);
@@ -1054,7 +1056,7 @@ async function paste(data) {
   for (const m of ['Control', 'Meta']) if (heldKeys.has(m)) sendInput({ t: 'kd', k: m });   // still held here
 }
 document.addEventListener('paste', (e) => {
-  if (!pasteTimer || document.activeElement !== stage) return;
+  if (!pasteTimer || (document.activeElement !== stage && !kbdFocused())) return;
   e.preventDefault();
   paste(e.clipboardData);
 });
@@ -1110,15 +1112,17 @@ const KBD_KEYS = {
 };
 kbd.addEventListener('keydown', (e) => {
   if (composing || e.isComposing || e.keyCode === 229) return;
-  const k = KBD_KEYS[e.key];
-  if (k) { e.preventDefault(); pressKey(k); return; }
+  if (e.key.length === 1 && e.getModifierState?.('AltGraph')) return;         // "@" or "é" with AltGr is text
+  const held = [['Control', e.ctrlKey], ['Alt', e.altKey], ['Shift', e.shiftKey], ['Meta', e.metaKey]].filter((m) => m[1]).map((m) => m[0]);
+  const k = KBD_KEYS[e.key] || (/^F\d+$/.test(e.key) ? norm(e.key) : '');    // F5 is meant for the other device, not for this page
+  if (k) { e.preventDefault(); if (held.length) combo(held.concat([k])); else pressKey(k); return; }
+  if (norm(e.key) === 'v' && /^(Control|Meta)$/.test(held.join())) {        // as on the picture: the clipboard comes with "paste"
+    if (!e.repeat) { clearTimeout(pasteTimer); pasteTimer = setTimeout(() => paste(null), 120); }
+    return;
+  }
   if ((e.ctrlKey || e.altKey || e.metaKey) && e.key.length === 1) {
     e.preventDefault();
-    const list = [];
-    if (e.ctrlKey) list.push('Control');
-    if (e.altKey) list.push('Alt');
-    if (e.metaKey) list.push('Meta');
-    combo(list.concat([norm(e.key)]));
+    combo(held.concat([norm(e.key)]));
   }
 });
 kbd.addEventListener('blur', () => { composing = false; hooks.keyboard(false); hooks.renderTools(); });

@@ -668,7 +668,7 @@ option { background: var(--card); color: var(--ink); }
 
 /* Windows contrast themes replace every background: what is on, held or current says so in their colours */
 @media (forced-colors: active) {
-  .btn[aria-pressed="true"], .tool[aria-pressed="true"], .tool[aria-expanded="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .btn[aria-pressed="true"], .tool[aria-pressed="true"], .tool[aria-expanded="true"] { forced-color-adjust: none; --main: Highlight; --main-hover: Highlight; --main-ink: HighlightText; }
   .tab-mark, .xbar, .countdown-bar, .swatch .sw { forced-color-adjust: none; }
   .tab-mark, .prog .xbar, .countdown-bar { background: Highlight; }
 }
