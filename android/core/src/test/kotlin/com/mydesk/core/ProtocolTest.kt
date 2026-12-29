@@ -319,6 +319,7 @@ class HandshakeAndSessionTest {
         // input
         ch.sendJson(JSONObject().put("t", "click").put("b", 0).put("x", 0.5).put("y", 1.0).put("n", 2))
         ch.sendJson(JSONObject().put("t", "key").put("k", "Escape"))
+        for (b in 3..4) for (t in listOf("md", "mu")) ch.sendJson(JSONObject().put("t", t).put("b", b)) // a mouse's back and forward
         ch.sendJson(JSONObject().put("t", "text").put("s", "hi"))
         ch.sendJson(JSONObject().put("t", "combo").put("k", JSONArray(listOf("Control", "v"))))
         ch.sendJson(JSONObject().put("t", "combo").put("k", JSONArray(listOf("Alt", "v"))))
@@ -333,7 +334,7 @@ class HandshakeAndSessionTest {
         }
         assertTrue(replies.keys.containsAll(setOf("clip", "fs_err")), "got $replies")
         assertEquals("Only text can be sent.", replies["clip"]!!.getString("why"))
-        assertEquals(listOf("dblclick:99,129", "key:Back", "text:hi", "edit:v"), input.events.toList())
+        assertEquals(listOf("dblclick:99,129", "key:Back", "key:Back", "text:hi", "edit:v"), input.events.toList())
         assertEquals(1L, host.chat.last())
         assertTrue(host.chatSince(0).contains("hello phone"))
         assertTrue(ui.notices.any { it.startsWith("chat ") && "hello phone" in it })
@@ -352,7 +353,7 @@ class HandshakeAndSessionTest {
         th.join(5000)
         assertFalse(th.isAlive)
         assertEquals("[]", JSONObject(host.stateJson()).getJSONArray("sessions").toString())
-        assertEquals(4, input.events.size)
+        assertEquals(5, input.events.size)
     }
 
     @Test fun wrongPasswordIsRejected() {

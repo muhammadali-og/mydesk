@@ -293,7 +293,10 @@ class Session internal constructor(
         try {
             when (t) {
                 "mm" -> { val (x, y) = px(m.optDouble("x"), m.optDouble("y")); lastX = x; lastY = y; inp.pointer(x, y, "move") }
-                "md" -> if (m.optInt("b") == 0) inp.pointer(lastX, lastY, "down")
+                "md" -> when (m.optInt("b")) {
+                    0 -> inp.pointer(lastX, lastY, "down")
+                    3 -> inp.key("Back")
+                }
                 "mu" -> when (m.optInt("b")) {
                     0 -> inp.pointer(lastX, lastY, "up")
                     2 -> inp.pointer(lastX, lastY, "rightclick")
@@ -447,7 +450,7 @@ class Session internal constructor(
             if (au) hello.put("audio", true)
             if (toldDraw) hello.put("draw", true)
             if (host.wakeTargets().isNotEmpty()) hello.put("wake", true)
-            hello.put("switch", true).put("touch", true) // a touch screen, without a pointer
+            hello.put("switch", true).put("sidebuttons", true).put("touch", true) // a touch screen, without a pointer
             toldNoInput?.let { hello.put("noinput", it) }
             if (host.sysinfo != null) hello.put("sysinfo", true)
             sendJson(hello)

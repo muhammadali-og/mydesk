@@ -25,6 +25,12 @@ $f.add_Shown({ $f.Activate(); $c.Start(); (whoami /groups | Select-String 'S-1-1
 '@ | Set-Content C:\mdt\box.ps1 -Encoding utf8
 "Start-Process cmd -Verb RunAs -WindowStyle Hidden -ArgumentList '/c echo yes> C:\mdt\elevated.txt'" | Set-Content C:\mdt\ask.ps1
 
+Push-Location host
+go test -tags adminpc -c -o "$env:RUNNER_TEMP\adminpc.exe" .
+& "$env:RUNNER_TEMP\adminpc.exe" '-test.run' '^TestMousePC$' '-test.v' '-test.timeout' '2m' *> "$env:RUNNER_TEMP\mouse.txt"   # first: the other test ends at the lock screen
+$mouse = $LASTEXITCODE; Get-Content "$env:RUNNER_TEMP\mouse.txt" -TotalCount 60
+Pop-Location
+
 & dist\mydesk.exe -service install | Out-Host
 $env:MDT_EXE = "$env:ProgramFiles\MyDesk\mydesk.exe"
 $env:MDT_CONFIG = "$env:ProgramData\MyDesk"
@@ -34,10 +40,10 @@ $env:MDT_SESSION = [Diagnostics.Process]::GetCurrentProcess().SessionId
 & $env:MDT_EXE -machine -password $env:MDT_PASSWORD | Out-Host
 Start-Sleep 8
 Push-Location host
-go test -tags adminpc -c -o "$env:RUNNER_TEMP\adminpc.exe" .
 & "$env:RUNNER_TEMP\adminpc.exe" '-test.run' '^TestAdminPC$' '-test.v' '-test.timeout' '6m' *> "$env:RUNNER_TEMP\admin.txt"
 $code = $LASTEXITCODE; Get-Content "$env:RUNNER_TEMP\admin.txt" -TotalCount 200
 Pop-Location
+if ($code -eq 0) { $code = $mouse }
 if ($code) { Get-Content "$env:ProgramData\MyDesk\service.log" -Tail 60 }
 & $env:MDT_EXE -service uninstall | Out-Host
 exit $code
