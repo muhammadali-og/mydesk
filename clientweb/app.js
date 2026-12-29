@@ -644,6 +644,7 @@ function applyPerm(perm, initial) {
   const prev = c.perm;
   c.perm = { input: !!perm.input, clipboard: !!perm.clipboard, files: !!perm.files };
   viewer.setPermInput(c.perm.input);
+  if ((prev.files && !c.perm.files) || (prev.clipboard && !c.perm.clipboard)) files.stopAll('Access was switched off there');   // the host has dropped them all, without a word
   renderBadge();
   if (!c.perm.clipboard && openPanel === 'clip') togglePanel('clip');
   if (!c.perm.files && openPanel === 'files') togglePanel('files');

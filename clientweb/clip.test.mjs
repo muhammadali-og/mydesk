@@ -82,6 +82,12 @@ const texts = () => sent.filter((m) => m.t === 'clipset').map((m) => m.text);
   files.onJSON({ t: 'fs_err', rid: fs[0].rid, error: 'disk full' });
   assert.equal(await p, false);
   assert.equal(toasts.filter((t) => /Not pasted/.test(t)).length, 1);
+  const slow = file('slow'), first = clip.beforePaste(paste('', [slow])), again = clip.beforePaste(paste('', [slow]));   // Ctrl+V twice: sent and pasted once
+  await tick();
+  assert.equal(fs.filter((m) => m.name === 'slow').length, 1);
+  files.onJSON({ t: 'fs_done', rid: fs.at(-1).rid });
+  assert.deepEqual([await first, await again], [true, false]);
+  clip.reset(); clip.setCaps(CAPS);
   perm.files = false; toasts.length = 0;
   assert.equal(await clip.beforePaste(paste('', [file('big')])), false);
   assert.equal(toasts.length, 1);
@@ -185,10 +191,10 @@ const texts = () => sent.filter((m) => m.t === 'clipset').map((m) => m.text);
 
 // files copied there, on a Windows PC here
 {
-  let log = [], kept = false, seq = 1;
+  let log = [], kept = false, seq = 1, force, since;
   const pc = {
-    seq: async () => seq, read: async () => ({ seq, text: '' }), begin: async () => { log.push('begin'); return { id: 7 }; }, newFile: async () => {}, data: async () => {},
-    commit: async () => { log.push('commit'); return kept ? { kept: true } : { seq: 2 }; }, cancel: async (id) => { log.push('cancel ' + id); },
+    seq: async () => seq, read: async () => ({ seq, text: '' }), begin: async (s) => { log.push('begin'); since = s; return { id: 7, seq: s || seq }; }, newFile: async () => {}, data: async () => {},
+    setText: async () => { log.push('text'); return { seq }; }, commit: async (_, f) => { force = f; log.push('commit'); return kept ? { kept: true } : { seq: 2 }; }, cancel: async (id) => { log.push('cancel ' + id); },
   };
   const MB = 2 ** 20, F = (size, name = 'a.txt') => ({ text: '', files: [{ name, size, mod: 5 }] });
   const gets = () => fs.filter((m) => m.t === 'fs_get').length;
@@ -216,21 +222,33 @@ const texts = () => sent.filter((m) => m.t === 'clipset').map((m) => m.text);
   press('Copy to this PC'); await tick(); assert.equal(gets(), 1); assert.match(cards()[0], /^Copying a\.txt from H\n/);
 
   press('Cancel'); await tick();
-  assert.deepEqual([log, cards()], [['begin', 'cancel 7'], ['Cancelled']]);
+  assert.deepEqual([log, cards()], [['begin', 'cancel 7'], ['Copying a.txt from H\nCancelled']]);
   assert.ok(fs.some((m) => m.t === 'fs_cancel'));
+
+  await start(F(101 * MB)); press('Copy to this PC'); await tick();         // asked for with the button: a text copied meanwhile, here or there, doesn't end it
+  clip.changedThere(); await clip.onClip({ text: 'word' }); await serve(101 * MB);
+  assert.deepEqual([log, force, cards()], [['begin', 'text', 'commit'], true, ['a.txt is ready. Press Ctrl+V on this PC.']]);
+  await start(F(101 * MB)); press('Copy to this PC'); await tick(); clip.changedThere(); clip.onClip(F(9, 'b.txt')); await tick();
+  assert.match(cards()[0], /^Copying a\.txt from H\nStopped: something newer/);   // other files do: their numbers are gone
+
+  await start(F(10)); files.stopAll('Access was switched off there'); await tick();   // the host drops them without a word
+  assert.deepEqual(cards(), ['Couldn\u2019t copy a.txt from H: Access was switched off there']);
 
   await start({ text: '', why: 'That folder is empty.' }); assert.deepEqual(cards(), ['H: That folder is empty.']);
   await start({ ...F(10), why: 'b can\'t be opened.' }); await serve(10); assert.match(cards()[0], /ready.*\nLeft out: b can't be opened\.$/);
 
   for (const wait of [0, 5]) {                            // the connection comes back at once, or later
-    await start(F(10)); sent = [];
+    seq = 1; await start(F(10)); sent = []; seq = 4;       // something else was copied here since
     files.reset(); if (wait) await tick(wait);
     clip.resumed(); files.reset(); await tick();
     assert.match(cards()[0], /starts again/);
     assert.deepEqual(sent, [{ t: 'clipget' }]);
     clip.onClip(F(10)); await tick(); await serve(10);
     assert.deepEqual(cards(), ['a.txt is ready. Press Ctrl+V on this PC.']);
+    assert.equal(since, 1);                              // which the host compares with now
   }
+  seq = 1; await start(F(10)); files.reset(); clip.resumed(); files.reset(); await tick();
+  clip.onClip({ text: 'other' }); await tick(); assert.match(cards().join(), /can\u2019t go on/);
   await start(F(10)); sent = []; files.reset(); clip.reset(); await tick();   // another session: nothing of it
   assert.deepEqual([sent, cards()], [[], []]);
 

@@ -239,6 +239,11 @@ func listClip() (items []clipItem, tooMany bool, why string) {
 				return nil
 			}
 			st, err := d.Info()
+			if err == nil && !d.Type().IsRegular() { // a link to a folder (a junction) is as irregular as OneDrive's files
+				if st, err = os.Stat(q); err == nil && st.IsDir() {
+					return nil
+				}
+			}
 			rel, rerr := filepath.Rel(filepath.Dir(p), filepath.Dir(q))
 			if err != nil || rerr != nil {
 				closed(q)
@@ -288,8 +293,8 @@ func (ss *session) answerClip() {
 		}
 		return
 	})
-	if before == c.seq && out["why"] != clipBusy { // else watchClip has yet to announce it
-		c.seq = clipReadSeq.Load()
+	if before == c.seq { // else watchClip has yet to announce it
+		c.seq = max(before, clipReadSeq.Load()) // nothing may have been read
 	}
 	c.own.Unlock()
 	out["t"] = "clip"

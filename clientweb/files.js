@@ -18,19 +18,26 @@ const state = { path: '', parent: null, loaded: false, listRid: 0, sep: '\\' };
 const downloads = new Map();    // rid -> download
 const uploads = new Map();      // rid -> upload
 let uploadQueue = Promise.resolve();
+let ended = LOST;               // why the last life ended
 let life = 0;                   // counts up with every connection: what was queued on one must never go to another
 
 export function bind(channelIo) { io = channelIo; }
 
+/** The other device has dropped every transfer. */
+export function stopAll(why) {
+  life++;
+  ended = why;
+  for (const d of downloads.values()) d.fail(why, false);
+  for (const u of uploads.values()) u.fail(why, false);
+  downloads.clear(); uploads.clear();
+  uploadQueue = Promise.resolve();
+}
+
 /** Session ended / reconnecting: abort everything. */
 export function reset() {
-  life++;
-  for (const d of downloads.values()) d.fail(LOST, false);
-  for (const u of uploads.values()) u.fail(LOST, false);
-  downloads.clear(); uploads.clear();
+  stopAll(LOST);
   state.path = ''; state.parent = null; state.loaded = false; state.listRid = 0;
   ridCounter = 0;
-  uploadQueue = Promise.resolve();
   $('fileList').textContent = '';
   renderCrumbs();
 }
@@ -147,7 +154,7 @@ function makeCard(text, label, onButton) {
 }
 
 /** Something the user should know about a copy. */
-export function note(text) { makeCard(text, 'Close').finish(text, false, false); }
+export function note(text, stay = false) { makeCard(text, 'Close').finish(text, false, stay); }
 
 /** Asks before a copy starts. Returns the card. */
 export function offer(text, label, fn) {
@@ -210,10 +217,10 @@ export function startJob(head, list) {
       clearInterval(timer);
       card.finish(text, ok, stay);
     },
-    cancel(why = 'Cancelled') {
+    cancel(why = 'Cancelled', stay) {
       if (job.ended) return;
       job.cancelled = true;
-      job.finish(why, true);
+      job.finish(head + '\n' + why, !stay, stay);
       if (job.stop) job.stop();
     },
   };
@@ -327,7 +334,7 @@ export function uploadAll(dir, files, job = startJob('Sending ' + (files.length 
       if (why) bad.push(files[i].name + ': ' + why);
       job.next();
     }
-    if (my !== life && !bad.length) bad.push(files[0].name + ': ' + LOST);
+    if (my !== life && !bad.length) bad.push(files[0].name + ': ' + ended);
     const ok = !bad.length && !job.ended;
     job.finish(ok ? done : 'Couldn\u2019t send ' + bad[0] + (bad.length > 1 ? '\n' + (bad.length - 1) + ' more failed' : ''), ok);
     return ok;

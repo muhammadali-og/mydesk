@@ -384,6 +384,22 @@ func TestClipboardFiles(t *testing.T) {
 			t.Errorf("%s and a good file: %v", path, m)
 		}
 	}
+	linked := filepath.Join(t.TempDir(), "Linked") // a junction in a folder is left out, as "My Music" in Documents
+	os.Mkdir(linked, 0o700)
+	os.WriteFile(filepath.Join(linked, "a.txt"), []byte("a"), 0o600)
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(linked, "My Music"), empty).CombinedOutput(); err != nil {
+		t.Fatalf("mklink: %v %s", err, out)
+	}
+	setClipboardFiles([]string{linked}, nil)
+	get(1)
+	ss.srv.userFS = func() (fsWorker, error) { return nil, errFSClosed } // nobody to read them as: said once, not again and again
+	copied(cfHDrop, "")
+	tr.want(t, "clipnew")
+	if m := get(0); m["why"] == nil {
+		t.Errorf("files that can't be read: %v", m)
+	}
+	quiet("the same copy, not read")
+	ss.srv.userFS = nil
 	copied(cfVirtualFiles(), "from a ZIP")
 	tr.want(t, "clipnew")
 	if m := get(0); !strings.Contains(fmt.Sprint(m["why"]), "ZIP") {
@@ -459,6 +475,17 @@ func TestClipboardFiles(t *testing.T) {
 		t.Errorf("commit over a newer copy: %v", m)
 	}
 	tr.want(t, "clipnew")
+	g = id(call("POST", fmt.Sprintf("/begin?since=%d", clipSeq()-1), "", 200)) // it was interrupted, and began before that copy
+	if m := call("POST", g+"commit", "", 200); m["kept"] != true {
+		t.Errorf("a copy that started over, over a newer one: %v", m)
+	}
+	g = id(call("POST", "/begin", "", 200))
+	call("POST", g+"file?name=asked.txt", "", 200)
+	copied(cfUnicodeText, "a word copied meanwhile")
+	tr.want(t, "clipnew")
+	if m := call("POST", g+"commit?force=1", "", 200); m["seq"] == nil {
+		t.Errorf("commit of what the user asked for: %v", m)
+	}
 	ss.srv.managed = true // SYSTEM must not read files for the window
 	api = trustUI(ss.srv)
 	call("GET", "", "", 404)

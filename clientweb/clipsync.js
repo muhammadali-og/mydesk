@@ -24,10 +24,12 @@ let sending = null;                    // { sig, done, job } while files of a co
 let remoteNewer = false;               // something was copied there since: don't overwrite it
 let missed = false;                    // ... while this window was in the background
 let blurredAt = 0;
+let answers = 0;                       // counts up with every answer to them
 let asks = [];                         // the "clipget"s still to be answered, in order: { byUser, at }
 let copyTimer = 0, before = false;     // before: remoteNewer until the Ctrl+C that may turn out to have copied nothing
-let taking = null;                     // { sig, job, again } while files are fetched from there
-let retry = null;                      // { sig, job } of a fetch that the lost connection ended: it starts again when it is back
+let taking = null;                     // { sig, job, again, asked, seq } while files are fetched from there. again: starts over after a lost connection;
+                                       // asked: by the user, with a button; seq: this device's clipboard when it began
+let retry = null;                      // the taking that the lost connection ended: it starts again when it is back
 let offered = null;                    // { sig, card }: the card that asks before a big copy
 
 export const enabled = () => LS.get('clipsync', '1') === '1';
@@ -46,7 +48,7 @@ export function resumed() {
 }
 /** shortcut: it starts again at the first file; keep what has arrived if big copies over bad lines matter. */
 function lost(t) {
-  retry = { sig: t.sig, job: t.job };
+  retry = t;
   t.job.finish('The connection was lost. The copy starts again when it is back.', false);
 }
 function stopCopyTimer() { clearTimeout(copyTimer); copyTimer = 0; }
@@ -118,9 +120,12 @@ async function sendFiles(list, sig) {
   return ok;
 }
 
-/** For a paste that waits for the files being sent: false, and why, when they didn't arrive. */
+/** For a paste that waits for the files being sent: false when it must not go out, and why when they didn't arrive. */
 async function arrived() {
-  const my = life, { done, job } = sending, ok = await done;
+  const my = life, { done, job } = sending;
+  if (sending.pasting) return false;                     // Ctrl+V again out of impatience: the first one pastes it
+  sending.pasting = true;
+  const ok = await done;
   if (!ok && my === life && !job.cancelled) toast('Not pasted: the files didn\u2019t reach ' + io.host());
   return ok;
 }
@@ -234,21 +239,25 @@ window.addEventListener('focus', async () => {
 
 /** The host's answer to clipget. */
 export async function onClip(m) {
-  const my = life, asked = asks.shift();
+  const my = life, nr = ++answers, asked = asks.shift();
   const text = typeof m.text === 'string' ? m.text : '', why = typeof m.why === 'string' ? m.why.slice(0, 300) : '';
   let items = (Array.isArray(m.files) ? m.files : []).slice(0, MAX_FILES);
   if (!items.every((f) => f && typeof f.name === 'string' && Number.isFinite(f.size) && f.size >= 0)) items = [];   // all or nothing: they are fetched by number
   const wasAuto = !!asked && !asked.byUser && on() && Date.now() - asked.at < (items.length ? LIST_MS : ANSWER_MS);
   $('clipOut').value = text;
   renderItems(items);
+  const sig = items.length ? listSig(items) : '', again = retry && retry.sig === sig ? retry : null;
+  if (retry) {                                           // it starts again now, or never
+    retry.job.close(); retry = null;
+    if (!again) files.note('The copy that was interrupted can\u2019t go on: something else is on the clipboard there now. Copy it there again.', true);
+  }
   if (m.hidden === true) { remoteNewer = true; if (asked && asked.byUser) toast('The clipboard there is hidden (a password)', true); return; }
   if (why && !items.length && !text) { files.note(io.host() + ': ' + why); return; }
-  const sig = items.length ? listSig(items) : '', again = !!retry && retry.sig === sig;
-  if (taking && taking.sig !== sig) { taking.job.cancel('Something newer was copied there'); taking = null; }   // the numbers are those of the new list
+  // The numbers are those of the new list; a text leaves them as they are, and doesn't end what the user asked for.
+  if (taking && taking.sig !== sig && !(text && taking.asked)) { taking.job.cancel('Stopped: something newer was copied there', taking.asked); taking = null; }
   if (offered && offered.sig !== sig) { offered.card.close(); offered = null; }
-  if (retry) { retry.job.close(); retry = null; }
   if (m.tooMany === true) { files.note(TOO_MANY); return; }
-  if (again) { bring(items, why); return; }
+  if (again) { bring(items, why, again.asked, again.seq); return; }
   if (!wasAuto) { toast(items.length || text ? 'Clipboard received' : 'The clipboard there is empty', true); return; }
   if (native && text) {
     try { const r = await native.setText(text); if (my === life) same(r); } catch { /* busy: the panel still has it */ }
@@ -261,8 +270,8 @@ export async function onClip(m) {
   if (!items.length || taking) return;                   // taking: announced twice, it is on its way
   if (native && native.begin) {
     if (total(items) <= MAX_AUTO_FETCH) bring(items, why);
-    else offerCopy(items, sig, 'Copy to this PC', () => bring(items, why));
-  } else if (!await takePicture(items) && my === life) offerCopy(items, sig, savesInParts() ? 'Save to Downloads' : 'Download', () => save(items, why));
+    else offerCopy(items, sig, 'Copy to this PC', () => bring(items, why, true));
+  } else if (!await takePicture(items) && my === life && nr === answers) offerCopy(items, sig, savesInParts() ? 'Save to Downloads' : 'Download', () => save(items, why));
 }
 
 function offerCopy(items, sig, label, fn) {
@@ -274,46 +283,51 @@ function same(r) { seenSeq = r.seq; lastLocal = 'seq:' + r.seq; remoteNewer = fa
 
 /**
  * Fetch what was copied there. one(i, job) takes file i, end(job) finishes and returns the last words.
- * why: what had to be left out. again: starts over by itself when the connection was lost and is back.
+ * why: what had to be left out. how: as in taking.
  */
-async function take(items, why, one, end, again) {
+async function take(items, why, how, one, end) {
   if (taking) taking.job.cancel();
   const host = io.host(), job = files.startJob('Copying ' + count(items) + ' from ' + host, items);
-  const me = taking = { sig: listSig(items), job, again };
+  const me = taking = { sig: listSig(items), job, ...how };
   let i = 0;
   try {
     for (; i < items.length; i++) { await one(i, job); job.next(); }
     const said = await end(job);
     job.finish(said + (why ? '\nLeft out: ' + why : ''), true, !!why);
   } catch (e) {
-    if (taking === me && again && e.message === files.LOST) lost(me);
+    if (taking === me && me.again && e.message === files.LOST) lost(me);
     else job.finish('Couldn\u2019t copy ' + (items[i] ? items[i].name : count(items)) + ' from ' + host + ': ' + (e.message || 'failed'), false);
   }
   if (taking === me) taking = null;
 }
 
-/** Windows app: put it on this PC's clipboard, folders included. */
-async function bring(items, why) {
+/** Windows app: put it on this PC's clipboard, folders included. since: the seq of the one that starts over. */
+async function bring(items, why, asked, since) {
   let id = null, done = false;
-  await take(items, why, async (i, job) => {
-    if (!i) id = (await native.begin()).id;
+  const how = { again: true, asked, seq: since };
+  await take(items, why, how, async (i, job) => {
+    if (!i) {
+      const g = await native.begin(since);
+      id = g.id;
+      if (taking && taking.job === job) taking.seq = g.seq;
+    }
     await native.newFile(id, items[i].name, typeof items[i].sub === 'string' ? items[i].sub : '');
     await files.fetchBlob('@clipboard/' + i, items[i].name, (part) => native.data(id, part), items[i].size, job);
   }, async (job) => {
     if (job.ended) return '';
-    const r = await native.commit(id);
+    const r = await native.commit(id, asked);
     done = true;
     if (r.kept) return 'Not put on the clipboard: you copied something else on this PC meanwhile.';
     same(r);
     return count(items) + (items.length === 1 ? ' is' : ' are') + ' ready. Press Ctrl+V on this PC.';
-  }, true);
+  });
   if (id !== null && !done) native.cancel(id).catch(() => { /* a newer copy has replaced it */ });
 }
 
 /** Phones and browsers can't put files on their clipboard: they are saved. */
 function save(items, why) {
   let where = '';
-  return take(items, why, async (i, job) => { where = await files.saveRemote('@clipboard/' + i, items[i].name, items[i].size, job); },
+  return take(items, why, { asked: true }, async (i, job) => { where = await files.saveRemote('@clipboard/' + i, items[i].name, items[i].size, job); },
     () => (where ? 'Saved ' + count(items) + ' in ' + where : 'Downloaded ' + count(items)));
 }
 
@@ -342,7 +356,7 @@ function renderItems(items) {
   box.textContent = '';
   if (native && native.begin && items.length) {
     const all = el('button', { type: 'button', class: 'btn', text: 'Copy to this PC' });
-    all.addEventListener('click', () => bring(items, ''));
+    all.addEventListener('click', () => bring(items, '', true));
     box.appendChild(el('div', { class: 'row' }, [all]));
   }
   items.slice(0, 100).forEach((f, i) => {

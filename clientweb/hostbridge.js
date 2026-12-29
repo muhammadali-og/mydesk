@@ -316,13 +316,13 @@ function clipBridge(api, f) {
       return r.arrayBuffer();
     },
     setText: (text) => api('POST', '/clip/text', { text }),
-    begin: () => api('POST', '/clip/begin', {}),
+    begin: (since) => api('POST', '/clip/begin' + (since ? '?since=' + since : ''), {}),
     newFile: (id, name, sub) => api('POST', at(id, 'file') + '?name=' + encodeURIComponent(name) + '&sub=' + encodeURIComponent(sub), {}),
     data: async (id, bytes) => {
       const r = await f('/ui/api' + at(id, 'data'), { method: 'POST', credentials: 'same-origin', body: bytes.slice(), headers: { 'Content-Type': 'application/octet-stream' } });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
     },
-    commit: (id) => api('POST', at(id, 'commit'), {}),
+    commit: (id, force) => api('POST', at(id, 'commit') + (force ? '?force=1' : ''), {}),
     cancel: (id) => api('POST', at(id, 'cancel'), {}),
   };
 }

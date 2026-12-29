@@ -107,6 +107,7 @@ func (c *localClip) handleText(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"seq": clipSeq()})
 }
 
+// handleBegin: ?since= is the number an interrupted copy began with, when it starts over.
 func (c *localClip) handleBegin(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -118,7 +119,10 @@ func (c *localClip) handleBegin(w http.ResponseWriter, r *http.Request) {
 	}
 	c.id++
 	c.grp, c.seq = g, clipSeq()
-	writeJSON(w, http.StatusOK, map[string]any{"id": c.id})
+	if n, err := strconv.ParseUint(r.URL.Query().Get("since"), 10, 32); err == nil {
+		c.seq = uint32(n)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": c.id, "seq": c.seq})
 }
 
 // drop forgets an unfinished group. Call with mu held.
@@ -191,12 +195,12 @@ func (c *localClip) closeFile() error {
 }
 
 // commit puts the group on the clipboard, unless the user copied something
-// else here in the meantime ("kept").
-func (c *localClip) commit(*http.Request) (map[string]any, error) {
+// else here in the meantime ("kept"). ?force=1: they asked for it, so it does anyway.
+func (c *localClip) commit(r *http.Request) (map[string]any, error) {
 	if err := c.closeFile(); err != nil {
 		return nil, err
 	}
-	if clipSeq() != c.seq {
+	if r.URL.Query().Get("force") == "" && clipSeq() != c.seq {
 		c.drop()
 		return map[string]any{"kept": true}, nil
 	}
