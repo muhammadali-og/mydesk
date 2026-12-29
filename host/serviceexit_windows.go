@@ -1,11 +1,11 @@
 package main
 
-// "Exit completely" in service mode. The service runs as SYSTEM and Windows
+// "Exit MyDesk" in service mode. The service runs as SYSTEM and Windows
 // starts it again after a crash or a restart, so closing the window or ending
 // the task never makes this PC unreachable. This does: the service changes its
 // start type from automatic to manual and stops. "Manual and not running" is
-// the only record of it. Opening MyDesk starts the service, which goes back to
-// automatic.
+// the only record of it. Opening MyDesk, or signing in with Start with Windows
+// on, starts the service, which goes back to automatic.
 //
 // Rights: Windows lets a signed-in user send a service its own control codes
 // (svcExit); installService adds the right to start this one.
@@ -22,7 +22,50 @@ import (
 	"golang.org/x/sys/windows/svc"
 )
 
-const svcExit = svc.Cmd(200) // 128-255 are a service's own codes
+// 128-255 are a service's own codes
+const (
+	svcExit   = svc.Cmd(200)
+	svcManual = svc.Cmd(201) // Start with Windows was switched off: go on, but don't start at the next boot
+	svcAuto   = svc.Cmd(202) // it is on again
+)
+
+// serviceStartWanted says which code brings the service's start type in line
+// with the user's Start with Windows switch; 0: nothing to do.
+// shortcut: several Windows accounts share one service, the one that used
+// MyDesk last decides; a switch per PC would need an administrator.
+func serviceStartWanted(on, known bool, start uint32) svc.Cmd {
+	switch {
+	case !known:
+	case on && start == windows.SERVICE_DEMAND_START:
+		return svcAuto
+	case !on && start == windows.SERVICE_AUTO_START:
+		return svcManual
+	}
+	return 0
+}
+
+// syncServiceStart applies the switch to the running service, which can't read
+// a user's settings before that user signs in.
+func syncServiceStart() {
+	if serviceState() != windows.SERVICE_RUNNING {
+		return
+	}
+	_ = withService(windows.SERVICE_QUERY_CONFIG|windows.SERVICE_USER_DEFINED_CONTROL, func(h windows.Handle) error {
+		start, err := serviceStartType(h)
+		if err != nil {
+			return err
+		}
+		on, known := autostartState()
+		if !on && !autostartOff() { // the entry is gone, but nobody switched it off: this PC must stay reachable
+			return nil
+		}
+		if c := serviceStartWanted(on, known, start); c != 0 {
+			var st windows.SERVICE_STATUS
+			return windows.ControlService(h, uint32(c), &st)
+		}
+		return nil
+	})
+}
 
 // withService opens the service with just the rights f needs.
 func withService(access uint32, f func(h windows.Handle) error) error {
@@ -67,7 +110,7 @@ func serviceStartType(h windows.Handle) (uint32, error) {
 	return c.StartType, err
 }
 
-// serviceOff reports whether someone chose "Exit completely" and nobody has
+// serviceOff reports whether someone chose "Exit MyDesk" and nobody has
 // opened MyDesk since.
 func serviceOff() bool {
 	off := false
@@ -133,8 +176,8 @@ func turnServiceOff() error {
 }
 
 // turnServiceOn starts the service again. Without the right to (it was
-// installed by an older version, or hardened) an administrator is asked.
-func turnServiceOn() error {
+// installed by an older version, or hardened) an administrator is asked, if ask.
+func turnServiceOn(ask bool) error {
 	start := func() error {
 		var err error
 		waitFor(15*time.Second, func() bool { // it may still be stopping
@@ -147,7 +190,7 @@ func turnServiceOn() error {
 		return err
 	}
 	err := start()
-	if errors.Is(err, windows.ERROR_ACCESS_DENIED) && !isElevated() {
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) && ask && !isElevated() {
 		dir, derr := installDir()
 		if derr != nil {
 			return derr

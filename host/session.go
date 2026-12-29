@@ -9,6 +9,7 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,9 +37,11 @@ type perms struct {
 	Input     bool `json:"input"`
 	Clipboard bool `json:"clipboard"`
 	Files     bool `json:"files"`
+	Admin     bool `json:"admin"` // Windows' administrator prompts and programs run as administrator (admin_windows.go)
 }
 
 var (
+	// fullPerms leaves Admin out: that takes a yes of its own (unattendedPerms, grantAdmin).
 	fullPerms = perms{Input: true, Clipboard: true, Files: true}
 	viewPerms = perms{}
 )
@@ -213,6 +216,9 @@ type session struct {
 	mon      Monitor // monitor currently streamed (used for input mapping)
 	perm     perms
 	frozen   bool // superseded by a resume: setPerm no longer changes anything
+
+	adminWait atomic.Bool  // the PC user is being asked for it: nothing else is said about it
+	adminSaid atomic.Int64 // when the viewer was last told that something needs it, Unix ms
 
 	inFlight atomic.Int32
 	ackCh    chan struct{}
@@ -442,27 +448,39 @@ func (s *server) hostLimits(p perms) perms {
 	if s.opts.noFiles {
 		p.Files = false
 	}
+	p.Admin = p.Admin && p.Input && s.adminPC
+	return p
+}
+
+// unattendedPerms is what a sign-in with nobody at the PC gets.
+func (s *server) unattendedPerms() perms {
+	p := fullPerms
+	p.Admin = s.adminPC && !s.auth.config().NoUnattendedAdmin
 	return p
 }
 
 // covers reports whether p grants nothing beyond a.
 func (a perms) covers(p perms) bool {
-	return (a.Input || !p.Input) && (a.Clipboard || !p.Clipboard) && (a.Files || !p.Files)
+	return (a.Input || !p.Input) && (a.Clipboard || !p.Clipboard) && (a.Files || !p.Files) && (a.Admin || !p.Admin)
 }
 
 // setPerm is called from the local control window. With onlyReduce it
-// refuses (false) to grant anything not granted already.
+// refuses (false) to grant anything not granted already. Administrator
+// access it only ever takes away: a viewer could click that window (grantAdmin).
 func (ss *session) setPerm(p perms, onlyReduce bool) bool {
 	ss.mu.Lock()
+	p.Admin = p.Admin && ss.perm.Admin && p.Input
 	if ss.frozen || (onlyReduce && !ss.perm.covers(p)) {
 		ss.mu.Unlock()
 		return false
 	}
-	lostClip := ss.perm.Clipboard && !p.Clipboard
+	lostClip, lostAdmin := ss.perm.Clipboard && !p.Clipboard, ss.perm.Admin && !p.Admin
 	ss.perm = p
 	ss.mu.Unlock()
-	if !p.Input {
+	if !p.Input || lostAdmin {
 		ss.releaseHeld()
+	}
+	if !p.Input {
 		ss.pvMu.Lock()
 		_ = setPrivacy(ss, false)
 		unfitScreen(ss)
@@ -594,6 +612,10 @@ func (ss *session) handle(m *clientMsg) {
 		if p.Input {
 			ss.handleInput(m)
 		}
+	case m.T == "askadmin":
+		if err := ss.askAdmin(); err != nil {
+			ss.adminSay(err.Error())
+		}
 	case m.T == "clipget" || m.T == "clipset":
 		if !p.Clipboard {
 			ss.sendJSON(map[string]string{"t": "error", "msg": "clipboard access is not permitted"})
@@ -617,24 +639,7 @@ func (ss *session) handleClipboard(m *clientMsg) {
 			ss.sendJSON(map[string]any{"t": "clip", "text": "", "hidden": true})
 			return
 		}
-		text, err := getClipboardText()
-		if err != nil {
-			ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
-			return
-		}
-		out := map[string]any{"t": "clip", "text": text}
-		if text == "" && ss.permissions().Files {
-			_ = ss.fsDo(func() { // the files are read as the signed-in user
-				items, tooMany := ss.clipItems()
-				if len(items) > 0 {
-					out["files"] = items
-				}
-				if tooMany {
-					out["tooMany"] = true
-				}
-			})
-		}
-		ss.sendJSON(out)
+		ss.answerClip()
 		return
 	}
 	if err := ss.ownClip(func() error { return setClipboardText(m.Text) }); err != nil {
@@ -681,7 +686,11 @@ func (ss *session) handleInput(m *clientMsg) {
 	}
 	// In service mode injection must happen on a thread attached to the
 	// current input desktop (sign-in screen, UAC prompt ...).
-	onInputDesktop(func() { ss.injectInput(m) })
+	refused := false
+	onInputDesktop(func() { refused = ss.injectInput(m) })
+	if refused { // told from here: every session's input waits for that thread
+		ss.adminRefused()
+	}
 }
 
 // isCtrlAltDel reports the Ctrl+Alt+Del combination, which SendInput cannot
@@ -701,6 +710,10 @@ func (ss *session) ctrlAltDel() {
 	if ss.srv.sas == nil {
 		ss.sendJSON(map[string]string{"t": "error",
 			"msg": "Ctrl+Alt+Del needs MyDesk installed as a service on this PC (mydesk.exe -service install)"})
+		return
+	}
+	if p := ss.permissions(); ss.srv.adminPC && !p.Admin && !signInScreen() {
+		ss.adminRefused() // while someone is signed in it opens a screen this viewer could not leave
 		return
 	}
 	if err := ss.srv.sas(); err != nil {
@@ -827,55 +840,102 @@ func (ss *session) releaseHeld() {
 	})
 }
 
+func (ss *session) isHeld(k any) bool {
+	ss.heldMu.Lock()
+	defer ss.heldMu.Unlock()
+	return ss.held[k]
+}
+
 func (ss *session) movePointer(fx, fy float64) {
 	x, y := toScreen(ss.currentMon(), fx, fy)
 	ss.movedTo.Store(int64(x)<<32 | int64(uint32(int32(y))))
 	ss.movedAt.Store(time.Now().UnixMilli())
-	mouseMoveTo(x, y)
+	moveMouse(x, y)
 }
 
-func (ss *session) injectInput(m *clientMsg) {
+// injectInput does what the message says; refused: something in it needs
+// administrator access. That is looked at again before each press, as windows
+// come and go. A release is let through only for what was pressed.
+func (ss *session) injectInput(m *clientMsg) (refused bool) {
+	guarded := func() bool { return ss.srv.adminPC && !ss.permissions().Admin }
+	ok := func(at pressAt) bool {
+		if ss.permissions().Admin || !adminBlocked(at) && (ss.srv.adminPC || at != atMouse || !adminBlocked(atKeys)) {
+			return true // without service mode Windows also stops clicks elsewhere while such a window is in front
+		}
+		refused = true
+		return !ss.srv.adminPC // Windows refuses it by itself: the viewer is only told why
+	}
+	looked := false
+	typing := func() bool {
+		if looked && !ss.srv.adminPC {
+			return true // one look per message is enough to tell why
+		}
+		looked = true
+		return ok(atKeys)
+	}
 	switch m.T {
 	case "mm":
-		ss.movePointer(m.X, m.Y)
-	case "md", "mu":
-		ss.trackHeld(m.B, m.T == "md")
-		mouseButton(m.B, m.T == "md")
+		if !guarded() || !adminBlocked(atMove) {
+			ss.movePointer(m.X, m.Y)
+		}
+	case "md":
+		if ok(atMouse) {
+			ss.trackHeld(m.B, true)
+			mouseButton(m.B, true)
+		}
+	case "mu":
+		if !guarded() || ss.isHeld(m.B) {
+			ss.trackHeld(m.B, false)
+			mouseButton(m.B, false)
+		}
 	case "click":
-		ss.movePointer(m.X, m.Y)
-		mouseClick(m.B, m.N)
+		if ok(atMove) {
+			ss.movePointer(m.X, m.Y)
+			mouseClick(m.B, m.N, func() bool { return ok(atMouse) })
+		}
 	case "wh":
-		mouseScroll(int(m.Dx), int(m.Dy))
+		if ok(atWheel) {
+			mouseScroll(int(m.Dx), int(m.Dy))
+		}
 	case "text":
 		if len(m.S) <= 64<<10 {
-			typeText(m.S)
+			typeText(m.S, typing)
 		}
 	case "key", "kd", "ku":
 		var k string
 		if json.Unmarshal(m.K, &k) != nil || k == "" {
-			return
+			return false
 		}
 		if m.T == "key" {
-			pressKey(k)
-		} else if kc, ok := resolveKey(k); ok {
-			ss.trackHeld(kc, m.T == "kd")
-			keyEvent(kc, m.T == "kd")
+			pressKey(k, typing) // a viewer can put a whole text in k
+		} else if kc, known := resolveKey(k); known {
+			down := m.T == "kd"
+			if down && ok(atKeys) || !down && (!guarded() || ss.isHeld(kc)) {
+				ss.trackHeld(kc, down)
+				keyEvent(kc, down)
+			}
 		}
 	case "combo":
 		var ks []string
-		if json.Unmarshal(m.K, &ks) == nil && len(ks) > 0 && len(ks) <= 6 {
+		if json.Unmarshal(m.K, &ks) == nil && len(ks) > 0 && len(ks) <= 6 && ok(atKeys) {
 			keyCombo(ks)
 		}
 	case "action":
 		switch m.A {
 		case "lock":
 			lockWorkstation()
-		case "taskmgr":
-			keyCombo([]string{"Control", "Shift", "Escape"})
-		case "desktop":
-			keyCombo([]string{"Meta", "d"})
+		case "taskmgr", "desktop": // Windows takes these, not the window in front; Win+D is the way out from behind one
+			if !ok(atMove) {
+				return refused
+			}
+			if m.A == "desktop" {
+				keyCombo([]string{"Meta", "d"})
+			} else {
+				keyCombo([]string{"Control", "Shift", "Escape"})
+			}
 		}
 	}
+	return refused
 }
 
 // waitForSlot blocks until fewer than maxInFlight frames are unacknowledged.
@@ -897,6 +957,8 @@ func (ss *session) waitForSlot() bool {
 	return true
 }
 
+const noScreenMsg = "This PC has no active screen, so there is no picture. Open its lid, or switch on or plug in a monitor."
+
 func (ss *session) captureLoop() {
 	var (
 		capt      *capturer
@@ -914,6 +976,10 @@ func (ss *session) captureLoop() {
 		fineAsked *bool
 
 		vid videoState // WebRTC video track (video.go): H.264 instead of JPEG tiles
+
+		pace        pacer
+		lastPresent time.Duration
+		lastMethod  string
 	)
 	// Service mode: capture from whichever desktop has the input. The thread
 	// stays locked so the desktop it is attached to stays with this loop.
@@ -958,7 +1024,7 @@ func (ss *session) captureLoop() {
 		}
 		mons := listMonitors()
 		if len(mons) == 0 {
-			return errors.New("no monitors found")
+			return errors.New(noScreenMsg)
 		}
 		announce = announce || !slices.Equal(mons, screens)
 		screens = mons
@@ -975,9 +1041,6 @@ func (ss *session) captureLoop() {
 		if err != nil {
 			return err
 		}
-		if capt == nil || c.method() != capt.method() {
-			ss.srv.logf("capture: %s, %dx%d", c.method(), c.outW, c.outH)
-		}
 		capt = c
 		if !announce && enc != nil && c.outW == prevW && c.outH == prevH {
 			return nil // same picture size: keep the encoder, a key frame follows
@@ -985,14 +1048,19 @@ func (ss *session) captureLoop() {
 		enc = newEncoder(c.outW, c.outH)
 		// Another quality, or the same request again: a new encoder would stop
 		// the picture for half a second.
-		same := vid.enc != nil && !ss.noVideo.Load() && vid.fps == st.FPS && c.outW == prevW && c.outH == prevH && mon == prevMon
+		same := vid.enc != nil && !ss.noVideo.Load() && (vid.fps == st.FPS || vid.enc.QP) && c.outW == prevW && c.outH == prevH && mon == prevMon
 		if vid.enc != nil && !same {
 			vid.enc.Close()
 			vid.enc = nil
 			vid.stat.heldFrom = time.Time{} // nothing waits for the link any more
 		}
-		if same {
-			vid.key = true
+		if same { // the next picture is taken as a whole anyway; what is finer now is sharpened at rest
+			vid.fps = st.FPS
+			if vid.enc.QP {
+				vid.qp.rough = float64(c.outW * c.outH)
+			} else {
+				vid.settle = videoSettle
+			}
 		} else if ss.info.Video && !ss.noVideo.Load() {
 			var g *gpuDev
 			if c.dd != nil {
@@ -1003,19 +1071,23 @@ func (ss *session) captureLoop() {
 				ss.srv.logf("video: %v; sending JPEG frames instead", err)
 				ss.noVideo.Store(true)
 			} else {
-				kind := "Windows' software encoder"
+				via := "Windows' software encoder"
 				if ve.HW {
-					kind = "graphics chip"
+					via = "graphics chip"
 				}
-				mode := "constant quality"
-				if !ve.QP {
-					mode = "constant bitrate"
+				if ve.gpu != nil {
+					via = ve.gpu.g.name
+				}
+				if ve.QP {
+					via += ", constant quality"
+				} else {
+					via += ", constant bitrate"
 				}
 				if ve.gpu != nil { // while the viewer draws the pointer itself
-					mode += ", no copies"
+					via += ", no copies"
 				}
-				ss.srv.logf("video: H.264 %dx%d, %s, %s", ve.W, ve.H, kind, mode)
-				vid = videoState{enc: ve, fps: st.FPS, key: true, est: vid.est, stat: vid.stat, results: make(chan videoResult, 4)}
+				ss.srv.logf("video: H.264 %dx%d, %s", ve.W, ve.H, via)
+				vid = videoState{enc: ve, via: via, fps: st.FPS, key: true, est: vid.est, stat: vid.stat, results: make(chan videoResult, 4)}
 			}
 		}
 		p := ss.permissions()
@@ -1029,10 +1101,29 @@ func (ss *session) captureLoop() {
 			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "clipfiles": true, "clipfolders": true, "clipnews": true, "downloads": true, "switch": true, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.power != nil, "power": power,
 			"cursor": true, "draw": true, "sysinfo": true, "wake": true, "macs": ownMACs(), "privacy": privacySupported(),
 			"fit": true, "res": canFitScreen(mon), "stat": true, "fine": vid.enc != nil,
+			"admin": ss.srv.adminPC, "elevate": ss.srv.elevator() != nil,
 		})
 		return nil
 	}
 
+	blank := false // no screen at all: lid closed, monitor unplugged or, for some, switched off
+	noScreen := func(on bool) {
+		if on != blank {
+			blank = on
+			msg := ""
+			if on {
+				msg = noScreenMsg
+			}
+			ss.sendJSON(map[string]string{"t": "status", "msg": msg})
+		}
+	}
+	for len(listMonitors()) == 0 {
+		noScreen(true)
+		if sleepCtx(ss.ctx, time.Second); ss.ctx.Err() != nil {
+			return
+		}
+	}
+	noScreen(false)
 	if err := setup(true); err != nil {
 		ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
 		return
@@ -1045,20 +1136,24 @@ func (ss *session) captureLoop() {
 			}
 		default:
 		}
-		if ss.stat.Load() {
-			if m := vid.stat.report(time.Now(), vid.est, vid.enc != nil && vid.enc.HW); m != nil {
-				ss.sendJSON(m)
-			}
-		}
 		ss.mu.Lock()
 		st := ss.settings
 		ss.mu.Unlock()
+		if ss.stat.Load() {
+			fps := st.FPS
+			if !vid.fastEnough(fps) {
+				fps = videoSoftFPS
+			}
+			if m := vid.stat.report(time.Now(), vid.est, fps, vid.enc != nil && vid.enc.HW, vid.via); m != nil {
+				ss.sendJSON(m)
+			}
+		}
 		frameGap := time.Second / time.Duration(st.FPS)
 		start := time.Now()
 
 		// The trust prompt's private desktop is never captured (nor followed).
 		if p := promptDesktopActive(); p != prompting {
-			prompting = p
+			prompting, blank = p, false // this text takes the place of noScreen's
 			msg := ""
 			if p {
 				msg = promptPausedMsg
@@ -1087,12 +1182,15 @@ func (ss *session) captureLoop() {
 			lastSec = start
 			now := secureDesktopActive()
 			if now != secure {
-				secure = now
+				secure, blank = now, false
 				msg := ""
 				if secure {
 					msg = "Secure desktop (UAC / lock screen) is active - screen unavailable"
 				}
 				ss.sendJSON(map[string]string{"t": "status", "msg": msg})
+				if secure && !ss.adminWait.Load() && ss.srv.elevator() != nil && ss.permissions().Input {
+					ss.adminSay("The lock screen or one of Windows' own prompts is open there. MyDesk can only show and control those with administrator access.")
+				}
 				ss.forceKey.Store(true)
 			}
 		}
@@ -1106,7 +1204,9 @@ func (ss *session) captureLoop() {
 
 		if start.Sub(lastScreens) >= time.Second { // another resolution, a screen added or removed
 			lastScreens = start
-			if now := listMonitors(); len(now) > 0 && !slices.Equal(now, screens) {
+			now := listMonitors()
+			noScreen(len(now) == 0)
+			if len(now) > 0 && !slices.Equal(now, screens) {
 				ss.srv.logf("the screens changed: %+v", now)
 				ss.forceKey.Store(true)
 				_ = setup(true)
@@ -1121,6 +1221,9 @@ func (ss *session) captureLoop() {
 		wait := time.Duration(0)
 		if vid.enc != nil {
 			wait = vid.wait()
+			if fine != nil && len(fine.due(start, 1)) > 0 {
+				wait = min(wait, 10*time.Millisecond) // more text to sharpen, as soon as the last tiles have arrived
+			}
 		}
 		asked := ss.cursor.Load()
 		if asked != feedAsked {
@@ -1147,6 +1250,14 @@ func (ss *session) captureLoop() {
 			continue
 		}
 		failures = 0
+		if m := capt.method() + ", " + strconv.Itoa(capt.outW) + "x" + strconv.Itoa(capt.outH); m != lastMethod {
+			ss.srv.logf("capture: %s", m)
+			lastMethod = m
+		}
+		if capt.dd != nil {
+			vid.stat.want += capt.dd.shown
+			capt.dd.shown = 0
+		}
 		if vid.enc != nil {
 			var rects []rect
 			switch {
@@ -1177,9 +1288,12 @@ func (ss *session) captureLoop() {
 			if !vid.fastEnough(st.FPS) {
 				gap = time.Second / videoSoftFPS
 			}
-			// Stop short of the full gap: next() then waits for the screen's own
-			// next frame, so motion keeps the screen's rhythm.
-			if d := gap*8/10 - time.Since(start); changed && capt.dd != nil && d > 0 {
+			if d := capt.dd; changed && d != nil && d.tick > 0 && d.present != lastPresent {
+				lastPresent = d.present
+				if d := pace.next(d.present, d.tick, gap) - screenClock(); d > 0 {
+					sleepCtx(ss.ctx, min(d, gap))
+				}
+			} else if d := gap*8/10 - time.Since(start); changed && capt.dd != nil && d > 0 {
 				sleepCtx(ss.ctx, d)
 			} else if d := gap - time.Since(start); capt.dd == nil && d > 0 {
 				sleepCtx(ss.ctx, d)
@@ -1195,6 +1309,9 @@ func (ss *session) captureLoop() {
 			}
 			seq++
 			vid.stat.fresh++
+			if capt.dd == nil {
+				vid.stat.want++
+			}
 			vid.stat.sent++
 			frame := packFrame(seq, key, enc.w, enc.h, rects, jpegs)
 			ss.inFlight.Add(1)
@@ -1215,6 +1332,7 @@ func (ss *session) captureLoop() {
 type videoState struct {
 	enc      *h264Encoder
 	fps      int       // it was opened for
+	via      string    // what it is, for the log and the viewer
 	key      bool      // a key frame is due
 	dirty    bool      // the screen changed since the last frame went to the encoder
 	area     float64   // ... by this many pixels
@@ -1311,12 +1429,15 @@ func (ss *session) sendVideo(v *videoState, capt *capturer, pix []byte, rects []
 	if len(rects) > 0 {
 		v.dirty = true
 		v.stat.fresh++
+		if capt.dd == nil {
+			v.stat.want++
+		}
 	}
 	for _, r := range rects {
 		v.area += float64(r.W * r.H)
 	}
 	still := now.Sub(v.lastSent)
-	sharpen := v.qp.rough > 0 && still > qpRest
+	sharpen := v.qp.rough > 0 && now.Sub(v.qp.moved) > qpRest
 	if !v.dirty && !v.key && !sharpen && still < videoHeartbeat && (v.settle == 0 || still < videoSettleGap*8/10) {
 		return true
 	}
@@ -1332,7 +1453,7 @@ func (ss *session) sendVideo(v *videoState, capt *capturer, pix []byte, rects []
 	area := min(v.area, whole)
 	if v.key { // everything is coded anew: past changes say nothing about its size
 		area = whole
-		v.qp.density, v.qp.rough = 0, 0
+		v.qp.density, v.qp.rough, v.qp.moved = 0, 0, time.Time{} // it may take its time, or it blurs everything
 	}
 	link := v.est
 	if link <= 0 {
@@ -1351,7 +1472,8 @@ func (ss *session) sendVideo(v *videoState, capt *capturer, pix []byte, rects []
 	if again {
 		pix = nil
 	} else if capt.onGPU {
-		err = v.enc.load(capt.dd.pic, capt.mon.W, capt.mon.H, w, h)
+		tex, sw, sh := capt.dd.picture(w, h)
+		err = v.enc.load(tex, sw, sh, w, h)
 	}
 	if err != nil {
 		ss.videoFailed(v, err, w, h, st)

@@ -1,4 +1,4 @@
-# Real test of service mode's "Exit completely": installs the MyDesk service, so run it only on a
+# Real test of service mode's Exit: installs the MyDesk service, so run it only on a
 # throwaway machine (.github/workflows/service.yml does). Needs an elevated prompt and dist\mydesk.exe.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This installs a service and adds a user: only for the GitHub runner.' }
@@ -33,11 +33,24 @@ if ((AsUser "$env:WINDIR\System32\sc.exe" @('config', 'MyDesk', 'start=', 'disab
 Expect 'a user has no other rights' Running Auto
 
 if ((AsUser "$env:WINDIR\System32\sc.exe" @('control', 'MyDesk', '200')) -ne 0) { throw 'exit control refused' }
-Expect 'exit completely' Stopped Manual
+Expect 'exit' Stopped Manual
 Start-Sleep 25                                   # the recovery actions would have restarted it after 5 s
 Expect 'it stays off' Stopped Manual 1
-Start-Process $exe '--minimized' -Wait           # Start with Windows
-Expect 'the autostart leaves it off' Stopped Manual 1
+# the next sign-in: Start with Windows decides
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
+$approved = "$run\Explorer\StartupApproved\Run"
+if (-not (Test-Path $approved)) { New-Item $approved -Force | Out-Null }
+New-ItemProperty "$run\Run" MyDesk -Value "`"$exe`" --minimized" -Force | Out-Null
+New-ItemProperty $approved MyDesk -PropertyType Binary -Value ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0)) -Force | Out-Null
+$p = Start-Process $exe '--minimized' -PassThru
+if (-not $p.WaitForExit(30000)) { throw 'the autostart goes on although it is switched off' }
+Expect 'the autostart leaves it off when it is switched off' Stopped Manual 1
+New-ItemProperty $approved MyDesk -PropertyType Binary -Value ([byte[]](2,0,0,0,0,0,0,0,0,0,0,0)) -Force | Out-Null
+$p = Start-Process $exe '--minimized' -PassThru
+Expect 'the autostart brings it back when it is switched on' Running Auto
+if ((AsUser "$env:WINDIR\System32\sc.exe" @('control', 'MyDesk', '200')) -ne 0) { throw 'exit control refused' }
+Expect 'exit' Stopped Manual
+if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 
 if ((AsUser $exe @('-service', 'start')) -ne 0) { throw 'a user cannot start it again' }
 Expect 'opened again' Running Auto
@@ -49,5 +62,11 @@ Expect 'back after a crash' Running Auto 40
 if ((AsUser "$env:WINDIR\System32\sc.exe" @('control', 'MyDesk', '200')) -ne 0) { throw 'exit control refused' }
 Expect 'exited again' Stopped Manual
 & dist\mydesk.exe -service install | Out-Host    # an update
+Expect 'installed again' Running Auto
+if ((AsUser "$env:WINDIR\System32\sc.exe" @('control', 'MyDesk', '201')) -ne 0) { throw 'startup control refused' }
+Expect 'Start with Windows switched off: goes on, but not at the next boot' Running Manual
+if ((AsUser "$env:WINDIR\System32\sc.exe" @('control', 'MyDesk', '202')) -ne 0) { throw 'startup control refused' }
+Expect 'switched on again' Running Auto
+& dist\mydesk.exe -service install | Out-Host
 Expect 'installing turns it on' Running Auto
 & $exe -service uninstall | Out-Host

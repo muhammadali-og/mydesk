@@ -45,10 +45,11 @@ type trustedDevice struct {
 	ID       string `json:"id"`   // deriveID(SPKI), shown to the host user
 	Name     string `json:"name"` // the name the host user approved
 	Perm     perms  `json:"perm"`
-	Added    int64  `json:"added"`     // unix s
-	Until    int64  `json:"until"`     // unix s; 0 = no expiry
-	LastUsed int64  `json:"last_used"` // unix s
-	Via      string `json:"via"`       // interactive | password | session
+	Added    int64  `json:"added"`              // unix s
+	Until    int64  `json:"until"`              // unix s; 0 = no expiry
+	LastUsed int64  `json:"last_used"`          // unix s
+	Via      string `json:"via"`                // interactive | password | session
+	NoAdmin  bool   `json:"no_admin,omitempty"` // trusted without administrator access; the devices of 3.6 and before have it
 }
 
 func (d trustedDevice) expired(now int64) bool { return d.Until != 0 && now >= d.Until }
@@ -273,6 +274,13 @@ func (s *server) lookupTrusted(dev *deviceKey) (trustedDevice, bool) {
 	return findTrusted(cfg.Trusted, dev.pub, now)
 }
 
+// trustedPerms is what d gets when it signs in.
+func (s *server) trustedPerms(cfg *Config, d trustedDevice) perms {
+	p := d.Perm
+	p.Admin = !d.NoAdmin && !cfg.NoUnattendedAdmin
+	return s.hostLimits(p)
+}
+
 // grantTrust stores (or replaces) the trust of dev. guard, if set, runs
 // under the config lock first and can veto the grant. A "session" re-trust
 // of an entry that a password sign-in minted stays via:"password", so a
@@ -291,7 +299,8 @@ func (s *server) grantTrust(dev *deviceKey, name string, perm perms, until int64
 		if c.TrustOff {
 			return errTrustOff
 		}
-		e := trustedDevice{Pub: dev.pub, ID: dev.id, Name: name, Perm: perm, Added: now, Until: until, LastUsed: now, Via: via}
+		e := trustedDevice{Pub: dev.pub, ID: dev.id, Name: name, Perm: perm, Added: now, Until: until, LastUsed: now, Via: via, NoAdmin: !perm.Admin}
+		e.Perm.Admin = false // NoAdmin says it
 		if old, ok := findTrusted(c.Trusted, dev.pub, now); ok && via == viaSession && old.Via == viaPassword {
 			e.Via = viaPassword
 		}
@@ -352,7 +361,9 @@ func (s *server) rememberDevice(dev *deviceKey, name string, guard func(c *Confi
 	if days := cfg.rememberDays(); days > 0 {
 		until = s.auth.now().Add(time.Duration(days) * 24 * time.Hour).Unix()
 	}
-	err := s.grantTrust(dev, name, fullPerms, until, viaPassword, func(c *Config) error {
+	perm := fullPerms
+	perm.Admin = true // as the password itself: the setting decides at each sign-in
+	err := s.grantTrust(dev, name, perm, until, viaPassword, func(c *Config) error {
 		if !c.TrustRemember {
 			return errors.New("remembering devices was switched off")
 		}

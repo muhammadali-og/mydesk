@@ -31,12 +31,20 @@ class KeyStateTest {
     @Test fun shortcutsAreIgnored() {
         val k = KeyState()
         k.down("Control", null)
-        assertNull(k.down("c", null))
+        assertNull(k.down("s", null))
         assertNull(k.down("Enter", null))
         k.up("Control")
         assertEquals(text("c"), k.down("c", null))
         k.down("Meta", null)
         assertNull(k.down("a", null))
+    }
+
+    @Test fun copyAndPasteAreNot() {
+        val k = KeyState()
+        k.down("Control", null)
+        for (c in listOf("a", "c", "x", "v")) assertEquals(KeyAction.Edit(c), k.down(c, null))
+        k.down("Shift", null)
+        assertNull(k.down("c", null))
     }
 
     @Test fun altGrStillTypes() {
@@ -50,6 +58,7 @@ class KeyStateTest {
         assertEquals(KeyAction.Key("Enter"), k.down("Enter", null))
         assertEquals(KeyAction.Key("Backspace"), k.down("Backspace", null))
         assertEquals(KeyAction.Key("ArrowLeft"), k.down("ArrowLeft", null))
+        assertEquals(KeyAction.Key("MoveHome"), k.down("Home", null))
         assertNull(k.down("CapsLock", null))
         assertNull(k.down("", null))
     }

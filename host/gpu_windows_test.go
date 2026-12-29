@@ -424,7 +424,7 @@ func TestGPUAgainstCPU(t *testing.T) {
 				if err == nil {
 					_, err = e.Encode(nil, w, h, i == 0, 0, qpRef)
 				}
-			} else if err = d.read(pix, w, h); err == nil {
+			} else if err = d.read(d.staging, d.w, d.h, pix, w, h); err == nil {
 				diff.diff(pix, false)
 				_, err = e.Encode(pix, w, h, i == 0, 0, qpRef)
 			}

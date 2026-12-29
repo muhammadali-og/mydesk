@@ -93,6 +93,7 @@
           <div class="idrow">
             <output id="hostId" class="bigid" aria-label="Your device ID"></output>
             <button id="hostCopy" type="button" class="btn">Copy ID</button>
+            <button id="hostLink" type="button" class="btn" title="A link that opens MyDesk in the browser and asks to connect to this device">Copy link</button>
           </div>
           <p id="hostName" class="host-name"></p>
           <div id="supBox" class="support" hidden>
@@ -127,6 +128,7 @@
               <li id="stCapture" class="st"><span class="st-t">Screen capture</span><span class="st-v"></span><button type="button" class="btn small" id="stCaptureBtn">Allow</button></li>
               <li id="stAccess" class="st"><span class="st-t">Remote control</span><span class="st-v"></span><button type="button" class="btn small" id="stAccessBtn">Enable</button></li>
               <li id="stBattery" class="st"><span class="st-t">Battery</span><span class="st-v"></span><button type="button" class="btn small" id="stBatteryBtn">Allow</button></li>
+              <li id="stNotif" class="st" hidden><span class="st-t">Notifications</span><span class="st-v"></span><button type="button" class="btn small" id="stNotifBtn">Turn on</button></li>
             </ul>
           </div>
           <ul id="hostLan" class="lan" hidden></ul>
@@ -184,7 +186,7 @@
             <span class="switch" aria-hidden="true"></span>
           </label>
           <label id="hsAutoRow" class="switch-row" hidden>
-            <span class="switch-text"><b>Start with Windows</b><small>Opens MyDesk in the tray when you sign in.</small></span>
+            <span class="switch-text"><b>Start with Windows</b><small>Opens MyDesk in the tray when you sign in. Windows shows the same switch in its list of startup apps. Off: this PC can’t be reached after a restart until MyDesk is opened.</small></span>
             <input id="hsAutostart" type="checkbox" role="switch">
             <span class="switch" aria-hidden="true"></span>
           </label>
@@ -207,11 +209,16 @@
             <input id="hsLock" type="checkbox" role="switch">
             <span class="switch" aria-hidden="true"></span>
           </label>
+          <label id="hsAdminRow" class="switch-row" hidden>
+            <span class="switch-text"><b>Administrator access when nobody is at this PC</b><small>Password and trusted devices may answer Windows’ own prompts and use programs that run as administrator. Off: someone here has to allow it.</small></span>
+            <input id="hsAdmin" type="checkbox" role="switch">
+            <span class="switch" aria-hidden="true"></span>
+          </label>
           <div id="hsIdleRow" class="field" hidden>
             <label class="lbl" for="hsIdle">End a session when nothing happens for</label>
             <select id="hsIdle"></select>
           </div>
-          <p id="hsService" class="note" hidden>MyDesk runs as a Windows service on this PC. <span id="hsServiceAsk" hidden>Windows asks for administrator approval when you change a setting.</span><span id="hsServiceCli">An administrator manages these settings with <code>mydesk -machine</code>: <code>-set-password</code>, <code>-totp on</code>, <code>-idle-minutes 15</code>, <code>-lock-on-end on</code>, <code>-sound off</code>.</span></p>
+          <p id="hsService" class="note" hidden>MyDesk runs as a Windows service on this PC. <span id="hsServiceAsk" hidden>Windows asks for administrator approval when you change a setting.</span><span id="hsServiceCli">An administrator manages these settings with <code>mydesk -machine</code>: <code>-set-password</code>, <code>-totp on</code>, <code>-idle-minutes 15</code>, <code>-lock-on-end on</code>, <code>-sound off</code>, <code>-unattended-admin off</code>.</span></p>
           <div id="smRow" class="svc-mode" hidden>
             <h3>Service mode</h3>
             <p id="smText" class="note"></p>
@@ -220,8 +227,8 @@
           </div>
           <div id="exitRow" class="svc-mode" hidden>
             <h3>Exit MyDesk</h3>
-            <p class="note">Closing the window keeps MyDesk running, so this PC can still be reached. Exit completely to stop that: nobody can connect, trusted devices neither, until someone opens MyDesk on this PC again.</p>
-            <button id="exitBtn" type="button" class="btn danger">Exit completely</button>
+            <p class="note">Closing the window keeps MyDesk running, so this PC can still be reached. Exit to stop that: nobody can connect, trusted devices neither, until MyDesk is opened on this PC again.</p>
+            <button id="exitBtn" type="button" class="btn danger">Exit MyDesk</button>
           </div>
           <p id="hsErr" class="err" role="alert"></p>
 
@@ -340,11 +347,12 @@
 </dialog>
 
 <!-- ============ Incoming request (host only, above everything) ============ -->
-<div id="reqModal" class="overlay" role="dialog" aria-modal="true" aria-labelledby="reqTitle" aria-describedby="reqSub" hidden>
+<div id="reqModal" class="overlay" role="dialog" aria-modal="true" aria-labelledby="reqTitle" aria-describedby="reqSub reqWarn" hidden>
   <div class="modal req">
     <h2 id="reqTitle">Connection request</h2>
     <p id="reqWho" class="req-who"></p>
     <p id="reqSub" class="note"></p>
+    <p id="reqWarn" class="note">Only allow someone you know. A bank or Microsoft never asks for this.</p>
     <p id="reqDev" class="req-dev" hidden></p>
     <div id="reqTrustRow" class="req-trust" hidden>
       <label class="lbl" for="reqTrust">Let this device in later without asking</label>
@@ -441,6 +449,7 @@
     <span class="spin" aria-hidden="true"></span><span id="reconnTxt">Connection lost. Reconnecting…</span>
     <button id="reconnCancel" type="button" class="btn">Cancel</button>
   </div>
+  <div id="adminBar" hidden><span id="adminTxt" role="status"></span><button id="adminAsk" type="button" class="btn">Ask to allow</button></div>
   <div id="armed" hidden><span id="armedTxt" role="status"></span><button id="armedOff" type="button" class="btn">Cancel</button></div>
   <button id="fab" type="button" aria-label="Open toolbar"><span></span><span></span><span></span><i id="fabDot" hidden></i></button>
 
@@ -456,7 +465,7 @@
 
     <section id="p-input" class="panel" hidden>
       <div class="choices" id="inputRow" role="group" aria-label="Input"></div>
-      <p class="note">In both: tap with two fingers for a right-click, slide two fingers to scroll, pinch to zoom, tap with three fingers for the keyboard.</p>
+      <p class="note">In both: tap with two fingers for a right-click, slide two fingers to scroll, pinch to zoom, tap with three fingers for the keyboard. Zoomed in with Touch, slide one finger to move the picture.</p>
     </section>
 
     <section id="p-rotate" class="panel" hidden>
@@ -474,7 +483,7 @@
         <input id="fineOn" type="checkbox" role="switch">
         <span class="switch" aria-hidden="true"></span>
       </label>
-      <p class="note">Remembered on this device.</p>
+      <p class="note">Quality is remembered for each device you connect to.</p>
     </section>
 
     <section id="p-monitor" class="panel" hidden>
@@ -482,12 +491,15 @@
     </section>
 
     <section id="p-keys" class="panel" hidden>
+      <div class="row" id="phoneRow" hidden></div>
       <div class="row" id="modRow"></div>
       <div class="row" id="keyRow1"></div>
       <div class="row" id="keyRow2"></div>
-      <div class="row"><button type="button" id="fnToggle" class="btn small" aria-expanded="false">F1 to F12</button></div>
+      <div class="row" id="fnLine"><button type="button" id="fnToggle" class="btn small" aria-expanded="false">F1 to F12</button></div>
       <div class="row" id="fnRow" hidden></div>
       <div class="row" id="shortRow"></div>
+      <div class="row" id="adminRow" hidden><button type="button" id="adminKey" class="btn small">Ask for administrator access</button></div>
+      <p id="shortcutNote" class="note">MyDesk’s own keys, with Ctrl+Alt+Shift held: arrows for the next or previous monitor, S sound, P save a picture of that screen, I view only, F11 full screen. They are not sent to the other device.</p>
     </section>
 
     <section id="p-draw" class="panel" hidden>
@@ -549,10 +561,12 @@
         <button type="button" id="filesUpload" class="btn small primary">Upload</button>
         <input type="file" id="fileInput" multiple hidden>
       </div>
-      <div id="xfers" class="xfers"></div>
       <div id="fileList" class="filelist"></div>
     </section>
   </div>
+
+  <div id="xfers" class="xfers"></div>
+  <p id="xferSay" class="offscreen" role="status"></p>
 
   <textarea id="kbd" aria-hidden="true" tabindex="-1" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
 </div>

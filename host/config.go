@@ -38,6 +38,7 @@ type Config struct {
 	Brokers     []string     `json:"brokers,omitempty"`
 	STUNServers []string     `json:"stun_servers,omitempty"`
 	TURNServers []turnServer `json:"turn_servers,omitempty"`
+	NoPortMap   bool         `json:"no_port_map,omitempty"` // never ask the router for a port (portmap.go)
 
 	// trusted devices (trust.go, PROTOCOL_V2 B3b). Never mutated in place.
 	TrustOff          bool            `json:"trust_off,omitempty"`           // "Allow trusted devices" switched off (default on)
@@ -50,6 +51,8 @@ type Config struct {
 	TOTPDP    []byte `json:"totp_dpapi,omitempty"`   // two-step codes (totp.go), DPAPI-encrypted; only on disk
 	IdleMin   int    `json:"idle_minutes,omitempty"` // end a session after this long without activity (0 = never)
 	LockOnEnd bool   `json:"lock_on_end,omitempty"`  // lock the PC when a remote session ends
+
+	NoUnattendedAdmin bool `json:"no_unattended_admin,omitempty"` // no administrator access for the password and trusted devices
 
 	NoAudio bool `json:"no_audio,omitempty"` // "Send this PC's sound" switched off (default on); audio.go
 

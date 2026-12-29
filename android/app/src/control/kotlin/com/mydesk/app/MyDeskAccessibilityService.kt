@@ -13,11 +13,13 @@ import android.os.Looper
 import android.os.SystemClock
 import android.os.Bundle
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.mydesk.core.DrawBoard
 import com.mydesk.core.InputSink
+import com.mydesk.core.OwedScroll
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -144,6 +146,11 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
     private var inFlight = false
     private var stroke: StrokeDescription? = null
 
+    // Android runs one gesture at a time and ends it when the next one starts
+    private val owed = OwedScroll()
+    private var playing: Any? = null // the tap or swipe that runs now
+    private var playingAt = 0L
+
     override fun available(): Boolean = MyDeskAccessibilityService.instance != null
 
     override fun canDraw(): Boolean = available()
@@ -168,9 +175,10 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
         val py = sy(y)
         synchronized(lock) {
             posX = px; posY = py
+            if (action != "move") owed.clear()
             when (action) {
                 "click" -> tap(s, px, py, 50)
-                "dblclick" -> { tap(s, px, py, 40); main.postDelayed({ svc()?.let { tap(it, px, py, 40) } }, 150) }
+                "dblclick" -> { tap(s, px, py, 40); main.postDelayed({ synchronized(lock) { if (!pressed) svc()?.let { tap(it, px, py, 40) } } }, 150) }
                 "rightclick" -> tap(s, px, py, 700) // long press
                 "down" -> {
                     resetDrag()
@@ -210,8 +218,24 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
     }
 
     private fun tap(s: MyDeskAccessibilityService, x: Float, y: Float, dur: Long) {
-        val p = Path().apply { moveTo(x, y) }
-        s.dispatchGesture(GestureDescription.Builder().addStroke(StrokeDescription(p, 0, dur)).build(), null, null)
+        play(s, Path().apply { moveTo(x, y) }, dur)
+    }
+
+    /** A gesture in one piece, then the scrolling that waited for its end; caller holds [lock]. */
+    private fun play(s: MyDeskAccessibilityService, path: Path, dur: Long) {
+        val cb = object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(g: GestureDescription?) = over()
+            override fun onCancelled(g: GestureDescription?) = over()
+            private fun over() = synchronized(lock) {
+                if (playing === this) {
+                    playing = null
+                    svc()?.let { swipe(it) }
+                }
+            }
+        }
+        playing = cb
+        playingAt = SystemClock.uptimeMillis()
+        if (!s.dispatchGesture(GestureDescription.Builder().addStroke(StrokeDescription(path, 0, dur)).build(), cb, null)) playing = null
     }
 
     /** Dispatch the next continued stroke segment; caller holds [lock]. */
@@ -235,12 +259,13 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
         val ok = s.dispatchGesture(GestureDescription.Builder().addStroke(st).build(), object : android.accessibilityservice.AccessibilityService.GestureResultCallback() {
             override fun onCompleted(g: GestureDescription?) {
                 synchronized(lock) {
+                    if (stroke !== st) return // the next drag has begun, and this is not its end
                     inFlight = false
                     if (ending) { dragging = false; upRequested = false; stroke = null } else svc()?.let { pump(it, first = false) }
                 }
             }
             override fun onCancelled(g: GestureDescription?) {
-                synchronized(lock) { resetDrag() }
+                synchronized(lock) { if (stroke === st) resetDrag() }
             }
         }, null)
         if (!ok) resetDrag()
@@ -251,25 +276,31 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
 
     override fun scroll(dx: Float, dy: Float) {
         val s = svc() ?: return
+        synchronized(lock) {
+            if (pressed || inFlight) return
+            owed.add(dx, dy, cap.realW.toFloat(), cap.realH.toFloat())
+            swipe(s)
+        }
+    }
+
+    /** Scrolls all that is owed in one swipe, once nothing else runs; caller holds [lock]. */
+    private fun swipe(s: MyDeskAccessibilityService) {
+        if (pressed || inFlight || (playing != null && SystemClock.uptimeMillis() - playingAt < STUCK_MS)) return
+        val (vx, vy) = owed.take(3f * ViewConfiguration.get(s).scaledTouchSlop) ?: return
         val w = cap.realW.toFloat()
         val h = cap.realH.toFloat()
-        val cx = (if (posX >= 0) posX else w / 2).coerceIn(w * 0.1f, w * 0.9f)
-        val cy = (if (posY >= 0) posY else h / 2).coerceIn(h * 0.15f, h * 0.85f)
+        // at the pointer, but whole and away from the edges, where Android takes a swipe for Back or Home
+        val cx = (if (posX >= 0) posX else w / 2).coerceIn(w * 0.1f + abs(vx) / 2, w * 0.9f - abs(vx) / 2)
+        val cy = (if (posY >= 0) posY else h / 2).coerceIn(h * 0.1f + abs(vy) / 2, h * 0.9f - abs(vy) / 2)
         // positive dy = content scrolls down = finger moves up
-        val vy = (dy * h * 0.12f).coerceIn(-h * 0.6f, h * 0.6f)
-        val vx = (dx * w * 0.12f).coerceIn(-w * 0.6f, w * 0.6f)
-        if (vx == 0f && vy == 0f) return
-        val p = Path().apply {
-            moveTo((cx + vx / 2).coerceIn(1f, w - 1), (cy + vy / 2).coerceIn(1f, h - 1))
-            lineTo((cx - vx / 2).coerceIn(1f, w - 1), (cy - vy / 2).coerceIn(1f, h - 1))
-        }
-        s.dispatchGesture(GestureDescription.Builder().addStroke(StrokeDescription(p, 0, 220)).build(), null, null)
+        play(s, Path().apply { moveTo(cx + vx / 2, cy + vy / 2); lineTo(cx - vx / 2, cy - vy / 2) }, 220)
     }
 
     // ------------------------------------------------------------------ keyboard
 
     private fun focusedEditable(s: AccessibilityService): AccessibilityNodeInfo? =
-        s.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+        s.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?.takeIf { it.refresh() && it.isEditable } // the text as it is now: several edits can come at once
 
     private class Edit(val node: AccessibilityNodeInfo, val text: String, val start: Int, val end: Int)
 
@@ -283,14 +314,27 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
         return Edit(n, cur, st.coerceIn(0, cur.length), en.coerceIn(0, cur.length))
     }
 
+    private fun select(n: AccessibilityNodeInfo, start: Int, end: Int) {
+        n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+        })
+    }
+
     private fun setText(n: AccessibilityNodeInfo, text: String, caret: Int) {
         val b = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
         n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
-        val sel = Bundle().apply {
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, caret)
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, caret)
+        select(n, caret, caret)
+    }
+
+    override fun edit(k: String) {
+        val e = edit(svc() ?: return) ?: return
+        when (k) {
+            "a" -> select(e.node, 0, e.text.length)
+            "c" -> e.node.performAction(AccessibilityNodeInfo.ACTION_COPY)
+            "x" -> e.node.performAction(AccessibilityNodeInfo.ACTION_CUT)
+            "v" -> e.node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         }
-        n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
     }
 
     override fun text(s: String) {
@@ -318,11 +362,7 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
     private fun moveCaret(svc: AccessibilityService, delta: Int) {
         val e = edit(svc) ?: return
         val np = (e.end + delta).coerceIn(0, e.text.length)
-        val sel = Bundle().apply {
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, np)
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, np)
-        }
-        e.node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
+        select(e.node, np, np)
     }
 
     private fun enter(svc: AccessibilityService) {
@@ -338,6 +378,7 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
         when (name) {
             "Back", "Escape" -> s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
             "Home", "Meta", "OS", "Super" -> s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            "MoveHome" -> focusedEditable(s)?.let { select(it, 0, 0) } ?: key("Home")
             "Recents", "AppSwitch" -> s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
             "Notifications" -> s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
             "QuickSettings" -> s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
@@ -358,5 +399,8 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
         }
     }
 
-    companion object { private const val SLOP = 16f }
+    companion object {
+        private const val SLOP = 16f
+        private const val STUCK_MS = 2000L // longer than any gesture: a service that was switched off never says that one ended
+    }
 }

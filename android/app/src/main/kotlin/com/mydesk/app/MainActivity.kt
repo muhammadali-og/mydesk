@@ -4,7 +4,6 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.NotificationManager
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -12,6 +11,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Point
+import android.graphics.Rect
 import android.media.AudioManager
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
@@ -24,6 +27,7 @@ import android.util.Base64
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -35,19 +39,25 @@ import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import androidx.webkit.WebViewAssetLoader
 import com.mydesk.core.MyDeskHost
 import org.json.JSONObject
+import kotlin.math.ceil
 
 class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private var chooserCb: ValueCallback<Array<Uri>>? = null
     private var pushPending = false
+    private var rendererGone = false
+    private var viewing: String? = null // the device the page has a session with (main thread only)
+    @Volatile private var corners = "[0,0,0,0]"
 
     /** True while the system capture prompt is open (main thread only); a second prompt would orphan the first answer. */
     private var askingCapture = false
@@ -91,7 +101,9 @@ class MainActivity : AppCompatActivity() {
     private val chooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val cb = chooserCb
         chooserCb = null
-        cb?.onReceiveValue(android.webkit.WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+        // several files come in clipData, which parseResult ignores
+        val several = r.data?.clipData?.takeIf { r.resultCode == Activity.RESULT_OK }?.let { c -> (0 until c.itemCount).mapNotNull { c.getItemAt(it).uri } }
+        cb?.onReceiveValue(several?.takeIf { it.isNotEmpty() }?.toTypedArray() ?: WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
     }
 
     private val listener: (String) -> Unit = { t ->
@@ -105,7 +117,8 @@ class MainActivity : AppCompatActivity() {
         volumeControlStream = AudioManager.STREAM_MUSIC // the volume keys set the sound of the remote device, also while it is silent
         val root = FrameLayout(this)
         web = WebView(this)
-        web.setBackgroundColor(0xFF03091B.toInt())
+        web.setBackgroundColor(PAGE_BG)
+        web.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> readCorners() }
         root.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
@@ -128,7 +141,18 @@ class MainActivity : AppCompatActivity() {
         web.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED // a reload ends the session that turned the screen
+                setSession(null)
                 AppCore.io.execute { downloads.dropAll() }
+            }
+
+            /** Android ended the page's process, mostly to get memory back while another app is in front. Not handled, it ends MyDesk and with it the sharing. */
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                android.util.Log.w("MyDesk", "the page's process ended, crashed: ${detail.didCrash()}")
+                setSession(null)
+                (view.parent as? ViewGroup)?.removeView(view)
+                view.destroy()
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) recreate() else rendererGone = true // not now, memory is short
+                return true
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
@@ -179,7 +203,8 @@ class MainActivity : AppCompatActivity() {
             override fun onShowFileChooser(w: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
                 chooserCb?.onReceiveValue(null)
                 chooserCb = cb
-                return try { chooser.launch(p.createIntent()); true } catch (_: Exception) { chooserCb = null; false }
+                val i = p.createIntent().putExtra(Intent.EXTRA_ALLOW_MULTIPLE, p.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                return try { chooser.launch(i); true } catch (_: Exception) { chooserCb = null; false }
             }
         }
         web.addJavascriptInterface(Bridge(), "MyDeskAndroid")
@@ -215,17 +240,21 @@ class MainActivity : AppCompatActivity() {
     private fun isAssetOrigin(u: Uri) = u.scheme == "https" && u.host == WebViewAssetLoader.DEFAULT_DOMAIN && u.port == -1
 
     private fun handleIntent(i: Intent?) {
-        if (i == null) return
+        if (i == null || rendererGone) return // the activity that replaces this one gets it too
         val trusted = i.getStringExtra(EXTRA_RESUME_TOKEN) == AppCore.resumeToken
         i.removeExtra(EXTRA_RESUME_TOKEN)
         if (trusted && i.getBooleanExtra(EXTRA_RESUME_CAPTURE, false)) {
             i.removeExtra(EXTRA_RESUME_CAPTURE)
-            web.post { requestCapture() }
+            window.decorView.post { requestCapture() }
         }
     }
 
     override fun onStart() {
         super.onStart()
+        if (rendererGone) {
+            recreate()
+            return
+        }
         // The capture ended (Android 15 does that when the phone locks) and the owner opens the app: ask once.
         if (AppCore.hostingEnabled && AppCore.captureMode == AppCore.MODE_ALWAYS && !AppCore.captureDeclined) {
             if (askingSound) captureAfterSound = true else requestCapture()
@@ -237,6 +266,8 @@ class MainActivity : AppCompatActivity() {
         AppCore.activityResumed = true
         AppCore.listeners.add(listener)
         web.onResume()
+        startViewService()
+        NotificationManagerCompat.from(this).cancel(AppCore.CHAT_NOTIF_ID)
         // Sharing was left on but the service isn't running (app updated, or killed by the system): bring it back.
         if (AppCore.hostingEnabled && !HostService.running) setHosting(true)
         Updater.onResume(this)
@@ -249,13 +280,56 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        web.settings.textZoom = (newConfig.fontScale * 100).toInt() // a WebView reads it only when it is made
+        web.post { readCorners() } // another display of a foldable, or the other half of the screen, in the same size
+    }
+
     override fun onDestroy() {
+        setSession(null)
         AppCore.listeners.remove(listener)
         web.removeJavascriptInterface("MyDeskAndroid")
         AppCore.io.execute { downloads.dropAll() }
         (web.parent as? ViewGroup)?.removeView(web)
         web.destroy()
         super.onDestroy()
+    }
+
+    /** How far the round corners of the glass reach into the page from each side, in its px: not at all where a bar, the cutout or another app lies between. */
+    private fun readCorners() {
+        val display = web.display ?: return
+        val b = if (Build.VERSION.SDK_INT >= 30) windowManager.maximumWindowMetrics.bounds
+            else @Suppress("DEPRECATION") Point().also { display.getRealSize(it) }.let { Rect(0, 0, it.x, it.y) }
+        val density = resources.displayMetrics.density
+        val r = if (Build.VERSION.SDK_INT >= 31) (0..3).maxOf { display.getRoundedCorner(it)?.radius ?: 0 }
+            else @SuppressLint("DiscouragedApi") resources.getIdentifier("rounded_corner_radius", "dimen", "android") // many makers fill it in, none has to
+                .let { if (it != 0) resources.getDimensionPixelSize(it) else 0 }
+                .let { if (it == 0 && maxOf(b.width(), b.height()) >= 1.9 * minOf(b.width(), b.height())) (36 * density).toInt() else it }
+        val at = IntArray(2).also { web.getLocationOnScreen(it) }
+        val s = listOf(at[0] - b.left, at[1] - b.top, b.right - at[0] - web.width, b.bottom - at[1] - web.height)
+            .joinToString(",", "[", "]") { ceil((r - maxOf(0, it)).coerceAtLeast(0) / density).toInt().toString() }
+        if (s == corners) return
+        corners = s
+        web.evaluateJavascript("window.dispatchEvent(new Event('resize'))", null)
+    }
+
+    /** The page shows the device called [name], or none any more. */
+    private fun setSession(name: String?) {
+        viewing = name
+        if (name != null) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            startViewService()
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            stopService(Intent(this, ViewService::class.java))
+        }
+    }
+
+    private fun startViewService() {
+        val name = viewing ?: return
+        try { startService(Intent(this, ViewService::class.java).putExtra(ViewService.EXTRA_NAME, name)) }
+        catch (e: IllegalStateException) { android.util.Log.w("MyDesk", "view service: ${e.message}") } // in the background: onResume starts it
     }
 
     private fun schedulePush() {
@@ -321,7 +395,7 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    private fun openPage(i: Intent) = runOnUiThread { try { startActivity(i) } catch (_: ActivityNotFoundException) {} }
+    private fun openPage(i: Intent) = runOnUiThread { try { startActivity(i) } catch (_: Exception) {} }
 
     private fun batteryExempt(): Boolean =
         getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
@@ -339,6 +413,7 @@ class MainActivity : AppCompatActivity() {
                     .put("controllable", CONTROLLABLE)
                     .put("hosting", AppCore.hostingEnabled && HostService.running)
                     .put("batteryExempt", batteryExempt())
+                    .put("notifications", AppCore.requestsShown())
                     .put("captureMode", AppCore.captureMode),
             )
             Updater.addTo(st)
@@ -346,6 +421,10 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             err(e.message ?: "state unavailable")
         }
+
+        /** [left, top, right, bottom]. The page asks on every layout, hence no call(). */
+        @JavascriptInterface
+        fun corners(): String = corners
 
         @JavascriptInterface
         fun getChat(since: Double): String = try {
@@ -451,6 +530,10 @@ class MainActivity : AppCompatActivity() {
                     openPage(AppCore.controlSettings())
                     ok()
                 }
+                "openNotificationSettings" -> {
+                    openPage(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                    ok()
+                }
                 "setUpdateCheck" -> { Updater.setAuto(a.getBoolean("on")); ok() }
                 "checkUpdate" -> { AppCore.io.execute { Updater.check() }; """{"started":true}""" }
                 "openUpdate" -> {
@@ -484,6 +567,11 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { applyImmersive(on) }
                     ok()
                 }
+                "setSession" -> {
+                    val name = if (a.getBoolean("on")) a.optString("name").take(64) else null
+                    runOnUiThread { setSession(name) }
+                    ok()
+                }
                 "setOrientation" -> {
                     val o = when (a.optString("mode")) {
                         "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE // both ways round, also with auto-rotate off
@@ -508,7 +596,7 @@ class MainActivity : AppCompatActivity() {
                         try {
                             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
                         } catch (_: Exception) {
-                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            openPage(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                         }
                     }
                     ok()
@@ -523,11 +611,10 @@ class MainActivity : AppCompatActivity() {
         if (on) {
             c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             c.hide(WindowInsetsCompat.Type.systemBars())
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            c.show(WindowInsetsCompat.Type.systemBars())
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
+        } else c.show(WindowInsetsCompat.Type.systemBars())
+        val bg = if (on) Color.BLACK else PAGE_BG // beside the cutout, as around the picture
+        web.setBackgroundColor(bg)
+        (web.parent as? ViewGroup)?.setBackgroundColor(bg)
     }
 
     private fun setHosting(on: Boolean) {
@@ -546,6 +633,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val PAGE_BG = 0xFF03091B.toInt() // page_bg
         const val EXTRA_RESUME_CAPTURE = "resume_capture"
         const val EXTRA_RESUME_TOKEN = "resume_token"
     }

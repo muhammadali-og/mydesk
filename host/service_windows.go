@@ -8,9 +8,9 @@ package main
 //	mydesk.exe -service install    copy to Program Files, register, start
 //	mydesk.exe -service uninstall  stop and remove (settings are kept)
 //	mydesk.exe -service run        what the service control manager starts
-//	mydesk.exe -service start      start it again after "Exit completely"
+//	mydesk.exe -service start      start it again after Exit
 //
-// "Exit completely" (serviceexit_windows.go) makes the service stop itself and
+// Exit (serviceexit_windows.go) makes the service stop itself and
 // not start with Windows any more, until a person opens MyDesk on this PC.
 //
 // The service (LocalSystem, session 0) owns the device identity, the server
@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -63,17 +64,17 @@ const (
 var errSessionChanged = errors.New("console session changed")
 
 // serviceCommand handles `-service install|uninstall|run|start`.
-func serviceCommand(cmd, importFrom string) error {
-	if importFrom != "" && cmd != "install" {
-		return errors.New("-import-from goes with -service install")
+func serviceCommand(cmd, importFrom, keepID string) error {
+	if (importFrom != "" || keepID != "") && cmd != "install" {
+		return errors.New("-import-from and -keep-id go with -service install")
 	}
 	switch cmd {
 	case "install":
-		return installService(importFrom)
+		return installService(importFrom, keepID)
 	case "uninstall":
 		return uninstallService()
 	case "start":
-		return turnServiceOn()
+		return turnServiceOn(true)
 	case "run":
 		isSvc, err := svc.IsWindowsService()
 		if err != nil {
@@ -208,6 +209,13 @@ func (svcHandler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 			switch c.Cmd {
 			case svc.Interrogate:
 				status <- c.CurrentStatus
+			case svcManual:
+				if time.Now().Unix() < comeBack.Load() {
+					continue
+				}
+				_ = setServiceStart(windows.SERVICE_AUTO_START, windows.SERVICE_DEMAND_START)
+			case svcAuto:
+				_ = setServiceStart(windows.SERVICE_DEMAND_START, windows.SERVICE_AUTO_START)
 			case svcExit, svc.Stop, svc.Shutdown:
 				if c.Cmd == svcExit && setServiceStart(windows.SERVICE_AUTO_START, windows.SERVICE_DEMAND_START) != nil {
 					continue // it would be back after a restart: keep running, the window reports it
@@ -268,7 +276,7 @@ func hostService(ctx context.Context, dir string, logger *log.Logger) error {
 	srv := newServer(auth, options{}, logger)
 	srv.ident = ident
 	srv.p2pID = deriveID(ident.spki)
-	srv.managed = true
+	srv.managed, srv.adminPC = true, true
 	link := newSvcLink(srv, sendSAS)
 	link.power = powerPC
 	srv.forwardSession = link.forward
@@ -440,6 +448,9 @@ func spawnHelper(session uint32, pipeName string) (windows.Handle, uint32, error
 
 // ---------- restart, shut down, sign out ----------
 
+// comeBack: until this time (Unix seconds) the service stays set to start with Windows.
+var comeBack atomic.Int64
+
 // powerPC restarts or shuts down Windows after a short notice, or signs the
 // user out. Open apps are closed even
 // with unsaved work: the point is to recover a stuck PC from far away. The
@@ -470,6 +481,12 @@ func powerPC(kind string) error {
 	doing := "restarting"
 	if kind == "shutdown" {
 		doing = "shutting down"
+	}
+	if kind == "restart" { // the viewer waits for it, whatever Start with Windows says; the window sets it back later
+		comeBack.Store(time.Now().Add(2 * time.Minute).Unix())
+		if err := setServiceStart(windows.SERVICE_DEMAND_START, windows.SERVICE_AUTO_START); err != nil {
+			return fmt.Errorf("MyDesk would not come back after the restart: %w", err)
+		}
 	}
 	msg := windows.StringToUTF16Ptr("MyDesk: a remote session is " + doing + " this PC.")
 	return windows.InitiateSystemShutdownEx(nil, msg, 5, true, kind == "restart", reasonPlanned)
@@ -558,8 +575,9 @@ func installDir() (string, error) {
 // installService installs or updates the service. importFrom is the desktop
 // app's settings folder to take the ID from (Settings → service mode passes
 // it: the elevated process may run as another account, whose own folder
-// holds a different ID); "" = the current account's.
-func installService(importFrom string) error {
+// holds a different ID); "" = the current account's. With a keepID nothing
+// is changed unless the service will have that ID.
+func installService(importFrom, keepID string) error {
 	if !isElevated() {
 		return errors.New("run this from an elevated (Run as administrator) prompt")
 	}
@@ -572,6 +590,15 @@ func installService(importFrom string) error {
 		return err
 	}
 	target := filepath.Join(idir, "mydesk.exe")
+	if keepID != "" {
+		dir, err := machineConfigDir()
+		if err != nil {
+			return err
+		}
+		if err := checkKeepsID(dir, importFrom, keepID); err != nil {
+			return err
+		}
+	}
 
 	m, err := mgr.Connect()
 	if err != nil {
@@ -591,6 +618,9 @@ func installService(importFrom string) error {
 	}
 	if !strings.EqualFold(filepath.Clean(self), filepath.Clean(target)) {
 		if err := copyExe(self, target); err != nil {
+			if existing != nil {
+				_ = existing.Start() // the old version goes on
+			}
 			return fmt.Errorf("copy program: %w", err)
 		}
 	}
@@ -637,7 +667,7 @@ func installService(importFrom string) error {
 	}
 	_ = s.SetRecoveryActionsOnNonCrashFailures(true)
 	if err := allowUsersToStart(s.Handle); err != nil {
-		fmt.Println("  warning: opening MyDesk after \"Exit completely\" will need an administrator:", err)
+		fmt.Println("  warning: opening MyDesk after Exit will need an administrator:", err)
 	}
 	if err := enableSoftwareSAS(); err != nil {
 		fmt.Println("  warning: could not allow Ctrl+Alt+Del for services:", err)
@@ -680,14 +710,61 @@ func copyExe(src, dst string) error {
 	if err := os.WriteFile(tmp, data, 0o755); err != nil {
 		return err
 	}
-	if _, err := os.Stat(dst); err == nil {
-		os.Remove(dst + ".old")
-		if err := os.Rename(dst, dst+".old"); err != nil {
+	removeOldExes(dst)
+	old := dst + ".old"
+	for i := 2; i < 100 && fileExists(old); i++ { // a window of the version before still runs from it
+		old = fmt.Sprintf("%s.old%d", dst, i)
+	}
+	if fileExists(dst) {
+		if err := os.Rename(dst, old); err != nil {
 			os.Remove(tmp)
 			return err
 		}
 	}
-	return os.Rename(tmp, dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Rename(old, dst)
+		return err
+	}
+	return nil
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// removeOldExes deletes what copyExe renamed, except what still runs.
+func removeOldExes(exe string) {
+	old, _ := filepath.Glob(exe + ".old*")
+	for _, p := range old {
+		os.Remove(p)
+	}
+}
+
+// checkKeepsID: the service would have the ID keepID, from its own settings if
+// it has been here before, else from those in from. Only reads.
+func checkKeepsID(dir, from, keepID string) error {
+	if _, err := os.Stat(filepath.Join(dir, "config.json")); errors.Is(err, os.ErrNotExist) {
+		dir = from
+	}
+	if !filepath.IsAbs(dir) {
+		return errors.New("-keep-id needs -import-from with a full path")
+	}
+	c, err := loadConfig(dir)
+	if err != nil {
+		return err
+	}
+	if c.NoInteractive { // settings of an earlier time as a service
+		return errors.New("the service would let nobody ask to connect")
+	}
+	if ok, err := c.identityKeyReady(); !ok {
+		return fmt.Errorf("no usable device key in %s: %v", dir, err)
+	}
+	ident, err := identityFromPKCS8(c.IdentityKey)
+	if err != nil {
+		return err
+	}
+	if deriveID(ident.spki) != keepID {
+		return errors.New("the service would have another MyDesk ID")
+	}
+	return nil
 }
 
 // importUserConfig copies the desktop app's settings (identity, name,
@@ -782,7 +859,7 @@ func uninstallService() error {
 	fmt.Println("MyDesk service removed.")
 	if idir, err := installDir(); err == nil {
 		exe := filepath.Join(idir, "mydesk.exe")
-		os.Remove(exe + ".old")
+		removeOldExes(exe)
 		if self, _ := os.Executable(); strings.EqualFold(filepath.Clean(self), filepath.Clean(exe)) {
 			fmt.Println("  Delete", idir, "after this program exits.")
 		} else if err := os.Remove(exe); err == nil {

@@ -38,6 +38,8 @@ var (
 	pTrDestroyIcon       = user32TR.NewProc("DestroyIcon")
 	pTrShellNotifyIcon   = shell32TR.NewProc("Shell_NotifyIconW")
 	pTrExtractIconEx     = shell32TR.NewProc("ExtractIconExW")
+	pTrSetTimer          = user32TR.NewProc("SetTimer")
+	pTrKillTimer         = user32TR.NewProc("KillTimer")
 	pTrGetModuleHandle   = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW")
 )
 
@@ -48,6 +50,8 @@ const (
 	wmLButtonUp   = 0x0202
 	wmRButtonUp   = 0x0205
 	wmContextMenu = 0x007B
+	wmClose       = 0x0010
+	wmTimer       = 0x0113
 	wmTrayIcon    = 0x8000 + 1 // WM_APP+1, callback of the notify icon
 	wmTrayBalloon = 0x8000 + 2
 	wmTrayClose   = 0x8000 + 3
@@ -67,7 +71,10 @@ const (
 
 	idiApplication = 32512
 
-	trayOpen, trayCopyID, trayAutostart, trayQuit, trayExit = 1, 2, 3, 4, 5
+	wsExToolWindow, wsPopup = 0x80, 0x80000000
+	trayRetryTimer          = 1
+
+	trayOpen, trayCopyID, trayAutostart, trayExit = 1, 2, 3, 4
 )
 
 type notifyIconData struct {
@@ -113,12 +120,10 @@ type trayMsg struct {
 }
 
 type trayConfig struct {
-	Tooltip   string
-	ID        string // shown/copied, e.g. "1 234 567 890"
-	Open      func()
-	Quit      func()
-	QuitLabel func() string // menu text of Quit (default "Quit")
-	Exit      func()        // service mode: also stop the service; nil = no such item
+	Tooltip string
+	ID      string // shown/copied, e.g. "1 234 567 890"
+	Open    func()
+	Exit    func() // ends MyDesk, the service too; nil: a notification-only icon without a menu
 	// "Start with Windows" toggle; Get reports the current state
 	AutostartGet func() bool
 	AutostartSet func(on bool) error
@@ -209,19 +214,17 @@ func (t *tray) loop(ready chan<- bool) {
 		Instance: hInst, ClassName: className,
 	}
 	pTrRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc)))
-	// HWND_MESSAGE (-3) parent: an invisible message-only window
-	hwnd, _, _ := pTrCreateWindowEx.Call(0, uintptr(unsafe.Pointer(className)), 0, 0, 0, 0, 0, 0,
-		^uintptr(2), 0, hInst, 0)
+	// a top-level window that is never shown: a message-only one doesn't hear that Explorer started again (TaskbarCreated)
+	hwnd, _, _ := pTrCreateWindowEx.Call(wsExToolWindow, uintptr(unsafe.Pointer(className)), 0, wsPopup, 0, 0, 0, 0,
+		0, 0, hInst, 0)
 	if hwnd == 0 {
 		ready <- false
 		return
 	}
 	t.hwnd = hwnd
 	t.icon = loadTrayIcon()
-	if !t.add() {
-		pTrDestroyWindow.Call(hwnd)
-		ready <- false
-		return
+	if !t.add() { // right after signing in the taskbar may not be there yet
+		pTrSetTimer.Call(hwnd, trayRetryTimer, 1000, 0)
 	}
 	ready <- true
 
@@ -337,14 +340,7 @@ func (t *tray) showMenu() {
 	}
 	add(asFlags, trayAutostart, "Start with Windows")
 	add(mfSeparator, 0, "")
-	quit := "Quit"
-	if t.cfg.QuitLabel != nil {
-		quit = t.cfg.QuitLabel()
-	}
-	add(mfString, trayQuit, quit)
-	if t.cfg.Exit != nil {
-		add(mfString, trayExit, "Exit completely (nobody can connect)")
-	}
+	add(mfString, trayExit, "Exit MyDesk")
 
 	var pt struct{ X, Y int32 }
 	pTrGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -375,13 +371,9 @@ func (t *tray) command(id int) {
 				t.balloon()
 			}
 		}
-	case trayQuit:
-		if t.cfg.Quit != nil {
-			go t.cfg.Quit() // off the tray thread, which must keep pumping messages
-		}
 	case trayExit:
 		if t.cfg.Exit != nil {
-			go t.cfg.Exit()
+			go t.cfg.Exit() // off the tray thread, which must keep pumping messages
 		}
 	}
 }
@@ -396,6 +388,13 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		taskbarCreatedMsg = uint32(r)
 	}
 	switch uint32(msg) {
+	case wmTimer:
+		if t != nil && t.add() {
+			pTrKillTimer.Call(hwnd, wparam)
+		}
+		return 0
+	case wmClose: // from a program that ends apps politely: it would take only the icon away
+		return 0
 	case wmTrayIcon:
 		switch uint32(lparam) {
 		case wmLButtonUp: // a double click sends this twice; showing the one window again is harmless
@@ -403,7 +402,7 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 				t.cfg.Open()
 			}
 		case wmRButtonUp, wmContextMenu:
-			if t != nil && t.cfg.Quit != nil { // no menu on a notification-only icon
+			if t != nil && t.cfg.Exit != nil { // no menu on a notification-only icon
 				t.showMenu()
 			}
 		case ninBalloonUserClick:
@@ -441,7 +440,9 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	}
 	if taskbarCreatedMsg != 0 && uint32(msg) == taskbarCreatedMsg && t != nil {
-		t.add() // Explorer restarted: put the icon back
+		if t.add() { // Explorer restarted: put the icon back
+			pTrKillTimer.Call(hwnd, trayRetryTimer)
+		}
 		return 0
 	}
 	r, _, _ := pTrDefWindowProc.Call(hwnd, msg, wparam, lparam)

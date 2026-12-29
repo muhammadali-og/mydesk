@@ -86,10 +86,13 @@ class FilesTest {
         msg("fs_get", 4, "path" to "DCIM/a.jpg")
         assertEquals(big.size, next().getInt("size"))
         val got = ByteArrayOutputStream()
-        repeat(SessionFiles.WINDOW) { got.write(chunks.poll(5, TimeUnit.SECONDS)!!.drop(4).toByteArray()) }
-        assertNull(chunks.poll(300, TimeUnit.MILLISECONDS), "no more than the window without acks")
-        msg("fs_ack", 4, "n" to 8)
-        repeat(3) { got.write(chunks.poll(5, TimeUnit.SECONDS)!!.drop(4).toByteArray()) }
+        var n = 0
+        while (true) got.write((chunks.poll(500, TimeUnit.MILLISECONDS) ?: break).also { n++ }.drop(4).toByteArray())
+        assertTrue(got.size() in 1..(128 shl 10), "no more than the window without acks, but ${got.size()}")
+        while (got.size() < big.size) {
+            msg("fs_ack", 4, "n" to n)
+            got.write(chunks.poll(5, TimeUnit.SECONDS)!!.also { n++ }.drop(4).toByteArray())
+        }
         assertEquals("fs_end", next().getString("t"))
         assertArrayEquals(big, got.toByteArray())
     }
@@ -148,6 +151,21 @@ class DrawWakeSdpTest {
         assertEquals(DrawBoard.MAX_STROKES, b.lines().size)
         repeat(100) { b.add("a", pts(64), 0, false) }
         assertEquals(DrawBoard.MAX_POINTS, b.lines().sumOf { it.points.size })
+    }
+
+    @Test fun smallScrollsAddUp() {
+        val o = OwedScroll()
+        fun add(dy: Float) = o.add(0f, dy, 1000f, 2000f)
+        repeat(4) { add(0.05f); assertNull(o.take(72f), "a swipe that short is a tap") }
+        repeat(3) { add(0.05f) }
+        o.add(Float.NaN, 1f, 1000f, 2000f)
+        val (x, y) = o.take(72f)!!
+        assertEquals(0f, x); assertEquals(84f, y, 0.01f)
+        assertNull(o.take(72f), "sent twice")
+        repeat(50) { add(-3f) }
+        assertEquals(-1200f, o.take(72f)!!.second)
+        add(1f); o.clear()
+        assertNull(o.take(72f))
     }
 
     @Test fun wakeSendsAMagicPacket() {

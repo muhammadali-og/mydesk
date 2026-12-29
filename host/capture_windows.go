@@ -81,6 +81,7 @@ type capturer struct {
 	dd         *dupl     // nil: GDI
 	ddWorked   bool      // duplication worked here before: worth retrying after it is lost
 	ddRetry    time.Time // when to try it again
+	ddLost     time.Time // when it was lost and opened again at once
 	current    bool      // pix holds dd's last image and the cursor
 	noCursor   bool
 	gpu        *gpuDev // the encoder takes pictures that stay on this graphics chip; nil: it can't
@@ -182,6 +183,10 @@ func (c *capturer) next(wait time.Duration) (pix []byte, changed bool, err error
 		default: // access lost (mode change, desktop switch...): GDI until it works again
 			c.dd.close()
 			c.dd = nil
+			if now := time.Now(); now.Sub(c.ddLost) > ddRetryGap { // the first time in a while: most often it works again at once
+				c.dd, _ = newDupl(c.mon)
+				c.ddLost = now
+			}
 			c.ddRetry = time.Now().Add(ddRetryGap)
 		}
 	}
@@ -225,10 +230,7 @@ func (c *capturer) pixels() ([]byte, error) {
 	if !c.onGPU {
 		return c.pix, nil
 	}
-	if err := c.dd.put(false, c.dd.pic); err != nil {
-		return nil, err
-	}
-	return c.pix, c.dd.read(c.pix, c.outW, c.outH)
+	return c.pix, c.dd.pixels(c.pix, c.outW, c.outH)
 }
 
 // pointerDrawn: Windows itself has put the pointer into the picture, as it

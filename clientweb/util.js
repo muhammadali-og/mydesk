@@ -25,7 +25,7 @@ export function toast(msg, info) {
   const box = $('toasts');
   const t = el('div', { class: 'toast' + (info ? ' info' : ''), text: String(msg) });
   box.appendChild(t);
-  setTimeout(() => t.remove(), 3500);
+  setTimeout(() => t.remove(), clamp(t.textContent.length * 60, 3500, 9000));   // time to read it
   while (box.children.length > 3) box.firstChild.remove();
 }
 
@@ -52,9 +52,12 @@ export function timeAgo(ts) {
   return Math.floor(s / 86400) + ' d ago';
 }
 
-let saver = null;
-/** The Android app writes into the phone's Downloads itself: a WebView can't download what the page holds. */
-export function setSaver(fn) { saver = fn || null; }
+let saver = null, opener = null;
+/** The Android app writes into the phone's Downloads itself: a WebView can't download what the page holds. open: part by part. */
+export function setSaver(fn, open) { saver = fn || null; opener = open || null; }
+/** { write(bytes), end(), drop() } for a new file in the phone's Downloads; null when only saveBlob can save here. */
+export const openSave = async (name) => (opener ? opener(name) : null);
+export const savesInParts = () => !!opener;
 
 /** Save a file on this device. Returns true when a message about it follows by itself. */
 export function saveBlob(blob, name) {

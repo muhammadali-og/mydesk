@@ -119,7 +119,11 @@ func TestVideoTrackDeliversH264AndKeyRequests(t *testing.T) {
 		t.Skipf("no H.264 encoder: %v", err)
 	}
 	defer enc.Close()
-	viewer, v, got := rtcPair(t, true)
+	peer, _, err := newRTCPeer(webrtc.Configuration{}) // knows the extensions a browser knows
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer, v, got := negotiate(t, peer, true)
 	if v == nil {
 		t.Fatal("no video track although the viewer offered one")
 	}
@@ -150,6 +154,10 @@ func TestVideoTrackDeliversH264AndKeyRequests(t *testing.T) {
 	if tr.Codec().MimeType != webrtc.MimeTypeH264 {
 		t.Fatalf("codec %s", tr.Codec().MimeType)
 	}
+	ext := map[string]uint8{}
+	for _, x := range viewer.GetReceivers()[0].GetParameters().HeaderExtensions {
+		ext[x.URI] = uint8(x.ID)
+	}
 	sawIDR := false
 	var ts0 uint32
 	var t0 time.Time
@@ -160,6 +168,12 @@ func TestVideoTrackDeliversH264AndKeyRequests(t *testing.T) {
 		}
 		if i == 0 {
 			ts0, t0 = pkt.Timestamp, time.Now()
+			if d := pkt.GetExtension(ext[playoutDelayURI]); !slices.Equal(d, playoutDelay) {
+				t.Errorf("playout delay % x (%v)", d, ext)
+			}
+			if d := pkt.GetExtension(ext["http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"]); len(d) != 2 {
+				t.Errorf("the packet number for the bandwidth estimate is % x", d)
+			}
 		}
 		if len(pkt.Payload) == 0 {
 			continue

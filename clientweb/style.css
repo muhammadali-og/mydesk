@@ -368,20 +368,22 @@ dialog.modal::backdrop { background: var(--color-scrim); }
 }
 #banner { text-align: center; pointer-events: none; z-index: 20; }
 /* what the next tap does; taps on the text go through to the picture */
-#armed {
+#armed, #adminBar {
   position: absolute; left: 50%; top: calc(var(--sat) + var(--space-xs)); transform: translateX(-50%); z-index: 23;
   display: flex; align-items: center; min-height: 44px; max-width: calc(100% - 24px); padding-left: var(--space-md);
   background: var(--color-accent); color: var(--color-accent-ink); font-weight: 500; white-space: nowrap; pointer-events: none;
 }
+#adminBar { z-index: 28; width: max-content; max-width: calc(100% - 112px); white-space: normal; }
+#adminTxt { padding: var(--space-xs) var(--space-md) var(--space-xs) 0; }
 #armedTxt { padding-right: var(--space-md); overflow: hidden; text-overflow: ellipsis; }
-#armed .btn { flex: none; pointer-events: auto; border-color: transparent; border-left-color: var(--color-accent-ink); }
-#armed .btn:not(:disabled):hover { background: var(--color-accent-hi); }
-#banner:not([hidden]) ~ #armed { top: calc(var(--sat) + 60px); }
+#armed .btn, #adminBar .btn { flex: none; pointer-events: auto; border-color: transparent; border-left-color: var(--color-accent-ink); }
+#armed .btn:not(:disabled):hover, #adminBar .btn:not(:disabled):hover { background: var(--color-accent-hi); }
+#banner:not([hidden]) ~ #armed, #banner:not([hidden]) ~ #adminBar { top: calc(var(--sat) + 60px); }
 #reconn { display: flex; align-items: center; gap: var(--space-sm); padding-right: var(--space-xs); z-index: 22; }
 #reconn .spin { flex: none; width: 16px; height: 16px; }
 #reconn .btn { flex: none; }
-.badge { position: absolute; left: calc(var(--sal) + var(--space-sm)); top: calc(var(--sat) + var(--space-sm)); z-index: 21; pointer-events: none; padding: var(--space-2xs) var(--space-sm); font-size: var(--text-sm); font-weight: 500; background: var(--color-paper-3); color: var(--color-warn); }
-.badge.rec { left: auto; right: calc(var(--sar) + var(--space-sm)); color: var(--color-danger); }
+.badge { position: absolute; left: calc(max(var(--sal), var(--corner, 0px)) + var(--space-sm)); top: calc(max(var(--sat), var(--corner, 0px)) + var(--space-sm)); z-index: 21; pointer-events: none; padding: var(--space-2xs) var(--space-sm); font-size: var(--text-sm); font-weight: 500; background: var(--color-paper-3); color: var(--color-warn); }
+.badge.rec { left: auto; right: calc(max(var(--sar), var(--corner, 0px)) + var(--space-sm)); color: var(--color-danger); }
 .infoline { position: absolute; z-index: 20; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; display: flex; flex-wrap: wrap; gap: 0 var(--space-md); padding: var(--space-2xs) var(--space-sm); font-size: var(--text-sm); font-variant-numeric: tabular-nums; background: var(--color-paper-3); color: var(--color-ink); }
 .infoline:active { cursor: grabbing; }
 .infoline.bad, .verdict.bad { color: var(--color-warn); }
@@ -399,7 +401,9 @@ dialog.modal::backdrop { background: var(--color-scrim); }
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2xs);
   padding: 0; touch-action: none; cursor: grab; opacity: .9; -webkit-user-select: none; user-select: none;
 }
+#fab.idle { opacity: .35; }
 @media (hover: hover) { #fab:hover { opacity: 1; } }
+#fab:focus-visible { opacity: 1; }
 #fab:active { cursor: grabbing; background: var(--color-rule-2); }
 #fab span { display: block; width: 20px; height: 2px; background: var(--color-ink); }
 #fab i { position: absolute; top: -5px; right: -5px; width: 12px; height: 12px; background: var(--color-danger); }
@@ -434,6 +438,7 @@ dialog.modal::backdrop { background: var(--color-scrim); }
 .tool:active { background: var(--color-rule-2); }
 .tool[aria-pressed="true"] { background: var(--color-accent); color: var(--color-accent-ink); }
 .tool[aria-pressed="true"] svg, .tool[aria-pressed="true"] small { color: var(--color-accent-ink); }
+.tool[aria-disabled="true"] > * { opacity: .55; }
 .tool.warn[aria-pressed="true"] { background: var(--color-danger); }
 .tool .bdg { position: absolute; top: 4px; right: calc(50% - 24px); }
 .side .tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -455,6 +460,7 @@ dialog.modal::backdrop { background: var(--color-scrim); }
 .strip .sheet-title { display: none; }
 .strip #p-keys, .strip #p-keys .row { display: flex; flex-flow: row nowrap; gap: var(--space-2xs); }
 .strip #p-keys .btn { flex: none; min-width: 48px; }
+.strip #shortcutNote { display: none; }
 
 .panel { display: flex; flex-direction: column; gap: var(--space-md); }
 .ease { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-xs); padding: var(--space-sm); background: var(--color-paper-3); }
@@ -513,13 +519,20 @@ textarea { min-height: 96px; padding: var(--space-sm); resize: vertical; -webkit
 .frow.dir .ico { width: 20px; height: 15px; border: 0; background: var(--color-ink-2); }
 .frow .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .frow .sz { flex: 0 0 auto; color: var(--color-muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
-.xfers { display: flex; flex-direction: column; gap: var(--space-xs); }
+/* the cards of running copies, over the picture and the toolbar */
+.xfers {
+  position: absolute; left: 50%; top: calc(var(--sat) + var(--space-sm)); transform: translateX(-50%); z-index: 27;
+  display: flex; flex-direction: column; gap: var(--space-xs); width: 480px; max-width: calc(100% - var(--sal) - var(--sar) - 24px); max-height: 50%; overflow-y: auto;
+}
+#banner:not([hidden]) ~ .xfers, #reconn:not([hidden]) ~ .xfers, #armed:not([hidden]) ~ .xfers { top: calc(var(--sat) + 68px); }
+.side #sheet:not([hidden]) ~ .xfers { left: calc((100% - min(var(--dock-w), 52%)) / 2); max-width: calc(100% - min(var(--dock-w), 52%) - 24px); }
 .xfers:empty { display: none; }
-.xfer { display: flex; gap: var(--space-xs); align-items: center; }
-.prog { position: relative; flex: 1 1 auto; min-width: 0; padding-bottom: var(--space-2xs); }
+.xfer { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-xs) var(--space-sm); align-items: center; padding: var(--space-xs) var(--space-sm); background: var(--color-paper-3); color: var(--color-ink); box-shadow: 0 8px 24px -8px var(--color-shadow); }
+.prog { position: relative; flex: 1 1 200px; min-width: 0; padding-bottom: var(--space-2xs); }
 .prog::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--color-rule-2); }
 .prog .xbar { position: absolute; left: 0; bottom: 0; z-index: 1; width: 0; height: 2px; background: var(--color-accent); }
-.prog .xtxt { display: block; font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.prog .xtxt { display: block; font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.prog .xbar[role=progressbar] + .xtxt { white-space: pre; }   /* a long name must not make the card jump */
 .xfer.ok .xbar { background: var(--color-ok); }
 .xfer.bad .xbar { background: var(--color-danger); }
 

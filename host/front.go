@@ -20,6 +20,7 @@ type frontSession struct {
 	Sid     string `json:"sid"`
 	Name    string `json:"name"`
 	Control bool   `json:"control"` // false: it only watches
+	Admin   bool   `json:"admin"`   // it may also answer Windows' own prompts
 }
 
 // frontState is one line of the stream: sent at the start and on each change.
@@ -39,7 +40,8 @@ func (s *server) frontState() frontState {
 	list := s.listSessions()
 	sort.Slice(list, func(i, j int) bool { return list[i].since.Before(list[j].since) })
 	for _, ss := range list {
-		st.Sessions = append(st.Sessions, frontSession{Sid: ss.sid, Name: ss.info.Name, Control: ss.permissions().Input})
+		p := ss.permissions()
+		st.Sessions = append(st.Sessions, frontSession{Sid: ss.sid, Name: ss.info.Name, Control: p.Input, Admin: p.Admin})
 	}
 	return st
 }
@@ -74,7 +76,7 @@ func (u *localUI) handleFront(w http.ResponseWriter, r *http.Request) {
 
 // handleFrontQuit: the user is closing the front on purpose, so it isn't
 // started again until the next remote session. It answers once the viewers
-// were told: "Exit completely" stops the service next.
+// were told: Exit stops the service next.
 func (u *localUI) handleFrontQuit(w http.ResponseWriter, r *http.Request) {
 	u.frontQuit.Store(true)
 	u.srv.endAllSessions("MyDesk was closed on this PC")

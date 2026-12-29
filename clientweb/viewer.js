@@ -24,6 +24,8 @@ let monitors = [], curMonitor = 0;
 let cfgState = { quality: 0, fps: 0, scale: 0 };
 let presetFor = null;              // videoOn when the quality preset was last sent, null = not yet
 let permInput = true, userViewOnly = false;
+let hostPhone = false;             // it is a phone or tablet: a finger that swipes here is one that swipes there
+export const isPhone = () => hostPhone;
 let hostTouch = false;             // the other device is a phone, or shows no pointer: fingers fit it better
 let noInput = '';                  // it can't be controlled right now: 'off' (its user can switch that on) or 'none' (its app can't)
 const modeKey = () => (hostTouch ? 'modephone' : 'mode');   // what the user chose, if anything, for that kind of device
@@ -32,9 +34,25 @@ export const coarse = () => !!globalThis.matchMedia?.('(pointer: coarse)').match
 const modeFor = () => { const m = LS.get(modeKey(), ''); return m === 'touch' || m === 'trackpad' ? m : coarse() && !hostTouch ? 'trackpad' : 'touch'; };
 let inputMode = modeFor();
 let qualityName = LS.get('quality', 'balanced');
+// What was chosen for this remote device: { quality, sound, stretch, match, monitor }. One without a choice gets the defaults,
+// which are what was set for all of them before 3.7.
+let prefs = {}, prefKey = '';
+export function remember(k, v) { prefs[k] = v; if (prefKey) LS.set(prefKey, JSON.stringify(prefs)); }
+export const remembered = (k, d) => (typeof prefs[k] === typeof d ? prefs[k] : d);
+/** A session with this device begins; after reset(). */
+export function setDevice(id) {
+  prefKey = 'view.' + id;
+  try { prefs = JSON.parse(LS.get(prefKey, '')) || {}; } catch { prefs = {}; }
+  qualityName = remembered('quality', LS.get('quality', 'balanced'));
+  stretch = remembered('stretch', LS.get('stretch', '') === '1');
+  wantMonitor = remembered('monitor', -1);
+  if (wantMonitor < 0) wantMonitor = null;
+  matchNext = remembered('match', false);
+}
+export const forgetDevice = (id) => LS.del('view.' + id);
 const cursor = { x: 0.5, y: 0.5 };
 const view = { z: 1, ox: 0, oy: 0 };
-let base = { w: 0, h: 0, sw: 0, sh: 0 };
+let base = { w: 0, h: 0, sw: 0, sh: 0, box: { x: 0, y: 0, w: 0, h: 0 }, tall: 0 };   // box: where the picture may be now; tall: its height without the on-screen keyboard
 const stats = { frames: 0, bytes: 0, fps: 0, kbs: 0 };
 
 // fps and scale are for JPEG frames; vfps and vscale when the screen comes as a video track: a coarser picture of full
@@ -65,12 +83,15 @@ let paused = false;                // nobody sees the picture: one frame a secon
 export const wanted = (p, video, level, idle, fit = 1) => ({
   quality: p.quality, fps: idle ? 1 : Math.min(video ? p.vfps : p.fps, EASE[level].fps), scale: Math.max(0.25, Math.min(fit, (video && p.vscale || p.scale) * EASE[level].scale)),
 });
-/** Did decoding fall behind between two samples, a second apart, of { got, decoded, dropped, time (seconds spent decoding) }?
- *  Pictures that arrive in a bunch are dropped too: that is the network's doing, so drops count only when decoding fills the time. */
+/** Did decoding fall behind between two samples, a second apart, of { got, decoded, dropped, lost (packets), time (seconds from
+ *  each picture's start to its end, added up) }? Pictures that arrive in a bunch or in part are dropped too: that is the network's
+ *  doing, so drops count only when decoding fills the time. A decoder that works on several at once is slow with each, not too slow. */
 export function fellBehind(a, b) {
+  const lost = b.lost > a.lost;                          // then pictures wait for packets, not for this device
   const got = b.got - a.got, waiting = (s) => s.got - s.decoded - s.dropped, done = b.decoded - a.decoded;
-  const load = done > 0 && b.time >= 0 ? (b.time - a.time) / done * got : 1;
-  return got >= 5 && ((b.dropped - a.dropped >= got * 0.2 && load >= 0.6) || (waiting(b) > 15 && waiting(b) > waiting(a)));
+  const spent = b.time - a.time, each = done > 0 && spent >= 0 ? spent / done : 0;
+  const busy = each ? each * got >= 1 && (spent < 1.2 || each > 0.1) : !lost;
+  return got >= 5 && ((b.dropped - a.dropped >= got * 0.2 && busy) || (!lost && waiting(b) > 15 && waiting(b) > waiting(a)));
 }
 export function checkLag(a, b) {
   if (lag < 0) { lag++; return; }
@@ -153,7 +174,7 @@ function stopWatch() { clearTimeout(videoWatch); videoWatch = 0; hooks.waiting(f
 /** The connection's incoming video track (or null). Called on every connect and resume. */
 export function setVideo(track, receiver, stats) {
   showVideo(false);
-  linkStats = stats || null; seen = null;
+  linkStats = stats || null; seen = ping = null;
   videoRx = track ? receiver || null : null;
   videoBytes = -1; decode = null;
   videoEl.srcObject = track ? new MediaStream([track]) : null;
@@ -163,17 +184,17 @@ export function setVideo(track, receiver, stats) {
 let videoShown = false;
 function showVideo(on) {
   if (on === videoShown) return;
-  if (!on) paintVideo();                             // the last picture stays while the next one is on its way
+  if (!on) paintVideo(false);                        // the last picture stays while the next one is on its way; the pointer goes on over it
   videoShown = on;
   videoEl.classList.toggle('on', on);
 }
 /** Copies the picture to the canvas, for a recording. */
-export function paintVideo() {
+export function paintVideo(withPointer = true) {
   if (!videoShown) return;
   if (Math.abs(videoEl.videoWidth - streamW) <= 1) ctx.drawImage(videoEl, 0, 0);
   else ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);   // the last picture of the old size, until the new one is here
   if (fineTiles.size) ctx.drawImage(fineEl, 0, 0);
-  if (shape && pointer.known) ctx.drawImage(shape.img, cursor.x * streamW - shape.hx, cursor.y * streamH - shape.hy);
+  if (withPointer && shape && pointer.known) ctx.drawImage(shape.img, cursor.x * streamW - shape.hx, cursor.y * streamH - shape.hy);
 }   // a padded (even) size is cropped by the canvas
 let presented = 0;                   // the browser shows more frames than it calls us for
 function drawVideo(now, meta) {
@@ -197,7 +218,7 @@ async function videoKbs() {
   if (!videoRx) return 0;
   let total = 0, s = null;
   const g = gen;
-  try { (await videoRx.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') { rtp = r; total = r.bytesReceived || 0; s = { got: r.framesReceived, decoded: r.framesDecoded, dropped: r.framesDropped, time: r.totalDecodeTime }; } }); } catch { return 0; }
+  try { (await videoRx.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') { rtp = r; total = r.bytesReceived || 0; s = { got: r.framesReceived, decoded: r.framesDecoded, dropped: r.framesDropped, lost: r.packetsLost, time: r.totalDecodeTime }; } }); } catch { return 0; }
   if (g !== gen) return 0;
   if (document.hidden || paused || !videoEl.videoWidth) s = null;   // a page in the background drops frames on purpose
   behind = !!(s && decode && fellBehind(decode, s));
@@ -209,7 +230,10 @@ async function videoKbs() {
 }
 
 // For the Connection panel (info.js): the delay and the path of the connection, and what got lost of the video.
-let linkStats = null, rtp = null, seen = null, behind = false;
+let linkStats = null, rtp = null, seen = null, behind = false, ping = null;
+/** The delay to report. key changes with every answer the browser got: it checks only every few seconds and repeats the last
+ *  one until then, so a single late answer would look like a slow connection for as long. Of the last two, the quicker counts. */
+export function answered(last, key, ms) { return !ms || last?.key === key ? last : { key, ms, rtt: Math.min(ms, last?.ms ?? ms) }; }
 const ROUTES = { host: 'Direct, same network', relay: 'Through a relay server' };
 async function measureLink() {
   const out = { rtt: 0, loss: -1, decode: 0, route: '', behind };
@@ -225,7 +249,8 @@ async function measureLink() {
   } catch { return out; }
   const p = pair[used];
   if (p) {
-    out.rtt = (p.currentRoundTripTime || 0) * 1000;
+    ping = answered(ping, p.responsesReceived ?? p.currentRoundTripTime, (p.currentRoundTripTime || 0) * 1000);
+    out.rtt = ping?.rtt || 0;
     const types = [cand[p.localCandidateId], cand[p.remoteCandidateId]];
     out.route = types.includes('relay') ? ROUTES.relay : types.every((t) => t === 'host') ? ROUTES.host : 'Direct, over the internet';
   }
@@ -250,19 +275,22 @@ export const isUserViewOnly = () => userViewOnly;
 export const kbdFocused = () => document.activeElement === kbd;
 
 const send = (o) => sender(o);
-const sendInput = (o) => (isViewOnly() ? false : sender(o));
+function sendInput(o) {
+  if (o.t !== 'mm' && o.t !== 'wh') comp.fixed = [...comp.sent].length;   // a click or a key may have moved the caret there: what was typed before it stays
+  return isViewOnly() ? false : sender(o);
+}
 
 export function setPermInput(b) {
   permInput = !!b;
-  if (!permInput) { releaseHeld(); clearMods(); }
+  if (!permInput) { releaseHeld(); clearMods(); setDrawing(false); }
   syncKeyCapture();
 }
 export function setUserViewOnly(b) {
   userViewOnly = !!b;
-  if (userViewOnly) { releaseHeld(); clearMods(); rightNext = false; }
+  if (userViewOnly) { releaseHeld(); clearMods(); rightNext = false; setDrawing(false); }
   syncKeyCapture();
 }
-export function setMode(m) { inputMode = m; LS.set(modeKey(), m); }
+export function setMode(m) { tapUp(); inputMode = m; LS.set(modeKey(), m); ownPointer(); }
 
 /** Start of a new session (or after it ended). */
 export function reset() {
@@ -276,7 +304,7 @@ export function reset() {
   cfgState = { quality: 0, fps: 0, scale: 0 };
   presetFor = null; fullQuality();
   wantMonitor = null; noInput = '';
-  matchOn = false; matchFor = -1;
+  matchOn = matchNext = false; matchFor = -1;
   userViewOnly = false; permInput = true;
   view.z = 1;
   stats.frames = 0; stats.bytes = 0; stats.fps = 0; stats.kbs = 0;
@@ -316,8 +344,11 @@ export function handleHello(m) {
   }
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
   hostFits = m.fit === true;
-  hostTouch = m.touch === true || m.cursor !== true;
+  hostPhone = m.touch === true;
+  hostTouch = hostPhone || m.cursor !== true;
+  renderKeys();
   inputMode = modeFor();
+  ownPointer();
   const no = m.noinput === 'off' || m.noinput === 'none' ? m.noinput : '';
   if (no !== noInput) { noInput = no; if (no) { releaseHeld(); clearMods(); } syncKeyCapture(); }
   videoOn = !!m.video && !!videoEl.srcObject;
@@ -332,6 +363,7 @@ export function handleHello(m) {
   }
   if (m.stat === true) send({ t: 'stat' });
   sendFine();
+  if (matchNext && m.res === true && permInput) { matchOn = true; matchNext = false; }
   if (matchOn && matchFor !== curMonitor && !moving) sendMatch();
   if (m.cursor === true) send({ t: 'cursor' });          // the pointer's shape instead of a pointer in the picture
   renderMonitors();
@@ -351,15 +383,17 @@ function fit4host() {
   const m = monitors.find((x) => x && x.i === curMonitor);
   if (!hostFits || !videoOn || !m?.w || !m?.h || !base.w || dpr() >= 2) return 1;
   // from the monitor's shape: the picture's is rounded, and asking again for each rounding never came to an end
-  const s = (stretch ? Math.max : Math.min)(base.sw / m.w, base.sh / m.h) * dpr() * view.z;
+  const s = (stretch ? Math.max : Math.min)(base.box.w / m.w, base.tall / m.h) * dpr() * view.z;
   return s > 0.999 ? 1 : s;
 }
 // Match my window: the remote monitor takes the resolution that suits this window best, and its picture is shown pixel by pixel.
 const MATCH_MS = 1500;             // the monitor over there goes black for a moment: not while the window is being dragged
+let matchNext = false;             // it was on in the last session with this device: again, once the host says it can
 let matchOn = false, matchAsked = false, matchFor = -1, matchSize = '', matchTimer = 0;
 export const isMatched = () => matchOn;
 export function setMatch(on) {
   matchOn = matchAsked = !!on;
+  remember('match', matchOn);
   if (matchOn) sendMatch(); else { matchFor = -1; clearTimeout(matchTimer); send({ t: 'res' }); layout(); }
 }
 /** The host's answer, or that it undid it. */
@@ -480,7 +514,12 @@ export function handleFrame(p) {
 
 function resizeCanvas(w, h) {
   streamW = w; streamH = h;
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  if (canvas.width !== w || canvas.height !== h) {       // a new size clears it: keep the last picture until the next one is here
+    const old = el('canvas', { width: canvas.width, height: canvas.height });
+    old.getContext('2d').drawImage(canvas, 0, 0);
+    canvas.width = w; canvas.height = h;
+    ctx.drawImage(old, 0, 0, w, h);
+  }
   if (fineEl.width !== w || fineEl.height !== h) { fineEl.width = w; fineEl.height = h; dropFine(); }
   layout();
   hooks.onStatus();
@@ -503,32 +542,72 @@ function fit() {
 // it would still count as open: the height that comes back says it is closed.
 const room = { w: 0, h: 0, low: 0 };   // at this width: the most height seen, and the least while the keyboard has the focus
 function watchKeyboard(w, h) {
-  if (w !== room.w) { room.w = w; room.h = h; room.low = h; }
+  if (w !== room.w || !kbdFocused()) { room.w = w; room.h = h; room.low = h; }   // without the keyboard this is all there is: another app may share the screen
   room.h = Math.max(room.h, h);
-  if (!kbdFocused()) room.low = h;
-  else if (h > room.low + 100 && h > room.h - 40) kbd.blur();
+  if (h > room.low + 100 && h > room.h - 40) kbd.blur();
   else room.low = Math.min(room.low, h);
 }
 let stretch = LS.get('stretch', '') === '1';
 export const isStretched = () => stretch;
 /** Fill the whole window, without borders, when the two screens have different shapes. */
-export function setStretch(on) { stretch = !!on; LS.set('stretch', stretch ? '1' : ''); layout(); }
+export function setStretch(on) { stretch = !!on; remember('stretch', stretch); layout(); }
 export const hasBorders = () => { const w = stage.clientWidth, h = stage.clientHeight; return h > 0 && Math.abs(w / h - streamW / streamH) > 0.02; };
+/** Where a picture of shape ar is largest with nothing of the phone over it: { x, y, w, h }. hard: always kept free (cutout, bars). soft:
+ *  how far the phone's rounded corners reach from each side; clear of them along one side, or of both by 1 - 1/sqrt(2), is enough. */
+export function safeBox(sw, sh, ar, hard, soft, fill) {   // hard, soft: [left, top, right, bottom]
+  let best = null;
+  for (const [kx, ky] of [[1, 0], [0, 1], [0.3, 0.3]]) {
+    const x = Math.max(hard[0], soft[0] * kx), y = Math.max(hard[1], soft[1] * ky);
+    const w = sw - x - Math.max(hard[2], soft[2] * kx), h = sh - y - Math.max(hard[3], soft[3] * ky);
+    const area = fill ? w * h : Math.min(w, h * ar) ** 2 / ar;
+    if (w > 0 && h > 0 && (!best || area > best.area + 1)) best = { x, y, w, h, area };
+  }
+  return best || { x: 0, y: 0, w: sw, h: sh };
+}
+const CORNER = 40;                 // px, for a page: no browser says how round the screen is
+let cornersOf = null;              // the Android app knows it; null from an older one
+export function setCorners(f) { cornersOf = f; layout(); }
+function guessCorners() {
+  const s = globalThis.screen, a = Math.min(s?.width, s?.height), b = Math.max(s?.width, s?.height);
+  if (!coarse() || !(b / a >= 1.9)) return [0, 0, 0, 0];
+  const wide = innerWidth > innerHeight, left = (size, seen) => Math.max(0, CORNER - Math.max(0, size - seen));   // a side with a bar on it needs none
+  const x = left(wide ? b : a, innerWidth), y = left(wide ? a : b, innerHeight);
+  return [x, y, x, y];
+}
+/** [hard, soft] of safeBox for a stage of this height. */
+function insets(sh) {
+  const c = globalThis.getComputedStyle?.(stage), below = globalThis.innerHeight - sh - (app.offsetTop || 0) || 0;   // keyboard or key strip
+  const cut = (a) => [a[0], a[1], a[2], Math.max(0, a[3] - Math.max(0, below))];
+  const soft = cut(cornersOf?.() || guessCorners());
+  corner = Math.round(Math.max(...soft) * 0.3);
+  app.style.setProperty?.('--corner', corner + 'px');
+  return [cut(['--sal', '--sat', '--sar', '--sab'].map((n) => parseFloat(c?.getPropertyValue(n)) || 0)), soft];
+}
+let corner = 0;                    // px that something in a corner must stay clear of both sides
+export const getCorner = () => corner;
+let free = null;                   // the insets without the keyboard
+/** Larger than the place it has: zoomed in, or the on-screen keyboard is open. */
+const overflows = () => base.w * view.z > base.box.w * 1.02 || base.h * view.z > base.box.h * 1.02;
 export function layout() {
   if (!app.hidden) fit();
   const sw = stage.clientWidth, sh = stage.clientHeight;
   if (!sw || !sh) return;
   const ar = streamW / streamH;
-  let bw = sw, bh = sw / ar;
-  if (bh > sh) { bh = sh; bw = sh * ar; }
-  if (stretch) { bw = sw; bh = sh; }
+  // The on-screen keyboard makes the place smaller, not the picture: a small picture is hard to read just when one types.
+  const tall = kbdFocused() ? sh + Math.max(0, room.h - app.clientHeight) : sh;
+  if (tall === sh || !free) free = insets(sh);
+  const box = safeBox(sw, tall, ar, ...free, stretch), old = base;
+  let bw = Math.min(box.w, box.h * ar), bh = bw / ar;
+  if (stretch) { bw = box.w; bh = box.h; }
   // one pixel of the picture on one pixel of this screen, when it came in this size
   const d = dpr(), m = matchOn && !stretch && monitors.find((x) => x && x.i === curMonitor);
   if (m && bw * d > m.w && bw * d < m.w * 1.3) { bw = m.w / d; bh = m.h / d; }   // sharper with a border than blown up a little
   if (Math.abs(bw * d - streamW) <= 3 && Math.abs(bh * d - streamH) <= 3) { bw = streamW / d; bh = streamH / d; }
-  base = { w: bw, h: bh, sw, sh };
+  base = { w: bw, h: bh, sw, sh, box: tall === sh ? box : { ...box, h: Math.max(1, Math.min(box.h, sh - box.y)) }, tall: box.h };
   wrap.style.width = bw + 'px';
   wrap.style.height = bh + 'px';
+  // What is worked on stays in sight when the keyboard comes up or the phone turns.
+  if (overflows() && ((tall > sh && sh < old.sh) || (inputMode === 'trackpad' && (sw !== old.sw || sh !== old.sh)))) Object.assign(view, follow(view, base, cursor));
   clampView();
   applyView();
   askFit();
@@ -537,12 +616,12 @@ export function layout() {
 function clampView() {
   view.z = clamp(view.z, 1, 8);
   const dw = base.w * view.z, dh = base.h * view.z;
-  view.ox = dw <= base.sw ? (base.sw - dw) / 2 : clamp(view.ox, base.sw - dw, 0);
+  const { x, y, w, h } = base.box;                       // zoomed in, each edge of the picture can still be moved out from under a round corner
+  view.ox = dw <= w + 0.5 ? clamp((base.sw - dw) / 2, x, Math.max(x, x + w - dw)) : clamp(view.ox, x + w - dw, x);
   // by finger the picture goes to the top: what is free below it is the trackpad
-  view.oy = dh <= base.sh ? (coarse() ? Math.min(notch(), base.sh - dh) : (base.sh - dh) / 2) : clamp(view.oy, base.sh - dh, 0);
+  view.oy = dh <= h + 0.5 ? (coarse() ? y : clamp((base.sh - dh) / 2, y, Math.max(y, y + h - dh))) : clamp(view.oy, y + h - dh, y);
   if (view.z === 1) { const d = dpr(); view.ox = Math.round(view.ox * d) / d; view.oy = Math.round(view.oy * d) / d; }   // between two pixels it blurs
 }
-const notch = () => parseFloat(globalThis.getComputedStyle?.(stage).getPropertyValue('--sat')) || 0;
 function applyView() { wrap.style.transform = 'translate(' + view.ox + 'px,' + view.oy + 'px) scale(' + view.z + ')'; placePointer(); }
 function zoomAt(cx, cy, factor) {
   const r = stage.getBoundingClientRect();
@@ -567,6 +646,11 @@ function toNorm(cx, cy) {
 }
 
 window.addEventListener('resize', layout);
+if (globalThis.ResizeObserver) {   // a cutout reported late changes env(), and nothing else says so
+  const probe = el('div', { style: 'position:fixed;visibility:hidden;pointer-events:none;width:calc(var(--sal) + 2*var(--sar));height:calc(var(--sat) + 2*var(--sab))' });
+  document.body.append(probe);
+  new ResizeObserver(() => layout()).observe(probe);
+}
 for (const ev of ['resize', 'scroll']) window.visualViewport?.addEventListener(ev, layout);
 document.addEventListener('fullscreenchange', () => setTimeout(layout, 50));
 document.addEventListener('webkitfullscreenchange', () => setTimeout(layout, 50));
@@ -590,6 +674,20 @@ function resetPointer() {
   shape = null; shapes.clear();
   pointerEl.hidden = true;
   wrap.style.cursor = '';
+}
+/** A phone shows no pointer. With the trackpad it gets one here, or nobody would see where a tap lands. */
+function ownPointer() {
+  const on = inputMode === 'trackpad';
+  if (!hostPhone || on === !!shape) return;
+  shape = null;
+  if (on) {
+    const img = new Image();
+    img.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><path d="M2 2v36l9-8 6 14 7-3-6-14h12z" fill="#fff" stroke="#000" stroke-width="2"/></svg>');
+    shape = { img, hx: 2, hy: 2 };
+    pointerEl.src = img.src;
+    pointer.known = true;
+  }
+  placePointer();
 }
 /** mine: this device moved it (else the remote side did). */
 function pointerMoved(mine) {
@@ -672,11 +770,12 @@ function buttonDown(b) { heldButtons.add(b); sendInput({ t: 'md', b }); }
 function buttonUp(b) { heldButtons.delete(b); sendInput({ t: 'mu', b }); }
 
 function releaseAll() {
-  clearGestureTimers(); g = null; rightNext = false;
+  clearGestureTimers(); g = null; clearTimeout(tapTimer); tapDown = false; rightNext = false;
   heldButtons.clear(); heldKeys.clear();
   pendingMove = null; wheelAcc.dx = 0; wheelAcc.dy = 0;
 }
 export function releaseHeld() {
+  clearTimeout(tapTimer); tapDown = false;
   for (const b of Array.from(heldButtons)) { heldButtons.delete(b); sender({ t: 'mu', b }); }
   for (const k of Array.from(heldKeys)) { heldKeys.delete(k); sender({ t: 'ku', k }); }
 }
@@ -723,10 +822,10 @@ function withMods(fn) {
   for (const m of list.slice().reverse()) sendInput({ t: 'ku', k: m });
   clearMods();
 }
-function clickAt(b, x, y) {
+function clickAt(b, x, y, n = 1) {
   if (isViewOnly()) return;
   cursor.x = x; cursor.y = y; pointerMoved(true); pendingMove = null;
-  withMods(() => sendInput({ t: 'click', b, x, y, n: 1 }));
+  withMods(() => sendInput({ t: 'click', b, x, y, n }));
 }
 function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch { /* ignore */ } }
 
@@ -743,6 +842,28 @@ let longHeld = false;
 
 function setLongHeld(on) { if (on !== longHeld) { longHeld = on; hooks.renderTools(); } }
 function clearGestureTimers() { if (g) clearTimeout(g.lp); setLongHeld(false); }
+// Trackpad: a tap presses at once and lets go only when no finger comes back at once: one that does, and moves, drags with the
+// button still down. A click followed by a press would be a double-click, which enlarges the window that was to be moved.
+// A phone gets the whole tap at its end instead: a press that waits for its release is long there, or even a long press.
+const TAP_HOLD_MS = 180;
+let tapDown = false, tapTimer = 0;
+function tapUp() {
+  clearTimeout(tapTimer);
+  if (!tapDown) return;
+  tapDown = false;
+  if (hostPhone) clickAt(0, cursor.x, cursor.y); else if (heldButtons.has(0)) buttonUp(0);
+}
+function tapAt(x, y) {
+  if (isViewOnly()) return;
+  if (mods.size) { clickAt(0, x, y); return; }           // Ctrl+click and the like: all in one
+  moveNow(x, y);
+  if (!hostPhone) buttonDown(0);
+  tapDown = true;
+  tapTimer = setTimeout(tapUp, TAP_HOLD_MS);
+}
+/** By finger a little beside the picture still counts; the black around it is no part of the remote screen, least of all its taskbar. */
+const BESIDE = 8;
+const onPicture = (x, y) => { const r = canvas.getBoundingClientRect(); return x >= r.left - BESIDE && x <= r.right + BESIDE && y >= r.top - BESIDE && y <= r.bottom + BESIDE; };
 function endDrag() { if (g && g.dragging) { g.dragging = false; flush(); buttonUp(0); } }
 
 function startOne(t, tm) {
@@ -754,10 +875,11 @@ function startOne(t, tm) {
   g = {
     kind: 'one', id: t.identifier, sx: t.clientX, sy: t.clientY, lx: t.clientX, ly: t.clientY,
     lt: tm, t0: tm, moved: false, dragging: false, pan: false,
-    second: tm - lastTap.t < DBL_MS && Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y) < (inputMode === 'touch' ? 24 : 40),
-    lp: 0,
+    second: (inputMode === 'touch' ? tm - lastTap.t < DBL_MS : tapDown) && Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y) < (inputMode === 'touch' ? 24 : 40),
+    beside: inputMode === 'touch' && !onPicture(t.clientX, t.clientY), lp: 0,
   };
-  if (inputMode === 'touch' && !isViewOnly()) g.lp = setTimeout(() => { buzz(15); setLongHeld(true); }, LONG_MS);
+  if (tapDown) { if (g.second) clearTimeout(tapTimer); else tapUp(); }
+  if (inputMode === 'touch' && !isViewOnly() && !g.beside) g.lp = setTimeout(() => { buzz(15); setLongHeld(true); }, LONG_MS);
 }
 function startTwo(a, b, tm) {
   const mx = (a.clientX + b.clientX) / 2, my = (a.clientY + b.clientY) / 2;
@@ -774,6 +896,7 @@ stage.addEventListener('touchstart', (e) => {
   if (pointer.byMouse) { pointer.byMouse = false; placePointer(); }
   lastTouchAt = now();
   const n = e.touches.length;
+  if (n > 1) tapUp();
   if (n === 1) {
     if (g) { clearGestureTimers(); endDrag(); }
     startOne(e.touches[0], e.timeStamp);
@@ -813,15 +936,17 @@ function moveOne(e) {
     g.moved = true;
     clearGestureTimers();
     if (inputMode === 'touch') {
-      if (tm - g.t0 >= HOLD_MS) {
+      const swipe = hostPhone && !overflows();           // on a phone's screen a finger swipes: no need to hold first
+      if ((swipe || tm - g.t0 >= HOLD_MS) && !isViewOnly() && !g.beside) {
         const p = toNorm(g.sx, g.sy);
         moveNow(p.x, p.y);
         buttonDown(0);
         g.dragging = true;
-        buzz(10);
-      } else if (view.z > 1.02) g.pan = true;
-    } else if (g.second) {
-      buttonDown(0);
+        if (!swipe) buzz(10);
+      } else if (overflows()) g.pan = true;
+    } else if (tapDown) {
+      tapDown = false;
+      if (hostPhone) buttonDown(0);
       g.dragging = true;
     }
   }
@@ -837,7 +962,7 @@ function moveOne(e) {
     const speed = Math.hypot(dx, dy) / dt;
     const gain = 1.5 + Math.min(speed * 1.2, 3);
     moveTo(clamp01(cursor.x + (dx / r.width) * gain), clamp01(cursor.y + (dy / r.height) * gain));
-    if (view.z > 1.02) { Object.assign(view, follow(view, base, cursor)); clampView(); applyView(); }
+    if (overflows()) { Object.assign(view, follow(view, base, cursor)); clampView(); applyView(); }
   }
 }
 
@@ -851,7 +976,7 @@ function moveTwo(e) {
     if (tm > SLOP.touch || dd > SLOP.touch) {
       g.moved = true;
       g.mode = dd >= tm ? 'pinch' : 'scroll';
-      if (g.mode === 'scroll' && view.z <= 1.02 && inputMode === 'touch') {
+      if (g.mode === 'scroll' && inputMode === 'touch' && onPicture(mx, my)) {
         const p = toNorm(mx, my); moveNow(p.x, p.y);
       }
     }
@@ -862,7 +987,7 @@ function moveTwo(e) {
   if (g.mode === 'pinch') {
     view.ox += dmx; view.oy += dmy;
     if (g.ld > 0 && d > 0) zoomAt(mx, my, d / g.ld); else { clampView(); applyView(); }
-  } else if (view.z > 1.02 && inputMode === 'touch') panBy(dmx, dmy);
+  } else if (isViewOnly()) panBy(dmx, dmy);
   else wheel(-dmx * 2, -dmy * 2);
   g.lmx = mx; g.lmy = my; g.ld = d;
 }
@@ -877,17 +1002,20 @@ function onTouchEnd(e) {
     const cur = g, touch = inputMode === 'touch', long = e.timeStamp - cur.t0 >= TAP_MAX_MS;
     if (cur.stroke) endStroke();
     else if (cur.dragging) endDrag();
-    else if (e.type === 'touchend' && !cur.moved && (touch || !long || rightNext)) {
+    else if (tapDown && (e.type !== 'touchend' || long)) tapUp();
+    else if (e.type === 'touchend' && !cur.moved && !cur.beside && (touch || !long || rightNext)) {
+      const twice = hostPhone && tapDown;                 // both in one message: a phone breaks off a tap when the next one starts
+      if (twice) { clearTimeout(tapTimer); tapDown = false; } else tapUp();
       const right = rightNext || long;
       // the second tap of a double-click lands where the first did: Windows wants both within a few pixels
       const at = cur.second && !right ? lastTap : { x: cur.sx, y: cur.sy };
       const p = touch ? toNorm(at.x, at.y) : { x: cursor.x, y: cursor.y };
-      if (right) rightClick(p); else clickAt(0, p.x, p.y);
+      if (right) rightClick(p); else if (touch || cur.second) clickAt(0, p.x, p.y, twice ? 2 : 1); else tapAt(p.x, p.y);
       lastTap = cur.second || right ? { t: 0, x: 0, y: 0 } : { t: e.timeStamp, x: cur.sx, y: cur.sy };
     }
     g = remaining ? { kind: 'ignore' } : null;
   } else if (g.kind === 'two') {
-    if (e.type === 'touchend' && !g.moved && e.timeStamp - g.t0 < TAP_MAX_MS) {
+    if (e.type === 'touchend' && !g.moved && !drawing && e.timeStamp - g.t0 < TAP_MAX_MS && (inputMode === 'trackpad' || onPicture(g.lmx, g.lmy))) {
       rightClick(inputMode === 'trackpad' ? { x: cursor.x, y: cursor.y } : toNorm(g.lmx, g.lmy));
     }
     g = remaining ? { kind: 'ignore' } : null;
@@ -945,7 +1073,7 @@ export function setRightNext(on) {
 }
 function rightClick(p) { clickAt(2, p.x, p.y); if (rightNext) setRightNext(false); }
 /** The Cancel button of the notice on the picture. */
-export function cancelPending() { clearMods(); setRightNext(false); }
+export function cancelPending() { clearMods(); setDrawing(false); setRightNext(false); }
 
 const recentTouch = () => now() - lastTouchAt < 800;
 const inCanvas = (e) => {
@@ -1039,19 +1167,39 @@ stage.addEventListener('keyup', (e) => {
 });
 
 // ---------------------------------------------------------------- soft keyboard
+// Many phone keyboards hand out a word again and again while it is being typed, and may correct it at its end. It is typed
+// there as it grows: each time what is no longer right is taken back and the rest typed.
 let composing = false;
+const comp = { sent: '', fixed: 0 };   // the word as it stands there, and how many of its characters must not be taken back
+/** What to press and type to turn sent into now: { back: Backspaces, text }. Counted in characters, as Backspace does. */
+export function typedDiff(sent, now, fixed = 0) {
+  const a = [...sent], b = [...now];
+  const same = (i) => { while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; };
+  let i = same(0);
+  if (i < b.length && i < fixed) i = same(Math.min(fixed, a.length));   // else characters were only deleted, by the user: do the same there
+  return { back: a.length - i, text: b.slice(i).join('') };
+}
+function sendComposed(now) {
+  const { back, text } = typedDiff(comp.sent, now, comp.fixed), chord = mods.size > 0, n = [...now].length;
+  const fixed = chord ? n : Math.min(comp.fixed, n);     // Ctrl+C is no text that could be taken back
+  for (let i = 0; i < back; i++) sendInput({ t: 'key', k: 'Backspace' });
+  typeText(text);
+  comp.sent = now; comp.fixed = fixed;
+}
 export function toggleKeyboard() {
   if (document.activeElement === kbd) { kbd.blur(); return false; }
   kbd.value = '';
   kbd.focus({ preventScroll: true });
   return true;
 }
-kbd.addEventListener('compositionstart', () => { composing = true; });
+kbd.addEventListener('compositionstart', () => { composing = true; comp.sent = ''; comp.fixed = 0; });
+kbd.addEventListener('compositionupdate', (e) => { if (composing) sendComposed(e.data || ''); });
 kbd.addEventListener('compositionend', (e) => {
   composing = false;
   const s = e.data || kbd.value;
+  if (s) sendComposed(s);                                // else it was all deleted, and an update said so
+  comp.sent = ''; comp.fixed = 0;
   kbd.value = '';
-  if (s) typeText(s);
 });
 kbd.addEventListener('beforeinput', (e) => {
   if (composing || e.isComposing) return;
@@ -1111,7 +1259,7 @@ export function renderQuality() {
   choiceList($('qualityRow'), Object.keys(QUALITY).map((k) => [k, QUALITY[k].label, QUALITY[k].desc]), ease ? qualityName : presetOf(cfgState), (k) => {
     qualityName = k;
     fullQuality();
-    LS.set('quality', k);
+    remember('quality', k);
     sendQuality();
     sendFine();
     renderQuality();
@@ -1122,8 +1270,18 @@ export function renderQuality() {
 $('easeUndo').addEventListener('click', () => { fullQuality(); sendQuality(); renderQuality(); hooks.renderTools(); });
 export function renderMonitors() {
   choiceList($('monitorRow'), monitors.map((m) => [m.i, 'Monitor ' + (m.i + 1), m.w + ' × ' + m.h + (m.primary ? ', main screen' : '')]), curMonitor,
-    (i) => { send({ t: 'mon', i }); resetView(); });
+    showMonitor);
 }
+function showMonitor(i) { remember('monitor', i); send({ t: 'mon', i }); resetView(); }
+/** The next or previous one (d: 1 or -1), round and round. Its number, or 0 when there is only one. */
+export function stepMonitor(d) {
+  const n = monitors.length, at = (monitors.findIndex((m) => m.i === curMonitor) + d + n) % n;
+  if (n < 2) return 0;
+  showMonitor(monitors[at].i);
+  return at + 1;
+}
+/** The session's own shortcuts: 'arrowleft', 's', 'f11'... with Ctrl+Alt+Shift held, else ''. */
+export const shortcutOf = (e) => (!e.ctrlKey || !e.altKey || !e.shiftKey ? '' : (/^[a-z]$/i.test(e.key) ? e.key : String(e.code || e.key).replace(/^Key/, '')).toLowerCase());
 export function requestRefresh() { send({ t: 'refresh' }); }
 
 setInterval(async () => {
@@ -1168,7 +1326,16 @@ function actionBtn(label, a) {
   return b;
 }
 
+/** A phone has its own keys, and none of a PC's. */
+function renderKeys() {
+  $('phoneRow').hidden = !hostPhone;
+  for (const id of ['modRow', 'keyRow1', 'keyRow2', 'fnLine', 'shortRow']) $(id).hidden = hostPhone;
+  if (hostPhone) { $('fnRow').hidden = true; $('fnToggle').setAttribute('aria-expanded', 'false'); clearMods(); }
+}
 export function buildKeys() {
+  const pr = $('phoneRow');
+  for (const [l, k] of [['Back', 'Back'], ['Home', 'Home'], ['Recent apps', 'Recents'], ['Notifications', 'Notifications'], ['Quick settings', 'QuickSettings'], ['Power menu', 'PowerDialog'], ['Enter', 'Enter']]) pr.appendChild(keyBtn(l, k));
+  for (const [l, k] of [['Bksp', 'Backspace'], ['←', 'ArrowLeft'], ['→', 'ArrowRight']]) pr.appendChild(repeatBtn(l, k));
   const modRow = $('modRow');
   for (const [label, key] of [['Ctrl', 'Control'], ['Alt', 'Alt'], ['Shift', 'Shift'], ['Win', 'Meta']]) {
     const b = el('button', { type: 'button', class: 'btn small', 'aria-pressed': 'false', text: label });

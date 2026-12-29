@@ -24,6 +24,7 @@ var (
 	cfPNG                    = func() uintptr { return clipFormat("PNG") }
 	cfRemote                 = func() uintptr { return clipFormat("MyDesk remote copy") }
 	cfConcealed              = func() uintptr { return clipFormat("ExcludeClipboardContentFromMonitorProcessing") }
+	cfVirtualFiles           = func() uintptr { return clipFormat("FileGroupDescriptorW") }
 )
 
 func clipFormat(name string) uintptr {
@@ -65,18 +66,22 @@ func clipSeq() uint32 {
 
 // clipConcealed: a password manager marked the content as not for programs
 // that watch the clipboard.
-func clipConcealed() bool {
-	r, _, _ := pIsClipboardFormatAvailable.Call(cfConcealed())
+func clipConcealed() bool { return clipHas(cfConcealed()) }
+
+func clipHasFiles() bool { return clipHas(cfHDrop) }
+
+// clipVirtualFiles: files that exist only inside a program (a ZIP, an e-mail, a phone).
+func clipVirtualFiles() bool { return clipHas(cfVirtualFiles()) }
+
+func clipHas(format uintptr) bool {
+	r, _, _ := pIsClipboardFormatAvailable.Call(format)
 	return r != 0
 }
 
 // clipRemote: MyDesk put the content there, for a viewer or from the PC this
 // one is viewing. Announcing it would send it back and forth between two PCs
 // that view each other.
-func clipRemote() bool {
-	r, _, _ := pIsClipboardFormatAvailable.Call(cfRemote())
-	return r != 0
-}
+func clipRemote() bool { return clipHas(cfRemote()) }
 
 // markRemote is called with the clipboard open, after setting its content.
 func markRemote() {
@@ -143,11 +148,11 @@ func setClipboardFiles(paths []string, pic []byte) error {
 }
 
 // getClipboardFiles returns the copied files, or the copied picture as PNG.
-func getClipboardFiles() (paths []string, pic []byte) {
+func getClipboardFiles() (paths []string, pic []byte, err error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if openClipboard() != nil {
-		return nil, nil
+	if err := openClipboard(); err != nil {
+		return nil, nil, err
 	}
 	if h, _, _ := pGetClipboardData.Call(cfHDrop); h != 0 {
 		n, _, _ := pDragQueryFile.Call(h, 0xffffffff, 0, 0)
@@ -164,11 +169,11 @@ func getClipboardFiles() (paths []string, pic []byte) {
 			dib = clipboardBytes(cfDIB, dibHeader+1<<10+clipMaxPixels*4)
 		}
 	}
-	pCloseClipboard.Call() // before the slow conversion
+	closeReadClipboard() // before the slow conversion
 	if dib != nil {
 		pic, _ = dibToPNG(dib)
 	}
-	return paths, pic
+	return paths, pic, nil
 }
 
 // clipboardBytes copies one format off the open clipboard; nil if absent or

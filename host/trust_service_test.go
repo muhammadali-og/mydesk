@@ -36,10 +36,10 @@ func TestTrustDialogAnswer(t *testing.T) {
 	}{
 		{"allow, don't trust", tpAllow, tpDontTrust, nil, askAnswer{action: "accept"}},
 		{"view, don't trust", tpView, tpDontTrust, nil, askAnswer{action: "view"}},
-		{"allow 1 day", tpAllow, tpTrust1, nil, askAnswer{"accept", 1}},
-		{"view 7 days", tpView, tpTrust7, nil, askAnswer{"view", 7}},
-		{"allow 30 days", tpAllow, tpTrust30, nil, askAnswer{"accept", 30}},
-		{"always, confirmed", tpAllow, tpTrustAlways, yes, askAnswer{"accept", -1}},
+		{"allow 1 day", tpAllow, tpTrust1, nil, askAnswer{action: "accept", trustDays: 1}},
+		{"view 7 days", tpView, tpTrust7, nil, askAnswer{action: "view", trustDays: 7}},
+		{"allow 30 days", tpAllow, tpTrust30, nil, askAnswer{action: "accept", trustDays: 30}},
+		{"always, confirmed", tpAllow, tpTrustAlways, yes, askAnswer{action: "accept", trustDays: -1}},
 		{"always, not confirmed: action stays, untrusted", tpView, tpTrustAlways, no, askAnswer{action: "view"}},
 		{"always without a confirmation box", tpAllow, tpTrustAlways, nil, askAnswer{action: "accept"}},
 		{"reject ignores trust", tpReject, tpTrust30, yes, askAnswer{action: "reject"}},
@@ -124,8 +124,8 @@ func TestSvcLinkAskTrust(t *testing.T) {
 		wantOffer bool
 		want      askAnswer
 	}{
-		{"accept, 7 days", true, false, "accept", 7, true, askAnswer{"accept", 7}},
-		{"view, always", true, false, "view", -1, true, askAnswer{"view", -1}},
+		{"accept, 7 days", true, false, "accept", 7, true, askAnswer{action: "accept", trustDays: 7}},
+		{"view, always", true, false, "view", -1, true, askAnswer{action: "view", trustDays: -1}},
 		{"accept, don't trust", true, false, "accept", 0, true, askAnswer{action: "accept"}},
 		{"invalid days dropped", true, false, "accept", 5, true, askAnswer{action: "accept"}},
 		{"reject never trusts", true, false, "reject", 30, true, askAnswer{action: "reject"}},

@@ -11,11 +11,10 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import com.mydesk.core.ClipText
 import com.mydesk.core.ClipboardSink
 import com.mydesk.core.HostUi
 import com.mydesk.core.MyDeskHost
@@ -48,6 +47,7 @@ object AppCore {
     const val CH_REQUESTS = "requests"
     const val MODE_CONNECT = "connect"
     const val MODE_ALWAYS = "always"
+    const val CHAT_NOTIF_ID = 7
     private const val ASK_BASE = 1000
     private const val CONTROL_HELP = "https://github.com/muhammadali-og/mydesk#control-this-phone"
 
@@ -86,6 +86,8 @@ object AppCore {
         override fun log(s: String) { android.util.Log.d("MyDesk", s) }
 
         override fun notice(title: String, text: String) = postNotice(title, text)
+
+        override fun chat(name: String, text: String) { if (!activityResumed) postNotice("Message from $name", text, CHAT_NOTIF_ID) }
     }
 
     val host: MyDeskHost by lazy {
@@ -136,7 +138,7 @@ object AppCore {
         return d.substring(0, 1) + " " + d.substring(1).chunked(3).joinToString(" ")
     }
 
-    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+    fun openApp(): PendingIntent = PendingIntent.getActivity(
         app, 0, Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -145,7 +147,13 @@ object AppCore {
     fun controlSettings(): Intent =
         if (CONTROLLABLE) Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS) else Intent(Intent.ACTION_VIEW, Uri.parse(CONTROL_HELP))
 
-    fun postNotice(title: String, text: String) {
+    /** Whether the owner gets to see a request while MyDesk is closed. */
+    fun requestsShown(): Boolean = NotificationManagerCompat.from(app).let {
+        it.areNotificationsEnabled() && it.getNotificationChannel(CH_REQUESTS)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    /** One with an [id] of its own replaces the last. */
+    fun postNotice(title: String, text: String, id: Int = askSeq.incrementAndGet()) {
         if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
         val n = NotificationCompat.Builder(app, CH_REQUESTS)
             .setSmallIcon(R.drawable.ic_stat)
@@ -155,7 +163,7 @@ object AppCore {
             .setContentIntent(openApp())
             .setAutoCancel(true)
             .build()
-        try { NotificationManagerCompat.from(app).notify(askSeq.incrementAndGet(), n) } catch (_: SecurityException) {}
+        try { NotificationManagerCompat.from(app).notify(id, n) } catch (_: SecurityException) {}
     }
 
     // ---------------------------------------------------------------- accept prompt notification
@@ -163,33 +171,28 @@ object AppCore {
     private fun postAskNotification(nid: Int, name: String, ip: String) {
         if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
         fun act(label: String, action: String, req: Int): NotificationCompat.Action {
-            val grant = action != "reject"
-            if (grant && Build.VERSION.SDK_INT < 31) {
-                // can't demand unlock on these versions: show the modal in the (lock-screen guarded) activity instead
-                val oi = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                val opi = PendingIntent.getActivity(app, nid * 4 + req, oi, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-                return NotificationCompat.Action.Builder(0, label, opi).build()
-            }
             val i = Intent(app, AskReceiver::class.java).setAction(AskReceiver.ACTION)
                 .putExtra(AskReceiver.EXTRA_NID, nid).putExtra(AskReceiver.EXTRA_ANSWER, action)
             val pi = PendingIntent.getBroadcast(app, nid * 4 + req, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            return NotificationCompat.Action.Builder(0, label, pi).setAuthenticationRequired(grant).build()
+            return NotificationCompat.Action.Builder(0, label, pi).setAuthenticationRequired(action != "reject").build()
         }
         val open = openApp()
-        val n = NotificationCompat.Builder(app, CH_REQUESTS)
+        val text = "$name wants to connect" + if (ip.isNotEmpty() && ip != "p2p") " ($ip)" else ""
+        val b = NotificationCompat.Builder(app, CH_REQUESTS)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Incoming connection request")
-            .setContentText("$name wants to connect" + if (ip.isNotEmpty() && ip != "p2p") " ($ip)" else "")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$text\nOnly allow someone you know. A bank or Microsoft never asks for this."))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setContentIntent(open)
             .setTimeoutAfter(30_000)
             .setAutoCancel(true)
-            .addAction(act("Accept", "accept", 0))
-            .addAction(act("View only", "view", 1))
-            .addAction(act("Reject", "reject", 2))
-            .build()
-        try { NotificationManagerCompat.from(app).notify(nid, n) } catch (_: SecurityException) {}
+        // before Android 12 a button can't ask to unlock the phone first: the question in the app is behind the lock screen
+        if (Build.VERSION.SDK_INT < 31) b.addAction(0, "Open to answer", open)
+        else b.addAction(act("Accept", "accept", 0)).addAction(act("View only", "view", 1))
+        b.addAction(act("Reject", "reject", 2))
+        try { NotificationManagerCompat.from(app).notify(nid, b.build()) } catch (_: SecurityException) {}
     }
 
     fun answerAsk(nid: Int, action: String) {
@@ -211,13 +214,13 @@ object AppCore {
 private class ClipSink(private val ctx: Context) : ClipboardSink {
     private val cm get() = ctx.getSystemService(ClipboardManager::class.java)
 
-    override fun get(): String? = try {
-        cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
-    } catch (_: Exception) { null }
-
-    override fun set(text: String) {
-        Handler(Looper.getMainLooper()).post {
-            try { cm.setPrimaryClip(ClipData.newPlainText("MyDesk", text)) } catch (_: Exception) {}
-        }
+    override fun get(): ClipText {
+        // Android 10 and later tell only the app in front what was copied
+        if (Build.VERSION.SDK_INT >= 29 && !AppCore.activityResumed) return ClipText("", "MyDesk must be open on that phone to share its clipboard.")
+        val item = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) ?: return ClipText("")
+        val text = item.text?.toString().orEmpty()
+        return ClipText(text, if (text.isEmpty() && item.uri != null) "A picture or file was copied on that phone. Only text can be sent from its clipboard." else "")
     }
+
+    override fun set(text: String) = cm.setPrimaryClip(ClipData.newPlainText("MyDesk", text))
 }
