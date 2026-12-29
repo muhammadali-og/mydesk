@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">MyDesk</string>
-    <string name="ch_host">Sharing status</string>
+    <string name="ch_host">Connection status</string>
     <string name="ch_requests">Incoming requests</string>
 </resources>

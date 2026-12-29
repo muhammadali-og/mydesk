@@ -35,7 +35,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|navigation|touchscreen|keyboardHidden|keyboard|uiMode">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|navigation|touchscreen|keyboardHidden|keyboard|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection|colorMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -49,6 +49,16 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Remote desktop host listening for incoming connections" />
+        </service>
+
+        <service
+            android:name=".ViewService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the remote desktop session the user started connected while another app is in front" />
         </service>
 
         <receiver android:name=".BootReceiver" android:exported="false">
