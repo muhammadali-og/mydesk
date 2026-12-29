@@ -109,6 +109,8 @@ func (ss *session) handleFS(m *clientMsg) {
 		if u := ss.fs.uploads[m.Rid]; u != nil {
 			ss.abort(u)
 			delete(ss.fs.uploads, m.Rid)
+		} else if m.Rid == ss.clip.last { // that file is complete, but the rest of its group won't follow
+			ss.clipDone("", false, false)
 		}
 		if d := ss.fs.downloads[m.Rid]; d != nil {
 			d.cancel()
@@ -171,7 +173,7 @@ func (ss *session) startDownload(rid uint32, path string) {
 				return
 			}
 			if rerr != nil {
-				ss.fsErr(rid, "read error")
+				ss.fsErr(rid, "it could not be read there (is it only in OneDrive?)")
 				return
 			}
 		}
@@ -307,6 +309,7 @@ func (ss *session) finishUpload(rid uint32) {
 		return
 	}
 	if u.clip {
+		ss.clip.last = rid
 		if err := ss.clipDone(u.path, u.more, true); err != nil {
 			ss.fsErr(rid, err.Error())
 			return

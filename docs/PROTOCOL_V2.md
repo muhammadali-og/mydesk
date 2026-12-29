@@ -340,6 +340,9 @@ clipboard  hello "clipfiles":true  images and files on the clipboard; needs `cli
                a picture or files; the client fetches them with fs_get "path":"@clipboard/0", "@clipboard/1", ...
            hello "clipfolders":true   folders: each file has "sub":"Photos/2026" (its folder, "/" between names), in fs_put and
                in "files", which also has "mod" (Unix ms). "tooMany":true instead of "files": over 2000 files
+               fs_cancel of a file with "more":true drops its whole group, also when that file was already complete
+           clip may carry "why":"<one sentence for the user>": something that was copied can't be sent, alone or beside "files"
+               for the rest. A clipget is always answered with clip. When files and text are on the clipboard, the files are sent.
            hello "clipnews":true      H→C {"t":"clipnew"} when something was copied on the host; the client may then send clipget.
                Not sent for what MyDesk itself put on the clipboard, so two devices that view each other don't pass it back and forth
            hidden content (a password manager's "ExcludeClipboardContentFromMonitorProcessing"): clipnew and clip carry

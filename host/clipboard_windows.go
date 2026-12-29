@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -13,8 +14,19 @@ import (
 
 const maxClipboardChars = 1 << 20
 
+// clipReadSeq is clipSeq at the end of the last read. By Microsoft's words
+// reading can raise it, when a program fills in what it copied only then
+// (Windows 10 22H2 doesn't, TestClipboardFiles).
+var clipReadSeq atomic.Uint32
+
+// closeReadClipboard: nobody else can change the clipboard before it closes.
+func closeReadClipboard() {
+	clipReadSeq.Store(clipSeq())
+	pCloseClipboard.Call()
+}
+
 func openClipboard() error {
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 50; i++ {
 		if r, _, _ := pOpenClipboard.Call(0); r != 0 {
 			return nil
 		}
@@ -29,7 +41,7 @@ func getClipboardText() (string, error) {
 	if err := openClipboard(); err != nil {
 		return "", err
 	}
-	defer pCloseClipboard.Call()
+	defer closeReadClipboard()
 	if r, _, _ := pIsClipboardFormatAvailable.Call(cfUnicodeText); r == 0 {
 		return "", nil
 	}

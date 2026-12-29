@@ -190,7 +190,7 @@ func (s *server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
+	if err != nil || !plainFile(st.Mode()) {
 		writeErr(w, http.StatusBadRequest, "not a regular file")
 		return
 	}
