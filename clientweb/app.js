@@ -844,7 +844,7 @@ function wakeFab() {
   fabTimer = setTimeout(() => { if (!unread) fab.classList.add('idle'); }, 8000);
 }
 for (const ev of ['pointerdown', 'keydown']) $('app').addEventListener(ev, wakeFab, true);
-$('armedOff').addEventListener('click', viewer.cancelPending);
+$('armedOff').addEventListener('click', () => { viewer.cancelPending(); if (openPanel === 'draw') togglePanel('draw'); });
 $('sheetClose').addEventListener('click', closeSheet);
 $('sheetClose').appendChild(icon('close'));
 $('panelBack').addEventListener('click', () => { if (openPanel) togglePanel(openPanel); });
@@ -1062,7 +1062,7 @@ viewer.DRAW_COLORS.forEach((name, i) => {
   $('drawRow').appendChild(b);
 });
 $('drawClear').addEventListener('click', () => viewer.clearDrawing());
-$('drawDone').addEventListener('click', () => { if (viewer.isDrawing()) toggleDrawing(); });
+$('drawDone').addEventListener('click', () => { viewer.setDrawing(false); togglePanel('draw'); });
 
 const POWER = {
   lock: { label: 'Lock', ask: (h) => 'Lock ' + h + '?' },

@@ -484,6 +484,7 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   // a finger that comes back at once and moves drags with the button still down; one that taps again double-clicks
   tap(); fire('touchstart', [[500, 300]], 100); fire('touchmove', [[540, 300]]); await wait180(); assert.equal(said(), 'md0'); fire('touchend', []); assert.equal(said(), 'mu0');
   tap(); fire('touchstart', [[500, 300]], 100); fire('touchend', []); assert.equal(said(), 'md0 mu0 click0'); await wait180(); assert.equal(said(), '');
+  tap(80, 0, 100); fire('touchstart', [[500, 300]], 100); fire('touchmove', [[540, 300]]); fire('touchend', []); assert.equal(said(), 'md0 mu0');   // also soon after another
   tap(); fire('touchstart', [[500, 300]], 100); fire('touchcancel', []); assert.equal(said(), 'md0 mu0');
   tap(); fire('touchstart', [[500, 300]], 100); fire('touchstart', [[500, 300], [560, 300]]); assert.equal(said(), 'md0 mu0'); fire('touchcancel', []);
   tap(); v.setMode('touch'); assert.equal(said(), 'md0 mu0'); v.setMode('trackpad');
@@ -713,7 +714,7 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.deepEqual(d('hello', 'Hello'), [5, 'Hello']); assert.deepEqual(d('nihao', '你好'), [5, '你好']); assert.deepEqual(d('하', '한'), [1, '한']);
   assert.deepEqual(d('a\u{1F600}', 'a\u{1F601}'), [1, '\u{1F601}']);                        // one Backspace takes the whole character
   assert.deepEqual(d('hel', 'hell', 3), [0, 'l']); assert.deepEqual(d('hel', 'Hello', 3), [0, 'lo']);   // the caret was moved: what stands elsewhere stays
-  assert.deepEqual(d('hell', 'Help', 3), [1, 'p']); assert.deepEqual(d('hel', 'he', 3), [1, '']); assert.deepEqual(d('hel', 'Hi', 3), [0, '']);
+  assert.deepEqual(d('hell', 'Help', 3), [1, 'p']); assert.deepEqual(d('hel', 'Hell', 2), [0, 'l']); assert.deepEqual(d('hel', 'he', 3), [1, '']); assert.deepEqual(d('hel', 'Hi', 3), [0, '']);
 
   let p = v.answered(null, 1, 30); assert.equal(p.rtt, 30);
   p = v.answered(p, 2, 260); p = v.answered(p, 2, 260); p = v.answered(p, 2, 260); assert.equal(p.rtt, 30);   // one late answer, read three times

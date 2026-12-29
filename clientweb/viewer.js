@@ -854,7 +854,7 @@ function startOne(t, tm) {
   g = {
     kind: 'one', id: t.identifier, sx: t.clientX, sy: t.clientY, lx: t.clientX, ly: t.clientY,
     lt: tm, t0: tm, moved: false, dragging: false, pan: false,
-    second: tm - lastTap.t < DBL_MS && Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y) < (inputMode === 'touch' ? 24 : 40),
+    second: (inputMode === 'touch' ? tm - lastTap.t < DBL_MS : tapDown) && Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y) < (inputMode === 'touch' ? 24 : 40),
     beside: inputMode === 'touch' && !onPicture(t.clientX, t.clientY), lp: 0,
   };
   if (tapDown) { if (g.second) clearTimeout(tapTimer); else tapUp(); }
@@ -1151,9 +1151,9 @@ const comp = { sent: '', fixed: 0 };   // the word as it stands there, and how m
 /** What to press and type to turn sent into now: { back: Backspaces, text }. Counted in characters, as Backspace does. */
 export function typedDiff(sent, now, fixed = 0) {
   const a = [...sent], b = [...now];
-  let i = 0;
-  while (i < a.length && i < b.length && a[i] === b[i]) i++;
-  if (i < b.length) i = Math.max(i, Math.min(fixed, a.length));   // else characters were only deleted, by the user: do the same there
+  const same = (i) => { while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; };
+  let i = same(0);
+  if (i < b.length && i < fixed) i = same(Math.min(fixed, a.length));   // else characters were only deleted, by the user: do the same there
   return { back: a.length - i, text: b.slice(i).join('') };
 }
 function sendComposed(now) {
