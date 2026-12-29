@@ -49,12 +49,12 @@
             "Comments": "Serverless remote desktop",
             "CompanyName": "MyDesk",
             "FileDescription": "MyDesk remote desktop",
-            "FileVersion": "3.0.0",
+            "FileVersion": "3.7.0",
             "InternalName": "mydesk",
             "LegalCopyright": "MyDesk",
             "OriginalFilename": "mydesk.exe",
             "ProductName": "MyDesk",
-            "ProductVersion": "3.0.0"
+            "ProductVersion": "3.7.0"
           }
         }
       }
