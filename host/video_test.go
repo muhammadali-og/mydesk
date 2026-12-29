@@ -128,9 +128,10 @@ func TestVideoTrackDeliversH264AndKeyRequests(t *testing.T) {
 		t.Fatal("no video track although the viewer offered one")
 	}
 	pix := make([]byte, w*h*4)
-	stop := make(chan struct{})
-	defer close(stop)
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	defer func() { close(stop); <-stopped }() // the encoder is closed after that
 	go func() { // stream until the test ends
+		defer close(stopped)
 		for f := 0; ; f++ {
 			select {
 			case <-stop:

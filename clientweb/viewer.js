@@ -24,6 +24,7 @@ let monitors = [], curMonitor = 0;
 let cfgState = { quality: 0, fps: 0, scale: 0 };
 let presetFor = null;              // videoOn when the quality preset was last sent, null = not yet
 let permInput = true, userViewOnly = false;
+let sideButtons = false;           // it knows the back and forward buttons of a mouse; an older one takes them for the left one
 let hostPhone = false;             // it is a phone or tablet: a finger that swipes here is one that swipes there
 export const isPhone = () => hostPhone;
 let hostTouch = false;             // the other device is a phone, or shows no pointer: fingers fit it better
@@ -345,6 +346,7 @@ export function handleHello(m) {
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
   hostFits = m.fit === true;
   hostPhone = m.touch === true;
+  sideButtons = m.sidebuttons === true;
   hostTouch = hostPhone || m.cursor !== true;
   renderKeys();
   inputMode = modeFor();
@@ -766,7 +768,9 @@ export function follow(v, b, c) {
 }
 function moveNow(x, y) { if (isViewOnly()) return; cursor.x = x; cursor.y = y; pointerMoved(true); pendingMove = null; sendInput({ t: 'mm', x, y }); }
 function wheel(dx, dy) { wheelAcc.dx += dx; wheelAcc.dy += dy; scheduleFlush(); }
-function buttonDown(b) { heldButtons.add(b); sendInput({ t: 'md', b }); }
+// own: a click of its own, not the second one of a double-click. Windows there only sees when they arrive, and after a
+// stall of the connection that is all at once.
+function buttonDown(b, own = true) { heldButtons.add(b); sendInput({ t: 'md', b, new: own }); }
 function buttonUp(b) { heldButtons.delete(b); sendInput({ t: 'mu', b }); }
 
 function releaseAll() {
@@ -777,8 +781,9 @@ function releaseAll() {
 export function releaseHeld() {
   clearTimeout(tapTimer); tapDown = false;
   for (const b of Array.from(heldButtons)) { heldButtons.delete(b); sender({ t: 'mu', b }); }
-  for (const k of Array.from(heldKeys)) { heldKeys.delete(k); sender({ t: 'ku', k }); }
+  releaseKeys();
 }
+function releaseKeys() { for (const k of Array.from(heldKeys)) { heldKeys.delete(k); sender({ t: 'ku', k }); } }
 window.addEventListener('blur', releaseHeld);
 
 // sticky modifiers
@@ -822,10 +827,10 @@ function withMods(fn) {
   for (const m of list.slice().reverse()) sendInput({ t: 'ku', k: m });
   clearMods();
 }
-function clickAt(b, x, y, n = 1) {
+function clickAt(b, x, y, n = 1, own = true) {
   if (isViewOnly()) return;
   cursor.x = x; cursor.y = y; pointerMoved(true); pendingMove = null;
-  withMods(() => sendInput({ t: 'click', b, x, y, n }));
+  withMods(() => sendInput({ t: 'click', b, x, y, n, new: own }));
 }
 function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch { /* ignore */ } }
 
@@ -1010,7 +1015,7 @@ function onTouchEnd(e) {
       // the second tap of a double-click lands where the first did: Windows wants both within a few pixels
       const at = cur.second && !right ? lastTap : { x: cur.sx, y: cur.sy };
       const p = touch ? toNorm(at.x, at.y) : { x: cursor.x, y: cursor.y };
-      if (right) rightClick(p); else if (touch || cur.second) clickAt(0, p.x, p.y, twice ? 2 : 1); else tapAt(p.x, p.y);
+      if (right) rightClick(p); else if (touch || cur.second) clickAt(0, p.x, p.y, twice ? 2 : 1, !cur.second); else tapAt(p.x, p.y);
       lastTap = cur.second || right ? { t: 0, x: 0, y: 0 } : { t: e.timeStamp, x: cur.sx, y: cur.sy };
     }
     g = remaining ? { kind: 'ignore' } : null;
@@ -1081,28 +1086,35 @@ const inCanvas = (e) => {
   return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
 };
 
-stage.addEventListener('mousemove', (e) => {
-  if (recentTouch() || !inCanvas(e)) return;
+// On the window: a drag goes on beside the picture, up to its edge.
+window.addEventListener('mousemove', (e) => {
+  if (recentTouch() || !heldButtons.size && !stroke && !(stage.contains(e.target) && inCanvas(e))) return;
   pointer.byMouse = true;
   const p = toNorm(e.clientX, e.clientY);
   if (drawing) { if (stroke) addPoint(p); return; }
   moveTo(p.x, p.y);
 });
+let pressedAt = null;
 stage.addEventListener('mousedown', (e) => {
   if (recentTouch()) return;
   stage.focus({ preventScroll: true });
   if (!inCanvas(e)) return;
   e.preventDefault();
-  const p = toNorm(e.clientX, e.clientY);
+  let p = toNorm(e.clientX, e.clientY);
   if (drawing) { if (e.button === 0) startStroke(p); return; }
+  // the second press of a double-click lands where the first did: in a smaller picture a tiny slip is a big one there
+  if ((e.detail === 2 || e.detail === 3) && pressedAt) p = pressedAt;
+  pressedAt = p;
+  syncMods(e);
   moveNow(p.x, p.y);
-  buttonDown(e.button === 1 ? 1 : e.button === 2 ? 2 : 0);
+  if (e.button > 2 && !sideButtons) { combo(['Alt', e.button === 3 ? 'ArrowLeft' : 'ArrowRight']); return; }
+  buttonDown(e.button, e.detail < 2);
 });
 window.addEventListener('mouseup', (e) => {
   if (recentTouch()) return;
   if (stroke) endStroke();
-  const b = e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
-  if (heldButtons.has(b)) { flush(); buttonUp(b); }
+  if (e.button > 2 && (stage.contains(e.target) || heldButtons.has(e.button))) e.preventDefault();   // or the browser goes back a page itself
+  if (heldButtons.has(e.button)) { flush(); buttonUp(e.button); }
 });
 stage.addEventListener('contextmenu', (e) => e.preventDefault());
 stage.addEventListener('wheel', (e) => {
@@ -1125,7 +1137,12 @@ function syncKeyCapture() {
   if (on !== keyCaptured) { keyCaptured = on; hooks.keyCapture(on); }
 }
 stage.addEventListener('focus', syncKeyCapture);
-stage.addEventListener('blur', syncKeyCapture);
+stage.addEventListener('blur', () => { releaseKeys(); syncKeyCapture(); });   // their release goes elsewhere
+/** Ctrl or Shift that was pressed before the picture had the keyboard. */
+function syncMods(e) {
+  if (isViewOnly()) return;
+  for (const [k, on] of [['Control', e.ctrlKey], ['Shift', e.shiftKey]]) if (on && !heldKeys.has(k)) { heldKeys.add(k); sendInput({ t: 'kd', k }); }
+}
 stage.addEventListener('keydown', (e) => {
   if (e.key === 'Unidentified' || e.key === 'Dead' || e.key === 'Process') return;
   const k = norm(e.key);
@@ -1137,6 +1154,7 @@ stage.addEventListener('keydown', (e) => {
   e.preventDefault();
   if (isViewOnly()) return;
   if (chord && (k === 'c' || k === 'x') && !e.repeat) hooks.copied();
+  if (!MOD_ORDER.includes(k)) syncMods(e);
   heldKeys.add(k);
   // ch: the typed character itself (keeps Caps Lock case for hosts that type text, e.g. Android)
   sendInput([...e.key].length === 1 && e.key !== k ? { t: 'kd', k, ch: e.key } : { t: 'kd', k });
@@ -1162,6 +1180,7 @@ stage.addEventListener('keyup', (e) => {
   e.preventDefault();
   const k = norm(e.key);
   if (isViewOnly() && !heldKeys.has(k)) return;
+  if (k === 'PrintScreen' && !heldKeys.has(k)) { sendInput({ t: 'key', k }); return; }   // Windows' browsers only report its release
   heldKeys.delete(k);
   sender({ t: 'ku', k });
 });

@@ -58,12 +58,12 @@ Coordinates are **normalized floats 0..1** relative to the current monitor.
 |---|---|
 | `{"t":"ack","seq":n}` | frame drawn |
 | `{"t":"mm","x":0.5,"y":0.5}` | move mouse |
-| `{"t":"md","b":0}` / `{"t":"mu","b":0}` | button down/up — b: 0 left, 1 middle, 2 right (at current position) |
+| `{"t":"md","b":0}` / `{"t":"mu","b":0}` | button down/up — b: 0 left, 1 middle, 2 right, 3 back, 4 forward (at current position; 3 and 4 only when `hello` has `"sidebuttons": true`, older hosts press the left button). `md` and `click` may carry `"new": true`: a click of its own, not the second half of a double-click; the host then keeps it apart from the one before, however close together they arrive |
 | `{"t":"click","b":0,"x":0.5,"y":0.5,"n":1}` | move + click n times (n=2 for double-click) |
 | `{"t":"wh","dy":-120,"dx":0}` | wheel; positive dy = scroll **down** content (server inverts to Windows sign), units of 120 = one notch |
 | `{"t":"text","s":"hello"}` | type unicode text |
 | `{"t":"key","k":"Enter"}` | press+release one key |
-| `{"t":"kd","k":"Shift"}` / `{"t":"ku","k":"Shift"}` | key down / up |
+| `{"t":"kd","k":"Shift"}` / `{"t":"ku","k":"Shift"}` | key down / up. `kd` may carry `"ch"`: the character typed, when it isn't `k` (capitals, Caps Lock) |
 | `{"t":"combo","k":["Control","c"]}` | press keys in order, release in reverse. A phone knows only Control with `a`, `c`, `x` or `v`, for the text field that has the focus there |
 | `{"t":"mon","i":1}` | switch monitor |
 | `{"t":"cfg","quality":60,"fps":15,"scale":0.75}` | stream settings (any subset). quality 10..95, fps 1..30 (1..60 on a session with a video track), scale 0.25..1 |

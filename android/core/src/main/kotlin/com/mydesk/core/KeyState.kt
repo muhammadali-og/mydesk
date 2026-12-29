@@ -25,7 +25,7 @@ internal class KeyState {
         if (k.isEmpty() || k.length > 32) return null
         if (k in MODIFIERS) { held.add(k); return null }
         if (k in IGNORED) return null
-        val altGr = "Control" in held && "Alt" in held // Windows reports AltGr as Ctrl+Alt
+        val altGr = "AltGraph" in held || "Control" in held && "Alt" in held // on Windows Ctrl comes along with AltGr
         val chord = !altGr && ("Control" in held || "Alt" in held || "Meta" in held)
         if (single(k)) {
             if (chord) return if (held == CONTROL && k in EDITS) KeyAction.Edit(k) else null

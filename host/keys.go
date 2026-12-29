@@ -32,7 +32,10 @@ var namedKeys = map[string]keyCode{
 	"meta": {0x5B, true}, "win": {0x5B, true}, "os": {0x5B, true}, "super": {0x5B, true},
 	"contextmenu": {0x5D, true}, "numlock": {0x90, true}, "scrolllock": {0x91, false},
 	"audiovolumemute": {0xAD, false}, "audiovolumedown": {0xAE, false}, "audiovolumeup": {0xAF, false},
-	"mediatracknext": {0xB0, false}, "mediatrackprevious": {0xB1, false}, "mediaplaypause": {0xB3, false},
+	"mediatracknext": {0xB0, false}, "mediatrackprevious": {0xB1, false}, "mediaplaypause": {0xB3, false}, "mediastop": {0xB2, false},
+	"browserback": {0xA6, true}, "browserforward": {0xA7, true}, "browserrefresh": {0xA8, true}, "browserstop": {0xA9, true},
+	"browsersearch": {0xAA, true}, "browserfavorites": {0xAB, true}, "browserhome": {0xAC, true},
+	"altgraph": {0xA5, true}, // right Alt: without it AltGr+Q (@) arrives as Ctrl+Q
 }
 
 func init() {
