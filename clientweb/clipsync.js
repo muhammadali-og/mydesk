@@ -152,6 +152,7 @@ export async function beforePaste(dt) {
     if (caps.files && io.perm().files) {
       try { list = await collect(dt, caps.folders); } catch (e) { toast(e.message || 'Can\u2019t read those files'); return false; }
       if (!list.length && !text) return false;           // collect() has said why
+      if (list.length > MAX_FILES) { toast(TOO_MANY); return false; }   // else the host says so after 2000 of them
     } else if (!text) return noFiles();
   }
   let sig = signature(list.length ? '' : text, list);
