@@ -96,6 +96,15 @@ type Chromium struct {
 
 	shuttingDown bool
 
+	// MyDesk patch, see restart.go
+	launched  bool // the engine has started once: from then on errors are only logged
+	restarts  restartGuard
+	tries     int
+	pending   func()
+	timerProc uintptr
+	startURL  string
+	filters   []webFilter
+
 	// Resize debouncing
 	lastBounds  *w32.Rect
 	resizeTimer *time.Timer
@@ -149,8 +158,22 @@ func (e *Chromium) ShuttingDown() {
 }
 
 func (e *Chromium) errorCallback(err error) {
+	if e.launched { // MyDesk patch: one failed call must not end the app and its sessions
+		log.Printf("[WebView2] %v", err)
+		return
+	}
+	e.fatal(err)
+}
+
+func (e *Chromium) fatal(err error) {
 	e.globalErrorCallback(err)
 	os.Exit(1)
+}
+
+const externalScript = "window.external={invoke:s=>window.chrome.webview.postMessage(s)}"
+
+func (e *Chromium) createEnvironment() error {
+	return createCoreWebView2EnvironmentWithOptions(e.BrowserPath, e.DataPath, e.envCompleted, strings.Join(e.AdditionalBrowserArgs, " "))
 }
 
 func (e *Chromium) SetErrorCallback(callback func(error)) {
@@ -175,6 +198,7 @@ func (e *Chromium) Embed(hwnd uintptr) bool {
 		currentExeName := filepath.Base(windows.UTF16ToString(currentExePath))
 		dataPath = filepath.Join(os.Getenv("AppData"), currentExeName)
 	}
+	e.DataPath = dataPath
 
 	if e.BrowserPath != "" {
 		if _, err = os.Stat(e.BrowserPath); errors.Is(err, os.ErrNotExist) {
@@ -182,8 +206,7 @@ func (e *Chromium) Embed(hwnd uintptr) bool {
 		}
 	}
 
-	browserArgs := strings.Join(e.AdditionalBrowserArgs, " ")
-	if err := createCoreWebView2EnvironmentWithOptions(e.BrowserPath, dataPath, e.envCompleted, browserArgs); err != nil {
+	if err := e.createEnvironment(); err != nil {
 		e.errorCallback(fmt.Errorf("error calling Webview2Loader: %s", err.Error()))
 	}
 
@@ -209,7 +232,8 @@ func (e *Chromium) Embed(hwnd uintptr) bool {
 		w32.User32TranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
 		w32.User32DispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
 	}
-	e.Init("window.external={invoke:s=>window.chrome.webview.postMessage(s)}")
+	e.Init(externalScript)
+	e.launched = true
 	return true
 }
 
@@ -255,6 +279,7 @@ func (e *Chromium) Resize() {
 }
 
 func (e *Chromium) Navigate(url string) {
+	e.startURL = url
 	err := e.webview.Navigate(url)
 	if err != nil {
 		e.errorCallback(err)
@@ -309,9 +334,8 @@ func (e *Chromium) Release() uintptr {
 func (e *Chromium) EnvironmentCompleted(res uintptr, env *ICoreWebView2Environment) uintptr {
 	if env == nil {
 		err := syscall.Errno(res)
-		log.Printf("[WebView2] Environment creation failed with error code %v: %v\n", res, err)
-		if e.globalErrorCallback != nil {
-			e.globalErrorCallback(fmt.Errorf("failed to create WebView2 environment: %w", err))
+		if !e.retry("creating the environment", err) {
+			e.fatal(fmt.Errorf("failed to create WebView2 environment: %w", err))
 		}
 		return res
 	}
@@ -322,15 +346,19 @@ func (e *Chromium) EnvironmentCompleted(res uintptr, env *ICoreWebView2Environme
 	e.environment = env
 
 	err := env.CreateCoreWebView2Controller(e.hwnd, e.controllerCompleted)
-	if err != nil {
-		e.errorCallback(err)
+	if err != nil && !e.retry("creating the controller", err) {
+		e.fatal(err)
 	}
 	return 0
 }
 
 func (e *Chromium) CreateCoreWebView2ControllerCompleted(res uintptr, controller *ICoreWebView2Controller) uintptr {
-	if int32(res) < 0 {
-		e.errorCallback(fmt.Errorf("error creating controller with %08x: %s", res, syscall.Errno(res)))
+	if int32(res) < 0 || controller == nil {
+		err := fmt.Errorf("error creating controller with %08x: %s", res, syscall.Errno(res))
+		if !e.retry("creating the controller", err) {
+			e.fatal(err)
+		}
+		return 0
 	}
 
 	var err error
@@ -388,7 +416,9 @@ func (e *Chromium) CreateCoreWebView2ControllerCompleted(res uintptr, controller
 	}
 
 	atomic.StoreUintptr(&e.inited, 1)
-
+	if e.launched {
+		e.restore()
+	}
 	return 0
 }
 
@@ -483,7 +513,8 @@ func (e *Chromium) PermissionRequested(_ *ICoreWebView2, args *iCoreWebView2Perm
 func (e *Chromium) WebResourceRequested(sender *ICoreWebView2, args *ICoreWebView2WebResourceRequestedEventArgs) uintptr {
 	req, err := args.GetRequest()
 	if err != nil {
-		log.Fatal(err)
+		log.Printf("[WebView2] request: %v", err)
+		return 0
 	}
 	defer req.Release()
 
@@ -494,6 +525,7 @@ func (e *Chromium) WebResourceRequested(sender *ICoreWebView2, args *ICoreWebVie
 }
 
 func (e *Chromium) AddWebResourceRequestedFilter(filter string, ctx COREWEBVIEW2_WEB_RESOURCE_CONTEXT) {
+	e.filters = append(e.filters, webFilter{filter, ctx})
 	err := e.webview.AddWebResourceRequestedFilter(filter, ctx)
 	if err != nil {
 		e.errorCallback(err)
@@ -555,6 +587,9 @@ func (e *Chromium) NavigationCompleted(sender *ICoreWebView2, args *ICoreWebView
 }
 
 func (e *Chromium) ProcessFailed(sender *ICoreWebView2, args *ICoreWebView2ProcessFailedEventArgs) uintptr {
+	if kind, err := args.GetProcessFailedKind(); err == nil && e.recovers(kind) {
+		return 0
+	}
 	if e.ProcessFailedCallback != nil {
 		e.ProcessFailedCallback(sender, args)
 	}
