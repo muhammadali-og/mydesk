@@ -883,6 +883,14 @@ func (ss *session) injectInput(m *clientMsg) (refused bool) {
 		refused = true
 		return !ss.srv.adminPC // Windows refuses it by itself: the viewer is only told why
 	}
+	looked := false
+	typing := func() bool {
+		if looked && !ss.srv.adminPC {
+			return true // one look per message is enough to tell why
+		}
+		looked = true
+		return ok(atKeys)
+	}
 	switch m.T {
 	case "mm":
 		if !guarded() || !adminBlocked(atMove) {
@@ -909,7 +917,7 @@ func (ss *session) injectInput(m *clientMsg) (refused bool) {
 		}
 	case "text":
 		if len(m.S) <= 64<<10 {
-			typeText(m.S, func() bool { return ok(atKeys) })
+			typeText(m.S, typing)
 		}
 	case "key", "kd", "ku":
 		var k string
@@ -917,9 +925,7 @@ func (ss *session) injectInput(m *clientMsg) (refused bool) {
 			return false
 		}
 		if m.T == "key" {
-			if ok(atKeys) {
-				pressKey(k)
-			}
+			pressKey(k, typing) // a viewer can put a whole text in k
 		} else if kc, known := resolveKey(k); known {
 			down := m.T == "kd"
 			if down && ok(atKeys) || !down && (!guarded() || ss.isHeld(kc)) {

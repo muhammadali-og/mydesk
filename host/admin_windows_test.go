@@ -183,6 +183,11 @@ func TestAdminWindowAppears(t *testing.T) {
 	if len(*got) != 4 { // two characters, down and up
 		t.Errorf("typed %v", *got)
 	}
+	*got, left = nil, 2
+	ss.handle(&clientMsg{T: "key", K: jsonKey("taskmgr\nabc")}) // a text in place of a key's name
+	if len(*got) != 4 {
+		t.Errorf("typed as a key %v", *got)
+	}
 	*got, left = nil, 1
 	ss.handle(&clientMsg{T: "click", N: 2})
 	if !slices.Equal(*got, []string{"move", "mouse 2", "mouse 4"}) {
@@ -515,9 +520,11 @@ func TestTaskDialog(t *testing.T) {
 			post(h, wmKeyDown, 0x0D, 0)
 		}
 		post(hwnd, tdmClickButton, tpAllow, 0)
-		time.Sleep(1200 * time.Millisecond)
 		post(hwnd, clickVerification, 1, 0)
-		post(hwnd, tdmClickButton, tpAllow, 0)
+		for range 20 { // on a busy PC the first second starts late
+			time.Sleep(200 * time.Millisecond)
+			post(hwnd, tdmClickButton, tpAllow, 0)
+		}
 	})
 	if r.err != nil || r.button != tpAllow || !r.checked || r.took < promptGrace {
 		t.Errorf("allow with the box ticked: %+v", r)

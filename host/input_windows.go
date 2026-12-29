@@ -131,15 +131,20 @@ func resolveKey(name string) (keyCode, bool) {
 	return keyCode{vk: uint16(res & 0xFF)}, true
 }
 
-// pressKey presses and releases one key; unknown single characters are typed
-// as unicode so any symbol on the phone keyboard works.
-func pressKey(name string) {
-	if k, ok := lookupNamedKey(name); ok {
-		keyEvent(k, true)
-		keyEvent(k, false)
-		return
+// pressKey presses and releases one key, if ok; unknown ones are typed as
+// text, so any symbol on the phone keyboard works.
+func pressKey(name string, ok func() bool) {
+	k, named := lookupNamedKey(name)
+	if !named {
+		typeText(name, ok)
+	} else if ok() {
+		tapKey(k)
 	}
-	typeText(name, func() bool { return true })
+}
+
+func tapKey(k keyCode) {
+	keyEvent(k, true)
+	keyEvent(k, false)
 }
 
 func keyCombo(names []string) {
@@ -166,15 +171,15 @@ func typeText(s string, ok func() bool) {
 		}
 		switch r {
 		case '\n':
-			pressKey("Enter")
+			tapKey(namedKeys["enter"])
 			continue
 		case '\r':
 			continue
 		case '\t':
-			pressKey("Tab")
+			tapKey(namedKeys["tab"])
 			continue
 		case '\b':
-			pressKey("Backspace")
+			tapKey(namedKeys["backspace"])
 			continue
 		}
 		for _, u := range utf16.Encode([]rune{r}) {
