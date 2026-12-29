@@ -517,7 +517,8 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   // the remote pointer: the mouse wears its shape; drawn on the picture for fingers, or when the remote side moves it
   globalThis.Image = class {};
   const ptr = nodes.wrap.kids.find((n) => n.className === 'remote-pointer' || n.alt === '') || nodes.wrap.kids[1];
-  const mouse = (x, y) => { for (const f of nodes.stage.l.mousemove) f({ clientX: x, clientY: y }); };
+  nodes.stage.contains = () => true;
+  const mouse = (x, y) => { for (const f of window.l.mousemove) f({ clientX: x, clientY: y }); };
   waiting = 0; frame();
   v.handleHello({ w: 1000, h: 600, cursor: true, quality: 60, fps: 60, scale: 1 });
   assert.ok(sent.some((m) => m.t === 'cursor')); sent = [];
@@ -534,6 +535,24 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   v.handleCursor({ t: 'cur', id: 7 }); assert.match(nodes.wrap.style.cursor, /AAAA/);   // known by its id
   fire('touchstart', [[500, 300]], 1000); fire('touchend', []);
   assert.equal(ptr.hidden, false);
+  // a mouse: every button is itself, also for an older host, and says which press is a click of its own
+  frame(); sent = []; skew += 5000;
+  const on = (o, type, e) => { for (const f of o.l[type]) f({ type, detail: 1, preventDefault() {}, ...e }); };
+  const press = (button, detail = 1, x = 500, y = 300) => { on(nodes.stage, 'mousedown', { button, detail, clientX: x, clientY: y }); on(window, 'mouseup', { button }); };
+  press(3); assert.equal(said(), 'combo');
+  v.handleHello({ w: 1000, h: 600, cursor: true, sidebuttons: true }); sent = [];
+  for (const b of [0, 1, 2, 3, 4]) { press(b); assert.equal(said(), `md${b} mu${b}`); }
+  press(0); press(0, 2, 502, 301); press(0, 1, 502, 301);
+  assert.deepEqual(sent.filter((m) => m.t !== 'mu').map((m) => m.new ?? m.x), [0.5, true, 0.5, false, 0.502, true]); sent = [];
+  // a drag goes on to the edge when the mouse leaves the picture
+  mouse(1200, 300); frame(); assert.equal(sent.length, 0);
+  on(nodes.stage, 'mousedown', { button: 0, clientX: 900, clientY: 300 }); sent = []; mouse(1200, 300); on(window, 'mouseup', { button: 0 });
+  assert.deepEqual(sent.map((m) => [m.t, m.x]), [['mm', 1], ['mu', undefined]]); frame(); sent = [];
+  // Ctrl is let go when the keyboard goes elsewhere, and pressed again for the next click
+  const keys = () => { const l = sent.filter((m) => m.k).map((m) => m.t + ' ' + m.k); sent = []; return l; };
+  on(nodes.stage, 'keydown', { key: 'Control', ctrlKey: true }); on(nodes.stage, 'blur', {}); assert.deepEqual(keys(), ['kd Control', 'ku Control']);
+  on(nodes.stage, 'mousedown', { button: 0, clientX: 500, clientY: 300, ctrlKey: true }); on(window, 'mouseup', { button: 0 });
+  on(nodes.stage, 'keyup', { key: 'Control' }); on(nodes.stage, 'keyup', { key: 'PrintScreen' }); assert.deepEqual(keys(), ['kd Control', 'ku Control', 'key PrintScreen']);
   frame(); sent = []; performance.now = realNow;
 
   // the toolbar's right-click also with a long hold on the trackpad

@@ -56,6 +56,7 @@ type clientMsg struct {
 	Dy      float64         `json:"dy"`
 	S       string          `json:"s"`
 	K       json.RawMessage `json:"k"`
+	Ch      string          `json:"ch"` // kd: the character typed, if it isn't k
 	I       int             `json:"i"`
 	Seq     uint32          `json:"seq"`
 	Quality *int            `json:"quality"`
@@ -229,6 +230,7 @@ type session struct {
 	cursor   atomic.Int32         // the viewer shows the pointer itself; goes up each time it asks for the shape
 	movedTo  atomic.Int64         // where the viewer last put the pointer: x<<32 | y
 	movedAt  atomic.Int64         // ... and when, Unix ms
+	pressed  mousePress           // the last one; only for the goroutine that reads the messages
 	noVideo  atomic.Bool          // the viewer can't show the video track, or the encoder failed: JPEG frames
 	normal   atomic.Bool          // ended on purpose (bye, host user): the resume ticket dies with it
 	byHost   atomic.Bool          // ended by the person at the PC
@@ -687,9 +689,45 @@ func (ss *session) handleInput(m *clientMsg) {
 	// In service mode injection must happen on a thread attached to the
 	// current input desktop (sign-in screen, UAC prompt ...).
 	refused := false
+	isPress := m.T == "md" || m.T == "click"
+	if isPress {
+		ss.keepApart(m)
+		if ss.ctx.Err() != nil || !ss.permissions().Input { // ended or taken away while it waited
+			return
+		}
+	}
 	onInputDesktop(func() { refused = ss.injectInput(m) })
+	if isPress {
+		ss.pressed.at = time.Now()
+	}
 	if refused { // told from here: every session's input waits for that thread
 		ss.adminRefused()
+	}
+}
+
+type mousePress struct {
+	at      time.Time
+	b, x, y int
+}
+
+// keepApart waits until Windows can't take a click of its own (m.New) for the
+// second half of a double-click: it goes by when presses arrive, and after a
+// stall of the connection several clicks arrive at once.
+func (ss *session) keepApart(m *clientMsg) {
+	to := ss.movedTo.Load()
+	p := mousePress{b: m.B, x: int(int32(to >> 32)), y: int(int32(to))}
+	if m.T == "click" {
+		p.x, p.y = toScreen(ss.currentMon(), m.X, m.Y)
+	}
+	last := ss.pressed
+	ss.pressed = p
+	limit, w, h := doubleClick()
+	if !m.New || last.b != p.b || 2*max(p.x-last.x, last.x-p.x) > w || 2*max(p.y-last.y, last.y-p.y) > h {
+		return
+	}
+	select {
+	case <-ss.ctx.Done():
+	case <-time.After(time.Until(last.at.Add(limit + 20*time.Millisecond))): // Windows' clock steps by 16 ms
 	}
 }
 
@@ -846,6 +884,25 @@ func (ss *session) isHeld(k any) bool {
 	return ss.held[k]
 }
 
+// typedAs is the character to type instead of pressing its key, because the key
+// would give another one here: on the numpad nobody holds Shift for *, Caps Lock
+// may differ, or this keyboard doesn't have the character. Empty: press the key.
+func (ss *session) typedAs(k, ch string) string {
+	if ch == "" {
+		ch = k
+	}
+	r := []rune(ch)
+	if len(r) != 1 || r[0] == ' ' || pressGives(r[0], ss.isHeld(namedKeys["shift"])) {
+		return ""
+	}
+	for _, mod := range []string{"control", "alt", "altgraph", "meta"} {
+		if ss.isHeld(namedKeys[mod]) {
+			return "" // a shortcut
+		}
+	}
+	return ch
+}
+
 func (ss *session) movePointer(fx, fy float64) {
 	x, y := toScreen(ss.currentMon(), fx, fy)
 	ss.movedTo.Store(int64(x)<<32 | int64(uint32(int32(y))))
@@ -908,6 +965,8 @@ func (ss *session) injectInput(m *clientMsg) (refused bool) {
 		}
 		if m.T == "key" {
 			pressKey(k, typing) // a viewer can put a whole text in k
+		} else if s := ss.typedAs(k, m.Ch); m.T == "kd" && s != "" {
+			typeText(s, typing)
 		} else if kc, known := resolveKey(k); known {
 			down := m.T == "kd"
 			if down && ok(atKeys) || !down && (!guarded() || ss.isHeld(kc)) {
@@ -1098,7 +1157,7 @@ func (ss *session) captureLoop() {
 		ss.sendJSON(map[string]any{
 			"t": "hello", "host": ss.srv.deviceName(), "monitors": mons, "monitor": st.Monitor,
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
-			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "clipfiles": true, "clipfolders": true, "clipnews": true, "downloads": true, "switch": true, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.power != nil, "power": power,
+			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "clipfiles": true, "clipfolders": true, "clipnews": true, "downloads": true, "sidebuttons": true, "switch": true, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.power != nil, "power": power,
 			"cursor": true, "draw": true, "sysinfo": true, "wake": true, "macs": ownMACs(), "privacy": privacySupported(),
 			"fit": true, "res": canFitScreen(mon), "stat": true, "fine": vid.enc != nil,
 			"admin": ss.srv.adminPC, "elevate": ss.srv.elevator() != nil,

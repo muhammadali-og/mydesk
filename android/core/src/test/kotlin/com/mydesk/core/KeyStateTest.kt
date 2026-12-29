@@ -51,6 +51,8 @@ class KeyStateTest {
         val k = KeyState()
         k.down("Control", null); k.down("Alt", null)
         assertEquals(text("@"), k.down("q", "@"))
+        k.up("Alt"); k.down("AltGraph", null)
+        assertEquals(text("@"), k.down("@", null))
     }
 
     @Test fun namedKeysPassThrough() {

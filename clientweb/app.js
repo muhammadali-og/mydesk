@@ -973,7 +973,7 @@ $('fineOn').checked = viewer.isFine();
 $('fineOn').addEventListener('change', () => viewer.setFine($('fineOn').checked));
 $('infoOn').checked = lineOn;
 $('infoOn').addEventListener('change', () => { lineOn = $('infoOn').checked; LS.set('infoline', lineOn ? '1' : ''); showLine(); });
-viewer.setSender((o) => sendJSON(o), () => (conn && conn.channel ? conn.channel.bufferedAmount : 0));
+viewer.setSender((o) => conn?.phase === 'session' && sendJSON(o), () => (conn && conn.channel ? conn.channel.bufferedAmount : 0));
 clip.bind({ send: (o) => sendJSON(o), perm: () => (conn && conn.phase === 'session' ? conn.perm : {}), host: () => (conn && conn.host) || 'the remote device' });
 $('xfers').addEventListener('click', () => { if (document.activeElement === document.body) viewer.focusStage(); });   // its button may be gone, and the keyboard with it
 clip.initDrop($('app'), () => showTool('files'));
