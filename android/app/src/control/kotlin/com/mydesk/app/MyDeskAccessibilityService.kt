@@ -178,7 +178,7 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
             if (action != "move") owed.clear()
             when (action) {
                 "click" -> tap(s, px, py, 50)
-                "dblclick" -> { tap(s, px, py, 40); main.postDelayed({ svc()?.let { tap(it, px, py, 40) } }, 150) }
+                "dblclick" -> { tap(s, px, py, 40); main.postDelayed({ synchronized(lock) { if (!pressed) svc()?.let { tap(it, px, py, 40) } } }, 150) }
                 "rightclick" -> tap(s, px, py, 700) // long press
                 "down" -> {
                     resetDrag()
@@ -259,12 +259,13 @@ class AccessibilityInput(private val cap: ScreenCapturer) : InputSink {
         val ok = s.dispatchGesture(GestureDescription.Builder().addStroke(st).build(), object : android.accessibilityservice.AccessibilityService.GestureResultCallback() {
             override fun onCompleted(g: GestureDescription?) {
                 synchronized(lock) {
+                    if (stroke !== st) return // the next drag has begun, and this is not its end
                     inFlight = false
                     if (ending) { dragging = false; upRequested = false; stroke = null } else svc()?.let { pump(it, first = false) }
                 }
             }
             override fun onCancelled(g: GestureDescription?) {
-                synchronized(lock) { resetDrag() }
+                synchronized(lock) { if (stroke === st) resetDrag() }
             }
         }, null)
         if (!ok) resetDrag()
