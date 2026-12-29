@@ -250,7 +250,7 @@ option { background: var(--card); color: var(--ink); }
 .rows .has-wake .bmeta { padding-right: 128px; }
 .bgroup { grid-column: 1 / -1; padding: 12px 0 4px; font-size: 14px; line-height: 20px; color: var(--ink-2); font-weight: 600; }
 .bgroup:first-child { padding-top: 0; }
-#recentFind { width: 220px; }
+#recentFind { width: 220px; margin: 0 0 4px; }
 .first { display: grid; grid-template-columns: 284px minmax(0, 1fr); align-items: center; gap: 24px; }
 .first .pic { height: 112px; border: 1px dashed var(--edge); border-radius: 4px; background: transparent; }
 .first h2 { margin-bottom: 4px; }
@@ -414,6 +414,7 @@ option { background: var(--card); color: var(--ink); }
 .tool:active { background: var(--press); }
 .tool[aria-pressed="true"], .tool[aria-expanded="true"] { background: var(--main); color: var(--main-ink); }
 .tool .bdg { position: absolute; top: 2px; right: 2px; }
+.desk #dock .tool .bdg { position: static; }                         /* beside the word, not on it */
 #dock { display: flex; }
 #quick { display: flex; }
 .desk #dock { margin-left: auto; flex: 0 0 auto; align-items: center; }
@@ -645,7 +646,8 @@ option { background: var(--card); color: var(--ink); }
   .notice { padding: 12px 16px; }
   .notice-a { flex: 1 1 100%; }
   .notice-a .btn { flex: 1 1 0; }
-  #recentFind { flex: 1 1 100%; width: 100%; }
+  #recentFind { flex: 1 1 100%; width: 100%; margin-bottom: 8px; }
+  .own-phone { padding: 4px 12px; }
   .screen { padding: 0; }
   .screen.wall { padding: calc(var(--sat) + 16px) 16px calc(var(--sab) + 16px); }
   .screen:not(.wall) { display: flex; flex-direction: column; }
