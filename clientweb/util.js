@@ -23,10 +23,45 @@ export function el(tag, props, children) {
 
 export function toast(msg, info) {
   const box = $('toasts');
-  const t = el('div', { class: 'toast' + (info ? ' info' : ''), text: String(msg) });
+  const t = el('div', { class: 'toast' + (info ? '' : ' bad'), text: String(msg) });
   box.appendChild(t);
-  setTimeout(() => t.remove(), 3500);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 180); }, 3500);
   while (box.children.length > 3) box.firstChild.remove();
+}
+/** What was said about a session has no place after it. */
+export function clearToasts() { $('toasts').textContent = ''; }
+
+let asked = null;
+/** A question in our own box. text: "Title?\n\nMore about it". yes: what the button does ("Disconnect"). Resolves to true or false. */
+export function ask(text, yes, danger = false) {
+  const d = $('askDlg'), cut = text.indexOf('\n\n');
+  asked?.(false);
+  if (d.open) d.close('');
+  $('askTitle').textContent = cut < 0 ? text : text.slice(0, cut);
+  $('askTxt').textContent = cut < 0 ? '' : text.slice(cut + 2);
+  $('askOk').textContent = yes;
+  $('askOk').className = 'btn ' + (danger ? 'fill-bad' : 'primary');
+  d.returnValue = '';
+  d.showModal();
+  $(danger ? 'askNo' : 'askOk').focus();
+  d.onclose = () => { if (!d.open) asked?.(d.returnValue === 'ok'); };
+  return new Promise((done) => { asked = (yes) => { asked = null; done(yes); }; });
+}
+/** The thing asked about is gone: that is a no. */
+export function closeAsk() { if ($('askDlg').open) $('askDlg').close(''); }
+
+export const calm = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+/** Changes a list so that what stays glides to its new place and what is new fades in. */
+export function glide(list, change) {
+  if (calm() || !list.animate || !list.offsetParent) { change(); return; }
+  const was = new Map([...list.children].map((n) => [n, n.getBoundingClientRect()]));
+  change();
+  for (const n of list.children) {
+    const a = was.get(n), b = n.getBoundingClientRect();
+    if (b.top > innerHeight) break;
+    if (!a) { if (was.size) n.animate([{ opacity: 0 }, { opacity: 1 }], 200); }
+    else if (a.left !== b.left || a.top !== b.top) n.animate([{ transform: `translate(${a.left - b.left}px,${a.top - b.top}px)` }, { transform: 'none' }], { duration: 220, easing: 'cubic-bezier(.23,1,.32,1)' });
+  }
 }
 
 export function fmtSize(n) {
@@ -49,7 +84,8 @@ export function timeAgo(ts) {
   if (s < 60) return 'just now';
   if (s < 3600) return Math.floor(s / 60) + ' min ago';
   if (s < 86400) return Math.floor(s / 3600) + ' h ago';
-  return Math.floor(s / 86400) + ' d ago';
+  const d = Math.floor(s / 86400);
+  return d === 1 ? 'yesterday' : d + ' days ago';
 }
 
 let saver = null;

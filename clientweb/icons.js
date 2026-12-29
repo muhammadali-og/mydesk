@@ -1,4 +1,4 @@
-// Toolbar icons: one set, 24 x 24, drawn with the current text colour (style.css ".tool svg").
+// Icons of the session tools: one set, 24 x 24, drawn with the current text colour (style.css ".tool svg"). Always with a word.
 const PATHS = {
   keyboard: 'M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M18 10h.01M8 14h8',
   keys: 'M4 4h7v7H4zM13 13h7v7h-7zM7.5 14v6M4.5 17h6M14 7.5h5',
@@ -26,6 +26,7 @@ const PATHS = {
   privacy: 'M3 4h18v12H3zM8 20h8M3 16L21 4',
   swap: 'M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4',
   back: 'M15 5l-7 7 7 7',
+  more: 'M6 11.5v1M12 11.5v1M18 11.5v1',
   close: 'M5 5l14 14M19 5L5 19',
 };
 const NS = 'http://www.w3.org/2000/svg';

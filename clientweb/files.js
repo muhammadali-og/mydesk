@@ -103,16 +103,16 @@ function renderCrumbs() {
 function makeXfer(label, onCancel) {
   const bar = el('div', { class: 'xbar' });
   const txt = el('span', { class: 'xtxt', text: label });
-  const cancel = el('button', { type: 'button', class: 'btn small xcancel', text: 'Cancel' });
+  const cancel = el('button', { type: 'button', class: 'btn', text: 'Cancel' });
   const prog = el('div', { class: 'prog' }, [bar, txt]);
   const row = el('div', { class: 'xfer' }, [prog, cancel]);
   cancel.addEventListener('click', onCancel);
   $('xfers').appendChild(row);
   return {
-    progress(frac, text) { bar.style.width = Math.round(Math.min(1, Math.max(0, frac)) * 100) + '%'; txt.textContent = text; },
+    progress(frac, text) { bar.style.transform = 'scaleX(' + Math.min(1, Math.max(0, frac)).toFixed(3) + ')'; txt.textContent = text; },
     finish(text, ok) {
       cancel.remove();
-      bar.style.width = '100%';
+      bar.style.transform = 'none';
       txt.textContent = text;
       row.classList.add(ok ? 'ok' : 'bad');
       setTimeout(() => row.remove(), ok ? 4000 : 8000);
@@ -198,7 +198,7 @@ async function onEnd(m) {
 // ---------------------------------------------------------------- upload
 function enqueueUploads(files) {
   const dir = state.path;
-  if (!dir) { toast('Open a folder first'); return; }
+  if (!dir) { toast('Open a folder first, the file goes there'); return; }
   uploadAll(dir, files);
 }
 
@@ -322,7 +322,7 @@ export function initUI() {
   $('filesUp').addEventListener('click', () => { if (state.path) load(state.parent || ''); });
   $('filesRefresh').addEventListener('click', () => load(state.path));
   $('filesUpload').addEventListener('click', () => {
-    if (!state.path) { toast('Open a folder first'); return; }
+    if (!state.path) { toast('Open a folder first, the file goes there'); return; }
     $('fileInput').click();
   });
   $('fileInput').addEventListener('change', () => {

@@ -418,9 +418,10 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
 // the viewer's touch gestures, on a stand-in page: what each one sends to the remote device
 {
   const node = () => {
-    const l = {};
+    const l = {}, cls = new Set();
+    const classList = { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c), toggle: (c, on = !cls.has(c)) => { if (on) cls.add(c); else cls.delete(c); } };
     return {
-      l, children: [], style: {}, classList: { toggle() {} }, dataset: {}, hidden: false, clientWidth: 1000, clientHeight: 600,
+      l, children: [], style: { setProperty() {} }, classList, remove() {}, animate: () => ({}), dataset: {}, hidden: false, clientWidth: 1000, clientHeight: 600,
       addEventListener: (t, f) => { (l[t] ||= []).push(f); }, setAttribute() {}, appendChild() {}, focus() {}, blur() {}, play: async () => {},
       getContext: () => ({ fillRect() {}, clearRect() {}, drawImage() {} }), getBoundingClientRect: () => ({ left: 0, top: 0, right: 1000, bottom: 600, width: 1000, height: 600 }),
     };
@@ -580,7 +581,7 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   // the pointer is as large as in the picture, never tiny; while Windows draws it into the picture there is no second one
   const arrow = nodes.wrap.kids.find((n) => n.className === 'remote-pointer');
   globalThis.Image ||= class {};
-  const place = (w, h, m) => { nodes.stage.clientWidth = w; nodes.stage.clientHeight = h; v.handleHello(m); v.layout(); };
+  const place = (w, h, m) => { nodes.stage.clientWidth = nodes.app.clientWidth = w; nodes.stage.clientHeight = nodes.app.clientHeight = h; v.handleHello(m); v.layout(); };
   place(960, 540, { ...hello, w: 1920, h: 1080, monitors: [{ i: 0, w: 1920, h: 1080 }] });
   v.handleCursor({ id: 5, png: 'x', hx: 4, hy: 2 }); v.handleCursorPos({ x: 0.5, y: 0.5 });
   assert.equal(arrow.style.transform, 'translate(478px,269px) scale(0.5)');
