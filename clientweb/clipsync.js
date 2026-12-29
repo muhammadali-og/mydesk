@@ -157,7 +157,7 @@ export async function beforePaste(dt) {
   let sig = signature(list.length ? '' : text, list);
   if (native && sig !== 'text:') try { const n = await native.seq(); if (my === life) seenSeq = n; sig = 'seq:' + n; } catch { /* compare the content then */ }
   if (my !== life) return false;
-  if (sending && sending.sig === sig) return arrived();
+  if (sending && sending.sig === sig && !sending.job.ended) return arrived();
   if (!shouldSend(sig, lastLocal, remoteNewer)) return;
   if (list.length) { sendFiles(list, sig); return arrived(); }
   if (io.send({ t: 'clipset', text })) lastLocal = sig;
@@ -174,7 +174,7 @@ async function pushLocal(pasting) {
   let sig = 'seq:' + seq;
   if (my !== life) return false;
   if (seenSeq === null && !pasting) { seenSeq = seq; return; }   // only what is copied from now on goes there by itself
-  if (sending && sending.sig === sig) return pasting ? arrived() : undefined;
+  if (sending && sending.sig === sig && !sending.job.ended) return pasting ? arrived() : undefined;
   if (seenSeq !== null && seq !== seenSeq) { remoteNewer = false; missed = false; }
   else if (!pasting || !shouldSend(sig, lastLocal, remoteNewer)) return;
   const c = await native.read(pasting);

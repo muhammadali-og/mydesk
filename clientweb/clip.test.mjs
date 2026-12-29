@@ -87,6 +87,13 @@ const texts = () => sent.filter((m) => m.t === 'clipset').map((m) => m.text);
   assert.equal(fs.filter((m) => m.name === 'slow').length, 1);
   files.onJSON({ t: 'fs_done', rid: fs.at(-1).rid });
   assert.deepEqual([await first, await again], [true, false]);
+  const long = files.uploadAll('@downloads', [file('long')]), one = file('one');   // cancelled while it waited behind another copy: Ctrl+V starts anew
+  clip.beforePaste(paste('', [one])); await tick(); press('Cancel');
+  const anew = clip.beforePaste(paste('', [one])); await tick();
+  files.onJSON({ t: 'fs_done', rid: fs.at(-1).rid }); await long; await tick();
+  files.onJSON({ t: 'fs_done', rid: fs.at(-1).rid });
+  assert.equal(await anew, true);
+  assert.equal(fs.filter((m) => m.name === 'one').length, 1);
   clip.reset(); clip.setCaps(CAPS);
   perm.files = false; toasts.length = 0;
   assert.equal(await clip.beforePaste(paste('', [file('big')])), false);

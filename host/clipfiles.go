@@ -42,6 +42,7 @@ type clipItem struct {
 type clipState struct {
 	mu    sync.Mutex
 	grp   *clipGroup // being received
+	last  uint32     // the fs_put that brought its last file so far
 	items []clipItem
 
 	own sync.Mutex // held while this session changes the clipboard

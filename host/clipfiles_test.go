@@ -413,6 +413,15 @@ func TestClipboardFiles(t *testing.T) {
 	if _, err := os.Stat(first); err == nil {
 		t.Error("the refused group is still there")
 	}
+	first = put(33, "one.txt", []byte("1"), true) // cancelled when its last byte had arrived, before the next file began
+	ss.handle(&clientMsg{T: "fs_cancel", Rid: 99})
+	if _, err := os.Stat(first); err != nil {
+		t.Error("the end of another transfer drops the group")
+	}
+	ss.handle(&clientMsg{T: "fs_cancel", Rid: 33})
+	if _, err := os.Stat(first); err == nil {
+		t.Error("the files of a cancelled copy stay for the next one")
+	}
 	alone := put(32, "two.txt", []byte("2"), true)
 	ss.dropFiles() // the session ends in the middle of a group
 	if _, err := os.Stat(alone); err == nil {
