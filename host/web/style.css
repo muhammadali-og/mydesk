@@ -52,25 +52,26 @@ button, input, textarea, select { font: inherit; color: inherit; }
   background: var(--bg);
   overflow: auto;
 }
-#loginForm { width: 100%; max-width: 340px; display: flex; flex-direction: column; gap: 12px; text-align: center; }
+#loginForm { width: 100%; max-width: 380px; padding: 32px 24px 20px; display: flex; flex-direction: column; gap: 12px; text-align: center; background: var(--panel); border-radius: 20px; }
 #loginForm h1 { margin: 4px 0 0; font-size: 26px; }
 .logo { align-self: center; }
 .sub { margin: 0 0 8px; color: var(--muted); }
 .err { min-height: 1.35em; margin: 0; color: var(--danger); font-size: 14px; }
 #pw {
   min-height: 48px; padding: 0 14px; font-size: 16px;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
 }
 #pw:focus { border-color: var(--accent); }
 
 /* ---------- buttons ---------- */
 .btn {
-  min-height: 44px; padding: 0 14px; border-radius: 4px; font-weight: 700;
+  min-height: 44px; padding: 0 14px; border-radius: 10px; font-weight: 700;
   background: var(--panel2); border: 1px solid var(--line); cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center; text-align: center;
   user-select: none; -webkit-user-select: none; touch-action: manipulation;
 }
-.btn:active { filter: brightness(1.25); }
+.btn { transition: transform .12s cubic-bezier(.23, 1, .32, 1); }
+.btn:active { transform: scale(.96); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn.big { min-height: 48px; font-weight: 600; font-size: 16px; }
 .btn.small { min-height: 44px; padding: 0 12px; font-size: 14px; }
@@ -99,7 +100,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 
 #banner {
   position: absolute; left: 50%; top: calc(var(--sat) + 10px); transform: translateX(-50%);
-  max-width: calc(100% - 24px); padding: 10px 16px; border-radius: 4px;
+  max-width: calc(100% - 24px); padding: 10px 16px; border-radius: 16px;
   background: var(--panel); border: 1px solid var(--line);
   box-shadow: 0 8px 24px rgba(0,0,0,.4); text-align: center; pointer-events: none; z-index: 20;
 }
@@ -120,14 +121,14 @@ button, input, textarea, select { font: inherit; color: inherit; }
   padding: 0 16px;
 }
 .toast {
-  max-width: 100%; padding: 10px 16px; border-radius: 4px; background: #ff9a8c; color: #17201c;
+  max-width: 100%; padding: 10px 16px; border-radius: 10px; background: #ff9a8c; color: #17201c;
   border: 1px solid #ff9a8c; box-shadow: 0 8px 24px rgba(0,0,0,.4); word-break: break-word;
 }
 .toast.info { background: #eef2ef; border-color: #eef2ef; }
 
 /* ---------- floating button ---------- */
 #fab {
-  position: absolute; z-index: 25; width: 48px; height: 48px; border-radius: 4px;
+  position: absolute; z-index: 25; width: 48px; height: 48px; border-radius: 14px;
   background: var(--panel); border: 1px solid var(--line);
   box-shadow: 0 8px 24px rgba(0,0,0,.4);
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
@@ -143,10 +144,13 @@ button, input, textarea, select { font: inherit; color: inherit; }
   background: var(--panel); box-shadow: 0 -8px 24px rgba(0,0,0,.4);
   padding: 8px calc(var(--sar) + 12px) calc(var(--sab) + 12px) calc(var(--sal) + 12px);
   touch-action: pan-y; -webkit-user-select: none; user-select: none;
+  border-radius: 20px 20px 0 0; animation: up .32s cubic-bezier(.32, .72, 0, 1);
 }
+@keyframes up { from { translate: 0 40%; opacity: 0; } }
 @media (min-width: 700px) {
-  #sheet { left: 50%; right: auto; width: 640px; transform: translateX(-50%); }
+  #sheet { left: 50%; right: auto; width: 640px; margin-left: -320px; }
 }
+@media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .status { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status.ok::before, .status.bad::before {
@@ -155,7 +159,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .status.bad::before { background: var(--danger); }
 
 .tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 8px; margin: 6px 0; }
-.tools .btn { flex-direction: column; min-height: 52px; padding: 6px 4px; font-size: 13px; line-height: 1.15; }
+.tools .btn { flex-direction: column; min-height: 64px; border-color: transparent; border-radius: 14px; padding: 6px 4px; font-size: 13px; line-height: 1.15; }
 .tools .btn small { color: inherit; font-size: 12px; font-weight: 400; }
 
 .panel { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
@@ -167,7 +171,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 
 textarea {
   width: 100%; min-height: 70px; padding: 10px 12px; font-size: 16px; resize: vertical;
-  background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
   -webkit-user-select: text; user-select: text;
 }
 textarea:focus { border-color: var(--accent); }
@@ -180,7 +184,7 @@ textarea:focus { border-color: var(--accent); }
 }
 
 /* ---------- files ---------- */
-.filelist { display: flex; flex-direction: column; max-height: 38vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 4px; }
+.filelist { display: flex; flex-direction: column; max-height: 38vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; }
 .frow {
   display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 12px; width: 100%;
   background: transparent; border: 0; border-bottom: 1px solid var(--line); text-align: left; cursor: pointer;
@@ -193,6 +197,6 @@ textarea:focus { border-color: var(--accent); }
 .frow .sz { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
 .empty { padding: 14px; color: var(--muted); text-align: center; }
 
-.prog { position: relative; height: 26px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+.prog { position: relative; height: 26px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
 .prog #upBar { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--accent); opacity: .3; }
 .prog span { position: relative; display: block; text-align: center; font-size: 13px; line-height: 24px; }

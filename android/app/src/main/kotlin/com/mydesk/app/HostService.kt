@@ -196,18 +196,21 @@ class HostService : Service() {
         }
     }
 
+    private var since = 0L // the first visitor of now came
+
     private fun buildNotification(id: String, capturing: Boolean, sessions: Int, who: String): Notification {
-        val title = "MyDesk · ID " + AppCore.fmtId(id).ifEmpty { "…" }
         val always = AppCore.captureMode == AppCore.MODE_ALWAYS
         val rw = curResumeWho
-        val text = when {
-            sessions == 0 && rw.isNotEmpty() -> "Waiting for $rw to reconnect…"
-            sessions > 0 && capturing -> "Connected: $who"
-            sessions > 0 -> "$who connected — tap to share screen"
-            !always -> "Ready for connections"
-            capturing -> "Waiting for connections"
-            else -> "Tap to resume sharing"
+        val someone = if (sessions > 1) "$sessions devices are connected" else "Someone is connected"
+        // As on the page: a name that a stranger chose never begins the sentence.
+        val (title, text) = when {
+            sessions == 0 && rw.isNotEmpty() -> "The connection was lost" to "Waiting for $rw to come back"
+            sessions > 0 && capturing -> "$someone and sees this phone" to who
+            sessions > 0 -> "$someone and waits for the picture" to "Tap to show this screen to $who"
+            !always || capturing -> "This phone can be reached" to "Nobody is connected"
+            else -> "This screen is not shared now" to "Tap to share it again"
         }
+        if (sessions == 0) since = 0 else if (since == 0L) since = System.currentTimeMillis()
         val wantCapture = !capturing && (sessions > 0 || always)
         val pi = PendingIntent.getActivity(this, 1, openIntent(wantCapture), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         fun service(req: Int, action: String) = PendingIntent.getService(
@@ -218,10 +221,13 @@ class HostService : Service() {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text)) // all the names
+            .setSubText(AppCore.fmtId(id).ifEmpty { null }?.let { "ID $it" })
+            .setColor(AppCore.SUN)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(pi)
+            .setShowWhen(sessions > 0).setUsesChronometer(sessions > 0).setWhen(since) // how long already
             .apply { if (sessions > 0) addAction(0, "Disconnect", service(5, ACTION_END)) }
             .addAction(0, "Stop sharing", service(2, ACTION_STOP))
             .build()

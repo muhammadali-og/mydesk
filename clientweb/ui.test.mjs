@@ -819,4 +819,22 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.equal(log.at(-1), 'saveDrop');
 }
 
+// Settings, Look: kept, forgotten again, set before the first picture, and nothing breaks without storage
+{
+  const { runInNewContext } = await import('node:vm'), code = (await import('node:fs')).readFileSync(new URL('look.js', import.meta.url), 'utf8');
+  const start = (store) => {
+    const root = { dataset: {} }, metas = [{ media: '(prefers-color-scheme: light)' }, { media: '(prefers-color-scheme: dark)' }], window = {};
+    const localStorage = { getItem: (k) => { if (!store) throw new Error('blocked'); return store[k] ?? null; }, setItem: (k, v) => { if (!store) throw new Error('blocked'); store[k] = v; }, removeItem: (k) => { delete store[k]; } };
+    runInNewContext(code, { window, localStorage, document: { documentElement: root, querySelectorAll: () => metas } });
+    return { look: window.mydeskLook, root, bars: () => metas.map((m) => m.media) };
+  };
+  const store = {}, a = start(store);
+  assert.deepEqual([a.look.get(), a.root.dataset.look], ['auto', undefined]);
+  a.look.set('night'); assert.deepEqual([a.look.get(), a.root.dataset.look, ...a.bars()], ['night', 'night', 'not all', 'all']);
+  assert.equal(start(store).root.dataset.look, 'night');
+  a.look.set('auto'); assert.deepEqual([store['mydesk.look'], a.root.dataset.look, a.bars()[0]], [undefined, undefined, '(prefers-color-scheme: light)']);
+  assert.equal(start({ 'mydesk.look': 'purple' }).look.get(), 'auto');
+  const b = start(null); b.look.set('day'); assert.equal(b.root.dataset.look, 'day');
+}
+
 console.log('ui.test.mjs: all passed');

@@ -52,7 +52,8 @@ import kotlin.math.ceil
 
 class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
-    private var night = false // a session is on the screen: dark whatever the phone's theme
+    private var night = false // a session is on the screen, or Settings say so: dark whatever the phone's theme
+    private var day = false   // Settings say light
     private var chooserCb: ValueCallback<Array<Uri>>? = null
     private var pushPending = false
     private var rendererGone = false
@@ -283,6 +284,7 @@ class MainActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         web.settings.textZoom = (newConfig.fontScale * 100).toInt() // a WebView reads it only when it is made
+        paintAround() // the theme can change while the app runs
         web.post { readCorners() } // another display of a foldable, or the other half of the screen, in the same size
     }
 
@@ -565,7 +567,8 @@ class MainActivity : AppCompatActivity() {
                 "setImmersive" -> {
                     val on = a.optBoolean("on")
                     val dark = a.optBoolean("night")
-                    runOnUiThread { night = dark; paintAround(); applyImmersive(on) }
+                    val light = a.optBoolean("day")
+                    runOnUiThread { night = dark; day = light; paintAround(); applyImmersive(on) }
                     ok()
                 }
                 "setSession" -> {
@@ -609,7 +612,7 @@ class MainActivity : AppCompatActivity() {
 
     /** What is seen around the page (behind the system bars, beside the camera, before the page is there) has its colour. */
     private fun paintAround() {
-        val dark = night || resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val dark = night || !day && resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val color = ContextCompat.getColor(this, if (dark) R.color.page_dark else R.color.page_light)
         web.setBackgroundColor(color)
         window.decorView.setBackgroundColor(color)
@@ -619,11 +622,6 @@ class MainActivity : AppCompatActivity() {
             isAppearanceLightStatusBars = !dark
             isAppearanceLightNavigationBars = !dark
         }
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) { // the theme changes while the app runs
-        super.onConfigurationChanged(newConfig)
-        paintAround()
     }
 
     private fun applyImmersive(on: Boolean) {

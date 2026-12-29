@@ -60,7 +60,7 @@ func TestFrontEndEndsSessions(t *testing.T) {
 	ss.ctx, ss.stop = context.WithCancel(context.Background())
 	go func() { <-ss.ctx.Done(); close(ended) }()
 	u.srv.addSession(ss)
-	if st := next(); len(st.Sessions) != 1 || st.Sessions[0] != (frontSession{"s1", "Phone", true, false}) {
+	if st := next(); len(st.Sessions) != 1 || st.Sessions[0] != (frontSession{"s1", "Phone", true, false, st.Sessions[0].Since}) || st.Sessions[0].Since == 0 {
 		t.Fatalf("state with a session = %+v", st)
 	}
 
@@ -160,11 +160,11 @@ func TestBarTexts(t *testing.T) {
 		who, what string
 	}{
 		{nil, "", ""},
-		{[]frontSession{{"1", "Phone", false, false}}, "Phone", "can see this PC"},
-		{[]frontSession{{"1", "Phone", false, false}, {"2", "Laptop", true, false}}, "Phone and 1 more", "can see and control this PC"},
-		{[]frontSession{{"2", "Laptop", true, true}}, "Laptop", "can see and control this PC as administrator"},
+		{[]frontSession{{"1", "Phone", false, false, 0}}, "“Phone”", "Someone can see this PC"},
+		{[]frontSession{{"1", "Phone", false, false, 9940}, {"2", "Laptop", true, false, 9000}}, "16 min, “Phone”, “Laptop”", "2 devices can control this PC"},
+		{[]frontSession{{"2", "Laptop", true, true, 1000}}, "as administrator, 2 h 30 min, “Laptop”", "Someone can control this PC"},
 	} {
-		if who, what := barTexts(c.list); who != c.who || what != c.what {
+		if what, who := barTexts(c.list, time.Unix(10000, 0)); who != c.who || what != c.what {
 			t.Errorf("%v: %q %q", c.list, who, what)
 		}
 	}

@@ -1993,6 +1993,7 @@ detectBridge().then((bridge) => {
   });
   sessionsTab.hidden = false;
   $('v-home').classList.remove('solo');
+  if (window.mydeskLook.get() !== 'auto') host.setImmersive(false);      // the colours around the page
   setTab(currentTab);
 }).catch(() => { $('v-home').classList.add('solo'); });
 document.fonts?.ready.then(() => { moveMark(true); markTopic(true); });
