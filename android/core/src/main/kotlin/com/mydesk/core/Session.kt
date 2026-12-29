@@ -55,6 +55,7 @@ class Session internal constructor(
     private var idleChecked = System.nanoTime()
     private var idleWarned = false
     private var noFrameSince = 0L // 0: frames are coming
+    private var hadFrame = info.resumed // someone at the phone has allowed the capture
     private var statusTold = ""
 
     private val stopped = AtomicBoolean(false)
@@ -201,7 +202,7 @@ class Session internal constructor(
             "chat" -> {
                 var text = m.optString("text")
                 if (text.codePointCount(0, text.length) > 4000) text = text.substring(0, text.offsetByCodePoints(0, 4000))
-                if (text.isNotEmpty()) host.chat.add(sid, name, "remote", text).also { host.changed() }
+                if (text.isNotEmpty()) { host.chat.add(sid, name, "remote", text); host.changed(); host.chatted(name, text) }
                 return
             }
         }
@@ -261,7 +262,7 @@ class Session internal constructor(
         val cb = host.clipboard
         if (cb == null) { err("clipboard is not available on this device"); return }
         try {
-            if (t == "clipget") sendJson(JSONObject().put("t", "clip").put("text", cb.get() ?: ""))
+            if (t == "clipget") cb.get().let { c -> sendJson(JSONObject().put("t", "clip").put("text", c.text).also { if (c.why.isNotEmpty()) it.put("why", c.why) }) }
             else cb.set(m.optString("text"))
         } catch (e: Exception) { err("clipboard: " + (e.message ?: "failed")) }
     }
@@ -311,15 +312,17 @@ class Session internal constructor(
                     when (val a = keys.down(k, m.opt("ch") as? String)) {
                         is KeyAction.Text -> inp.text(a.s)
                         is KeyAction.Key -> pressKey(inp, a.name)
+                        is KeyAction.Edit -> inp.edit(a.k)
                         null -> {}
                     }
                 }
                 "ku" -> keyName(m.opt("k"))?.let { keys.up(it) }
                 "combo" -> {
                     val a = m.optJSONArray("k") ?: return
-                    // Android has no modifier chords; act on the last non-modifier key only when no modifier is held
+                    // Android has no modifier chords; act on a single key, and on those for copy and paste
                     val ks = (0 until minOf(a.length(), 6)).map { a.optString(it) }
                     if (ks.none { it in MODIFIERS } && ks.size == 1) pressKey(inp, ks[0])
+                    else if (ks.size == 2 && ks[0] == "Control" && ks[1] in KeyState.EDITS) inp.edit(ks[1])
                 }
                 "action" -> when (m.optString("a")) {
                     "desktop" -> inp.key("Home")
@@ -351,13 +354,16 @@ class Session internal constructor(
         val msg = when {
             idleWarned -> "This session ends in a minute because nothing is happening. Move the mouse or press a key to stay."
             noFrameSince != 0L && System.nanoTime() - noFrameSince >= NO_FRAME_MS * 1_000_000 ->
-                "The phone is locked or stopped sharing its screen. The picture comes back when someone there unlocks it and allows sharing."
+                if (!hadFrame) "Waiting for someone at the phone to allow screen sharing."
+                else "The phone is locked or stopped sharing its screen. The picture comes back when someone there unlocks it and allows sharing."
             else -> ""
         }
         if (msg == statusTold) return
         statusTold = msg
         sendJson(JSONObject().put("t", "status").put("msg", msg))
     }
+
+    private fun gotFrame() { noFrameSince = 0L; hadFrame = true }
 
     /** No picture to send right now. */
     private fun noFrame(ms: Long) {
@@ -461,7 +467,7 @@ class Session internal constructor(
             val vo = v
             if (vo != null) { // the track paces itself; this thread only watches
                 if (!src.ready()) { noFrame(50); continue }
-                noFrameSince = 0L
+                gotFrame()
                 if (src.width != screenW || src.height != screenH) { reconfig.set(true); continue }
                 if (forceKey.getAndSet(false)) vo.refresh()
                 sleep(50)
@@ -474,7 +480,7 @@ class Session internal constructor(
             if (!waitForSlot()) return
             val frame = src.frame()
             if (frame == null) { noFrame(50); continue }
-            noFrameSince = 0L
+            gotFrame()
             if (src.width != screenW || src.height != screenH) { reconfig.set(true); continue }
             val e = enc ?: continue
             val packed = TileEncoder.pack(frame, outW, outH)

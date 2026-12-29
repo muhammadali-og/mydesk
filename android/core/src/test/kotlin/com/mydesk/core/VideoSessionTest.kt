@@ -98,6 +98,7 @@ class VideoSessionTest {
         val screen = LateScreen()
         val c = connect(FakeVideo(), screen)
         assertThrows(AssertionError::class.java) { c.nextJson("hello", 1500) } // the viewer's 5 s watchdog must not start yet
+        assertTrue(c.nextJson("status").getString("msg").startsWith("Waiting for someone"))
         screen.ready = true
         assertTrue(c.nextJson("hello").optBoolean("video"))
     }
