@@ -38,7 +38,7 @@ CloseApplications=no
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 Name: "autostart"; Description: "Start MyDesk with &Windows (minimized in the tray)"; GroupDescription: "Options:"
 Name: "firewall"; Description: "Allow MyDesk through the Windows &Firewall (needed for direct peer-to-peer connections)"; GroupDescription: "Options:"
-Name: "service"; Description: "Install as Windows &service (control the lock screen and UAC prompts)"; GroupDescription: "Options:"; Flags: unchecked
+Name: "service"; Description: "&Reach this PC when nobody is at it: also at the lock screen and after a restart (runs as a Windows service)"; GroupDescription: "Options:"; Flags: unchecked
 
 [Files]
 Source: "..\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -48,8 +48,8 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
-; Start with Windows: the app creates a logon task for the installing user, the same
-; thing its own "Start with Windows" switch does (it no longer uses the HKCU Run key)
+; Start with Windows: an entry in the installing user's list of startup apps, the same
+; thing the app's own "Start with Windows" switch does
 Filename: "{app}\{#AppExe}"; Parameters: "-autostart keep"; Flags: runhidden waituntilterminated runasoriginaluser; \
     Tasks: autostart; StatusMsg: "Setting up Start with Windows..."
 ; firewall rule for direct P2P (inbound UDP/TCP for the program, any profile)

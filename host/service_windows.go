@@ -8,9 +8,9 @@ package main
 //	mydesk.exe -service install    copy to Program Files, register, start
 //	mydesk.exe -service uninstall  stop and remove (settings are kept)
 //	mydesk.exe -service run        what the service control manager starts
-//	mydesk.exe -service start      start it again after "Exit completely"
+//	mydesk.exe -service start      start it again after Exit
 //
-// "Exit completely" (serviceexit_windows.go) makes the service stop itself and
+// Exit (serviceexit_windows.go) makes the service stop itself and
 // not start with Windows any more, until a person opens MyDesk on this PC.
 //
 // The service (LocalSystem, session 0) owns the device identity, the server
@@ -641,7 +641,7 @@ func installService(importFrom string) error {
 	}
 	_ = s.SetRecoveryActionsOnNonCrashFailures(true)
 	if err := allowUsersToStart(s.Handle); err != nil {
-		fmt.Println("  warning: opening MyDesk after \"Exit completely\" will need an administrator:", err)
+		fmt.Println("  warning: opening MyDesk after Exit will need an administrator:", err)
 	}
 	if err := enableSoftwareSAS(); err != nil {
 		fmt.Println("  warning: could not allow Ctrl+Alt+Del for services:", err)

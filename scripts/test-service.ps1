@@ -1,4 +1,4 @@
-# Real test of service mode's "Exit completely": installs the MyDesk service, so run it only on a
+# Real test of service mode's Exit: installs the MyDesk service, so run it only on a
 # throwaway machine (.github/workflows/service.yml does). Needs an elevated prompt and dist\mydesk.exe.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This installs a service and adds a user: only for the GitHub runner.' }
@@ -33,7 +33,7 @@ if ((AsUser "$env:WINDIR\System32\sc.exe" @('config', 'MyDesk', 'start=', 'disab
 Expect 'a user has no other rights' Running Auto
 
 if ((AsUser "$env:WINDIR\System32\sc.exe" @('control', 'MyDesk', '200')) -ne 0) { throw 'exit control refused' }
-Expect 'exit completely' Stopped Manual
+Expect 'exit' Stopped Manual
 Start-Sleep 25                                   # the recovery actions would have restarted it after 5 s
 Expect 'it stays off' Stopped Manual 1
 Start-Process $exe '--minimized' -Wait           # Start with Windows
@@ -49,5 +49,11 @@ Expect 'back after a crash' Running Auto 40
 if ((AsUser "$env:WINDIR\System32\sc.exe" @('control', 'MyDesk', '200')) -ne 0) { throw 'exit control refused' }
 Expect 'exited again' Stopped Manual
 & dist\mydesk.exe -service install | Out-Host    # an update
+Expect 'installed again' Running Auto
+if ((AsUser "$env:WINDIR\System32\sc.exe" @('control', 'MyDesk', '201')) -ne 0) { throw 'startup control refused' }
+Expect 'Start with Windows switched off: goes on, but not at the next boot' Running Manual
+if ((AsUser "$env:WINDIR\System32\sc.exe" @('control', 'MyDesk', '202')) -ne 0) { throw 'startup control refused' }
+Expect 'switched on again' Running Auto
+& dist\mydesk.exe -service install | Out-Host
 Expect 'installing turns it on' Running Auto
 & $exe -service uninstall | Out-Host

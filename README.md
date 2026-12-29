@@ -84,9 +84,9 @@ The **MyDesk app** then:
 
 While someone is connected, a **bar at the top of the screen** says who it is and has a **Disconnect** button.
 
-Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy my ID, Start with Windows, Quit). **Quit ends every session**, and so does ending MyDesk in the Task Manager: nobody stays connected when nothing on the screen shows it.
+Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy my ID, Start with Windows, Exit).
 
-**To switch MyDesk off completely,** choose **Exit completely** in the tray menu or under Settings. Nobody can connect any more, not even trusted devices, until you open MyDesk again. In service mode that also holds after a restart of the PC. Ending `mydesk.exe` in the Task Manager is not the same: the service then starts it again, so that the PC stays reachable. Without service mode, *Start with Windows* starts MyDesk again at the next sign-in.
+**Exit** in the tray menu or under Settings **switches MyDesk off completely**: every session ends and nobody can connect any more, not even trusted devices, until you open MyDesk again. In service mode the PC then also stays unreachable after a restart, until somebody signs in with *Start with Windows* on, or opens MyDesk. Ending `mydesk.exe` in the Task Manager is not the same: the service then starts it again, so that the PC stays reachable. *Start with Windows* starts MyDesk again at the next sign-in. It is in Windows' own list too (Settings > Apps > Startup, or the Task Manager), and switching it off there works just as well.
 
 Incoming requests pop up with **Allow full control / Allow viewing only / Reject**. Without the installer: `dist\mydesk.exe` (GUI) or `dist\mydesk-console.exe -headless` (console).
 
@@ -188,7 +188,7 @@ Afterwards:
 | Set the unattended password | Settings in the window (Windows asks for administrator approval), or elevated: `mydesk.exe -machine -set-password` |
 | Change the name (or the optional relay server) | Settings in the window, or elevated: `mydesk.exe -machine -name "Home PC"` (`-server …`, `-server-key …`) |
 | Trusted devices | Trust a device in the MyDesk prompt on the PC when you allow it (pick 1, 7 or 30 days, or Always). Elevated: `mydesk.exe -machine -trusted` lists them, `-untrust <device ID or key>`, `-untrust-all`, `-trust on\|off`, `-trust-remember on\|off` (`-trust-remember-days 7\|30\|90\|0`) |
-| Switch off until you open MyDesk again | **Exit completely** in the tray menu or Settings (no administrator needed) |
+| Switch off until you open MyDesk again | **Exit** in the tray menu or Settings (no administrator needed) |
 | Remove | elevated: `mydesk.exe -service uninstall` (settings stay in `C:\ProgramData\MyDesk`; delete that folder to forget the ID) |
 | Logs | `C:\ProgramData\MyDesk\service.log`, `helper.log` |
 

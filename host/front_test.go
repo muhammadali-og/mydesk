@@ -76,7 +76,7 @@ func TestFrontEndEndsSessions(t *testing.T) {
 }
 
 // Closing the front on purpose answers only once the viewers were told:
-// "Exit completely" stops the service right after.
+// Exit stops the service right after.
 func TestFrontQuitSaysGoodbye(t *testing.T) {
 	u := testUI(t)
 	msgs := make(chan map[string]any, 8)

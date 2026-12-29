@@ -74,7 +74,7 @@ func (u *localUI) handleFront(w http.ResponseWriter, r *http.Request) {
 
 // handleFrontQuit: the user is closing the front on purpose, so it isn't
 // started again until the next remote session. It answers once the viewers
-// were told: "Exit completely" stops the service next.
+// were told: Exit stops the service next.
 func (u *localUI) handleFrontQuit(w http.ResponseWriter, r *http.Request) {
 	u.frontQuit.Store(true)
 	u.srv.endAllSessions("MyDesk was closed on this PC")
