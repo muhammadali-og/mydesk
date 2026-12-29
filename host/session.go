@@ -617,24 +617,7 @@ func (ss *session) handleClipboard(m *clientMsg) {
 			ss.sendJSON(map[string]any{"t": "clip", "text": "", "hidden": true})
 			return
 		}
-		text, err := getClipboardText()
-		if err != nil {
-			ss.sendJSON(map[string]string{"t": "error", "msg": err.Error()})
-			return
-		}
-		out := map[string]any{"t": "clip", "text": text}
-		if text == "" && ss.permissions().Files {
-			_ = ss.fsDo(func() { // the files are read as the signed-in user
-				items, tooMany := ss.clipItems()
-				if len(items) > 0 {
-					out["files"] = items
-				}
-				if tooMany {
-					out["tooMany"] = true
-				}
-			})
-		}
-		ss.sendJSON(out)
+		ss.answerClip()
 		return
 	}
 	if err := ss.ownClip(func() error { return setClipboardText(m.Text) }); err != nil {

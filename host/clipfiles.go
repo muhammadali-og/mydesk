@@ -145,16 +145,67 @@ func (ss *session) clipDone(path string, more, ok bool) error {
 	return ss.ownClip(g.commit)
 }
 
+const clipBusy = "The clipboard is in use by another program. Copy it again."
+
+// plainFile: a file with content. OneDrive's files are reparse points, which Go calls irregular.
+func plainFile(m fs.FileMode) bool { return m&(fs.ModeType&^fs.ModeIrregular) == 0 }
+
+// readClip reads the clipboard for whoever pastes it elsewhere: files, else
+// the text, else a picture, and in "why" what can't be sent and the reason.
+// files: the reader may have files; list lists them.
+func readClip(files bool, list func() (items []clipItem, tooMany bool, why string)) map[string]any {
+	out := map[string]any{"text": ""}
+	why := ""
+	if !files || !clipHasFiles() { // programs offer the names as text beside the files
+		text, err := getClipboardText()
+		if err != nil {
+			why = clipBusy
+		}
+		out["text"] = text
+	}
+	switch {
+	case why != "" || out["text"] != "":
+	case !files:
+		if clipHasFiles() {
+			why = "File transfer is switched off for this session."
+		}
+	default:
+		items, tooMany, reason := list()
+		if len(items) > 0 {
+			out["files"] = items
+		}
+		if tooMany {
+			out["tooMany"] = true
+		}
+		why = reason
+	}
+	if why != "" {
+		out["why"] = why
+	}
+	return out
+}
+
 // listClip lists the files and folders on the clipboard, or the picture.
 // tooMany: more than a paste should carry; then nothing is listed.
+// why: the first thing that had to be left out, for the user.
 // shortcut: empty folders are not carried; list folders too when missed.
-func listClip() (items []clipItem, tooMany bool) {
-	paths, pic := getClipboardFiles()
+func listClip() (items []clipItem, tooMany bool, why string) {
 	items = []clipItem{}
+	paths, pic, err := getClipboardFiles()
+	if err != nil {
+		return items, false, clipBusy
+	}
+	left := func(reason string) {
+		if why == "" {
+			why = reason
+		}
+	}
+	closed := func(p string) { left("\"" + filepath.Base(p) + "\" can't be opened.") }
 	seen := 0
 	for _, p := range paths {
 		p, err := cleanAbs(p)
 		if err != nil {
+			left("Files on a network folder can't be copied. Copy them to a disk first.")
 			continue
 		}
 		add := func(q, sub string, st os.FileInfo) error {
@@ -167,45 +218,82 @@ func listClip() (items []clipItem, tooMany bool) {
 		}
 		st, err := os.Stat(p)
 		if err != nil {
+			closed(p)
 			continue
 		}
-		if st.Mode().IsRegular() {
+		if plainFile(st.Mode()) {
 			_ = add(p, "", st)
 			continue
 		}
+		before := len(items)
 		_ = filepath.WalkDir(p, func(q string, d fs.DirEntry, err error) error { // doesn't follow links
 			if seen++; seen > 10*clipMaxFiles {
 				tooMany = true
 				return fs.SkipAll
 			}
-			if err != nil || !d.Type().IsRegular() {
+			if err != nil {
+				closed(q)
+				return nil
+			}
+			if !plainFile(d.Type()) {
 				return nil
 			}
 			st, err := d.Info()
 			rel, rerr := filepath.Rel(filepath.Dir(p), filepath.Dir(q))
 			if err != nil || rerr != nil {
+				closed(q)
 				return nil
 			}
 			return add(q, filepath.ToSlash(rel), st)
 		})
+		if len(items) == before {
+			left("The folder \"" + filepath.Base(p) + "\" is empty.")
+		}
 	}
 	if tooMany {
-		return []clipItem{}, true
+		return []clipItem{}, true, ""
 	}
 	if len(items) == 0 && len(pic) > 0 && len(pic) <= clipMaxImage {
 		items = append(items, clipItem{Name: "clipboard.png", Size: int64(len(pic)), data: pic})
 	}
-	return items, false
+	if len(paths) == 0 && len(items) == 0 && clipVirtualFiles() {
+		left("Files inside a ZIP, an e-mail or a phone can't be copied directly. Save them in a folder first.")
+	}
+	return items, false, why
 }
 
 // clipItems is listClip for this session's viewer; the downloads that follow
 // refer to it.
-func (ss *session) clipItems() ([]clipItem, bool) {
-	items, tooMany := listClip()
-	ss.clip.mu.Lock()
-	ss.clip.items = items
-	ss.clip.mu.Unlock()
-	return items, tooMany
+func (ss *session) clipItems() ([]clipItem, bool, string) {
+	items, tooMany, why := listClip()
+	if len(items) > 0 || why == "" { // else what is being fetched stays valid
+		ss.clip.mu.Lock()
+		ss.clip.items = items
+		ss.clip.mu.Unlock()
+	}
+	if len(items) > 0 || why != "" {
+		ss.srv.logf("clipboard: %d files for %s. %s", len(items), ss.info.Name, why)
+	}
+	return items, tooMany, why
+}
+
+// answerClip answers a clipget.
+func (ss *session) answerClip() {
+	c := &ss.clip
+	c.own.Lock() // watchClip must not take what reading changes for a new copy
+	before := clipSeq()
+	out := readClip(ss.permissions().Files, func() (items []clipItem, tooMany bool, why string) {
+		if ss.fsDo(func() { items, tooMany, why = ss.clipItems() }) != nil && clipHasFiles() { // the files are read as the signed-in user
+			why = "The files can't be read right now."
+		}
+		return
+	})
+	if before == c.seq && out["why"] != clipBusy { // else watchClip has yet to announce it
+		c.seq = clipReadSeq.Load()
+	}
+	c.own.Unlock()
+	out["t"] = "clip"
+	ss.sendJSON(out)
 }
 
 // ownClip runs fn, which changes the clipboard for this session's viewer:
@@ -281,7 +369,7 @@ func (ss *session) openDownload(path string) (r io.ReadCloser, name string, size
 		return nil, "", 0, errors.New("cannot open file")
 	}
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
+	if err != nil || !plainFile(st.Mode()) {
 		f.Close()
 		return nil, "", 0, errors.New("not a regular file")
 	}

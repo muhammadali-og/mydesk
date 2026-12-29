@@ -172,7 +172,7 @@ func (ss *session) startDownload(rid uint32, path string) {
 				return
 			}
 			if rerr != nil {
-				ss.fsErr(rid, "read error")
+				ss.fsErr(rid, "it could not be read there (is it only in OneDrive?)")
 				return
 			}
 		}

@@ -9,9 +9,12 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io/fs"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +128,68 @@ func TestDIBConversion(t *testing.T) {
 	}
 }
 
+func TestPlainFile(t *testing.T) {
+	for m, want := range map[fs.FileMode]bool{
+		0: true, 0o666: true, fs.ModeIrregular | 0o666: true, // OneDrive's
+		fs.ModeDir: false, fs.ModeDir | fs.ModeIrregular: false, fs.ModeSymlink: false, fs.ModeNamedPipe: false, fs.ModeDevice: false,
+	} {
+		if plainFile(m) != want {
+			t.Errorf("%v: want %v", m, want)
+		}
+	}
+}
+
+// copyLate copies a file as Explorer does: the clipboard gets its content when somebody reads it.
+func copyLate(t *testing.T, path string) {
+	t.Helper()
+	desk, _, err := pCreateDesktopW.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("late"))), 0, 0, 0, desktopGenericAll, 0)
+	if desk == 0 {
+		t.Fatalf("desktop: %v", err)
+	}
+	drop := append(make([]uint16, 10), windows.StringToUTF16(path)...) // DROPFILES
+	drop[0], drop[8] = 20, 1
+	drop = append(drop, 0)
+	render := windows.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
+		if msg == 0x305 { // WM_RENDERFORMAT
+			g, _, _ := pGlobalAlloc.Call(gmemMoveable, uintptr(2*len(drop)))
+			p, _, _ := pGlobalLock.Call(g)
+			copy(unsafe.Slice((*uint16)(uptr(p)), len(drop)), drop)
+			pGlobalUnlock.Call(g)
+			pSetClipboardData.Call(wp, g)
+			return 0
+		}
+		r, _, _ := user32.NewProc("DefWindowProcW").Call(h, msg, wp, lp)
+		return r
+	})
+	ready := make(chan error)
+	go func() {
+		runtime.LockOSThread() // for good: the thread stays on its desktop
+		if r, _, err := user32.NewProc("SetThreadDesktop").Call(desk); r == 0 {
+			ready <- err
+			return
+		}
+		h, _, err := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("STATIC"))), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+		if h == 0 {
+			ready <- err
+			return
+		}
+		user32.NewProc("SetWindowLongPtrW").Call(h, ^uintptr(3), render) // GWLP_WNDPROC
+		pOpenClipboard.Call(h)
+		pEmptyClipboard.Call()
+		pSetClipboardData.Call(cfHDrop, 0)
+		pCloseClipboard.Call()
+		ready <- nil
+		var msg [64]byte
+		for {
+			user32.NewProc("GetMessageW").Call(uintptr(unsafe.Pointer(&msg[0])), 0, 0, 0)
+			user32.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg[0])))
+		}
+	}()
+	if err := <-ready; err != nil {
+		t.Fatalf("late copy: %v", err)
+	}
+}
+
 // Runs in a child process with its own window station, which has its own
 // clipboard: the user's is not touched.
 func TestClipboardFiles(t *testing.T) {
@@ -173,7 +238,7 @@ func TestClipboardFiles(t *testing.T) {
 	}(); len(dib) != dibHeader+5*3*4 {
 		t.Fatalf("no picture on the clipboard (%d bytes)", len(dib))
 	}
-	if got, _ := getClipboardFiles(); len(got) != 1 || got[0] != path {
+	if got, _, _ := getClipboardFiles(); len(got) != 1 || got[0] != path {
 		t.Fatalf("clipboard files %v, want %s", got, path)
 	}
 
@@ -229,7 +294,7 @@ func TestClipboardFiles(t *testing.T) {
 	putIn(21, "Trip/day 1", "b.txt", "BB", true)
 	putIn(22, "", "c.txt", "CCC", false)
 	top := filepath.Dir(filepath.Dir(one))
-	if got, _ := getClipboardFiles(); len(got) != 2 || got[0] != filepath.Join(top, "Trip") || got[1] != filepath.Join(top, "c.txt") {
+	if got, _, _ := getClipboardFiles(); len(got) != 2 || got[0] != filepath.Join(top, "Trip") || got[1] != filepath.Join(top, "c.txt") {
 		t.Fatalf("clipboard names %v", got)
 	}
 	files := get(3)["files"].([]any)
@@ -278,6 +343,53 @@ func TestClipboardFiles(t *testing.T) {
 		t.Errorf("a hidden password was sent: %v", m)
 	}
 
+	// a program that fills in the files only when they are read: still one copy, and the text beside files doesn't count
+	late := filepath.Join(t.TempDir(), "late.txt")
+	os.WriteFile(late, []byte("late"), 0o600)
+	copyLate(t, late)
+	tr.want(t, "clipnew")
+	get(1)
+	quiet("the same copy, read")
+	openClipboard()
+	hg, _, _ = pGlobalAlloc.Call(gmemMoveable, 4)
+	p, _, _ = pGlobalLock.Call(hg)
+	*(*[2]uint16)(uptr(p)) = [2]uint16{'x', 0}
+	pGlobalUnlock.Call(hg)
+	pSetClipboardData.Call(cfUnicodeText, hg)
+	pCloseClipboard.Call()
+	tr.want(t, "clipnew")
+	if m := get(1); m["text"] != "" || m["why"] != nil {
+		t.Errorf("files and text: %v", m)
+	}
+	ss.perm.Files = false
+	if m := get(0); m["text"] != "x" {
+		t.Errorf("files and text, without the right to files: %v", m)
+	}
+	setClipboardFiles([]string{late}, nil)
+	if m := get(0); !strings.Contains(fmt.Sprint(m["why"]), "switched off") {
+		t.Errorf("files without the right to them: %v", m)
+	}
+	ss.perm.Files = true
+
+	// what can't be sent says why, beside what can
+	empty := filepath.Join(t.TempDir(), "Nothing")
+	os.Mkdir(empty, 0o700)
+	for path, why := range map[string]string{`\\server\share\a.txt`: "network folder", empty: `"Nothing" is empty`, empty + "2": `"Nothing2" can't be opened`} {
+		setClipboardFiles([]string{path}, nil)
+		if m := get(0); !strings.Contains(fmt.Sprint(m["why"]), why) {
+			t.Errorf("%s: %v", path, m)
+		}
+		setClipboardFiles([]string{path, late}, nil)
+		if m := get(1); !strings.Contains(fmt.Sprint(m["why"]), why) {
+			t.Errorf("%s and a good file: %v", path, m)
+		}
+	}
+	copied(cfVirtualFiles(), "from a ZIP")
+	tr.want(t, "clipnew")
+	if m := get(0); !strings.Contains(fmt.Sprint(m["why"]), "ZIP") {
+		t.Errorf("files inside a ZIP: %v", m)
+	}
+
 	// a file that is refused takes its group with it
 	first := put(30, "one.txt", []byte("1"), true)
 	ss.handle(&clientMsg{T: "fs_put", Rid: 31, Dir: "@clipboard", Name: "big", Size: maxUploadBytes + 1})
@@ -313,8 +425,34 @@ func TestClipboardFiles(t *testing.T) {
 	if f := m["files"].([]any); len(f) != 1 || f[0].(map[string]any)["sub"] != "Work/x" || f[0].(map[string]any)["size"] != float64(200<<10+3) {
 		t.Errorf("read %v", m)
 	}
-	call("GET", "/file/0", "", 200)
-	call("GET", "/file/1", "", 404)
+	part := func(n int, seq any, want int) string {
+		t.Helper()
+		req := httptest.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:1/ui/api/clip/file/%d?seq=%.0f&at=%d&len=10", n, seq, 200<<10-2), nil)
+		req.Header.Set("X-MyDesk-UI", "tok")
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("file %d: %d %s", n, rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	if s := part(0, m["seq"], 200); s != "zzend" {
+		t.Errorf("part of a file: %q", s)
+	}
+	part(1, m["seq"], 404)
+	part(0, m["seq"].(float64)+1, 404) // numbers of another list
+	g = id(call("POST", "/begin", "", 200))
+	call("POST", g+"file?name=stop.txt", "", 200)
+	groups := func() int {
+		n, _ := os.ReadDir(filepath.Join(userTempDir(), "MyDesk clipboard"))
+		return len(n)
+	}
+	n := groups()
+	call("POST", g+"cancel", "", 200)
+	if groups() != n-1 {
+		t.Error("a cancelled copy stays on the disk")
+	}
+	call("POST", g+"data", "x", 409)
 	g = id(call("POST", "/begin", "", 200))
 	copied(cfUnicodeText, "the user copied this meanwhile")
 	if m := call("POST", g+"commit", "", 200); m["kept"] != true {
