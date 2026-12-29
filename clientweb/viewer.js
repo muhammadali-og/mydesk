@@ -87,11 +87,11 @@ export const wanted = (p, video, level, idle, fit = 1) => ({
  *  each picture's start to its end, added up) }? Pictures that arrive in a bunch or in part are dropped too: that is the network's
  *  doing, so drops count only when decoding fills the time. A decoder that works on several at once is slow with each, not too slow. */
 export function fellBehind(a, b) {
-  if (b.lost > a.lost) return false;
+  const lost = b.lost > a.lost;                          // then pictures wait for packets, not for this device
   const got = b.got - a.got, waiting = (s) => s.got - s.decoded - s.dropped, done = b.decoded - a.decoded;
   const spent = b.time - a.time, each = done > 0 && spent >= 0 ? spent / done : 0;
-  const busy = !each || (each * got >= 1 && (spent < 1.2 || each > 0.1));
-  return got >= 5 && ((b.dropped - a.dropped >= got * 0.2 && busy) || (waiting(b) > 15 && waiting(b) > waiting(a)));
+  const busy = each ? each * got >= 1 && (spent < 1.2 || each > 0.1) : !lost;
+  return got >= 5 && ((b.dropped - a.dropped >= got * 0.2 && busy) || (!lost && waiting(b) > 15 && waiting(b) > waiting(a)));
 }
 export function checkLag(a, b) {
   if (lag < 0) { lag++; return; }
@@ -184,17 +184,17 @@ export function setVideo(track, receiver, stats) {
 let videoShown = false;
 function showVideo(on) {
   if (on === videoShown) return;
-  if (!on) paintVideo();                             // the last picture stays while the next one is on its way
+  if (!on) paintVideo(false);                        // the last picture stays while the next one is on its way; the pointer goes on over it
   videoShown = on;
   videoEl.classList.toggle('on', on);
 }
 /** Copies the picture to the canvas, for a recording. */
-export function paintVideo() {
+export function paintVideo(withPointer = true) {
   if (!videoShown) return;
   if (Math.abs(videoEl.videoWidth - streamW) <= 1) ctx.drawImage(videoEl, 0, 0);
   else ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);   // the last picture of the old size, until the new one is here
   if (fineTiles.size) ctx.drawImage(fineEl, 0, 0);
-  if (shape && pointer.known) ctx.drawImage(shape.img, cursor.x * streamW - shape.hx, cursor.y * streamH - shape.hy);
+  if (withPointer && shape && pointer.known) ctx.drawImage(shape.img, cursor.x * streamW - shape.hx, cursor.y * streamH - shape.hy);
 }   // a padded (even) size is cropped by the canvas
 let presented = 0;                   // the browser shows more frames than it calls us for
 function drawVideo(now, meta) {
@@ -290,7 +290,7 @@ export function setUserViewOnly(b) {
   if (userViewOnly) { releaseHeld(); clearMods(); rightNext = false; setDrawing(false); }
   syncKeyCapture();
 }
-export function setMode(m) { tapUp(); inputMode = m; LS.set(modeKey(), m); }
+export function setMode(m) { tapUp(); inputMode = m; LS.set(modeKey(), m); ownPointer(); }
 
 /** Start of a new session (or after it ended). */
 export function reset() {
@@ -348,6 +348,7 @@ export function handleHello(m) {
   hostTouch = hostPhone || m.cursor !== true;
   renderKeys();
   inputMode = modeFor();
+  ownPointer();
   const no = m.noinput === 'off' || m.noinput === 'none' ? m.noinput : '';
   if (no !== noInput) { noInput = no; if (no) { releaseHeld(); clearMods(); } syncKeyCapture(); }
   videoOn = !!m.video && !!videoEl.srcObject;
@@ -674,6 +675,20 @@ function resetPointer() {
   pointerEl.hidden = true;
   wrap.style.cursor = '';
 }
+/** A phone shows no pointer. With the trackpad it gets one here, or nobody would see where a tap lands. */
+function ownPointer() {
+  const on = inputMode === 'trackpad';
+  if (!hostPhone || on === !!shape) return;
+  shape = null;
+  if (on) {
+    const img = new Image();
+    img.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><path d="M2 2v36l9-8 6 14 7-3-6-14h12z" fill="#fff" stroke="#000" stroke-width="2"/></svg>');
+    shape = { img, hx: 2, hy: 2 };
+    pointerEl.src = img.src;
+    pointer.known = true;
+  }
+  placePointer();
+}
 /** mine: this device moved it (else the remote side did). */
 function pointerMoved(mine) {
   pointer.known = true; pointer.mine = mine;
@@ -807,10 +822,10 @@ function withMods(fn) {
   for (const m of list.slice().reverse()) sendInput({ t: 'ku', k: m });
   clearMods();
 }
-function clickAt(b, x, y) {
+function clickAt(b, x, y, n = 1) {
   if (isViewOnly()) return;
   cursor.x = x; cursor.y = y; pointerMoved(true); pendingMove = null;
-  withMods(() => sendInput({ t: 'click', b, x, y, n: 1 }));
+  withMods(() => sendInput({ t: 'click', b, x, y, n }));
 }
 function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch { /* ignore */ } }
 
@@ -829,14 +844,20 @@ function setLongHeld(on) { if (on !== longHeld) { longHeld = on; hooks.renderToo
 function clearGestureTimers() { if (g) clearTimeout(g.lp); setLongHeld(false); }
 // Trackpad: a tap presses at once and lets go only when no finger comes back at once: one that does, and moves, drags with the
 // button still down. A click followed by a press would be a double-click, which enlarges the window that was to be moved.
+// A phone gets the whole tap at its end instead: a press that waits for its release is long there, or even a long press.
 const TAP_HOLD_MS = 180;
 let tapDown = false, tapTimer = 0;
-function tapUp() { clearTimeout(tapTimer); if (tapDown && heldButtons.has(0)) buttonUp(0); tapDown = false; }
+function tapUp() {
+  clearTimeout(tapTimer);
+  if (!tapDown) return;
+  tapDown = false;
+  if (hostPhone) clickAt(0, cursor.x, cursor.y); else if (heldButtons.has(0)) buttonUp(0);
+}
 function tapAt(x, y) {
   if (isViewOnly()) return;
   if (mods.size) { clickAt(0, x, y); return; }           // Ctrl+click and the like: all in one
   moveNow(x, y);
-  buttonDown(0);
+  if (!hostPhone) buttonDown(0);
   tapDown = true;
   tapTimer = setTimeout(tapUp, TAP_HOLD_MS);
 }
@@ -925,6 +946,7 @@ function moveOne(e) {
       } else if (overflows()) g.pan = true;
     } else if (tapDown) {
       tapDown = false;
+      if (hostPhone) buttonDown(0);
       g.dragging = true;
     }
   }
@@ -982,12 +1004,13 @@ function onTouchEnd(e) {
     else if (cur.dragging) endDrag();
     else if (tapDown && (e.type !== 'touchend' || long)) tapUp();
     else if (e.type === 'touchend' && !cur.moved && !cur.beside && (touch || !long || rightNext)) {
-      tapUp();
+      const twice = hostPhone && tapDown;                 // both in one message: a phone breaks off a tap when the next one starts
+      if (twice) { clearTimeout(tapTimer); tapDown = false; } else tapUp();
       const right = rightNext || long;
       // the second tap of a double-click lands where the first did: Windows wants both within a few pixels
       const at = cur.second && !right ? lastTap : { x: cur.sx, y: cur.sy };
       const p = touch ? toNorm(at.x, at.y) : { x: cursor.x, y: cursor.y };
-      if (right) rightClick(p); else if (touch || cur.second) clickAt(0, p.x, p.y); else tapAt(p.x, p.y);
+      if (right) rightClick(p); else if (touch || cur.second) clickAt(0, p.x, p.y, twice ? 2 : 1); else tapAt(p.x, p.y);
       lastTap = cur.second || right ? { t: 0, x: 0, y: 0 } : { t: e.timeStamp, x: cur.sx, y: cur.sy };
     }
     g = remaining ? { kind: 'ignore' } : null;

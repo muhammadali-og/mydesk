@@ -939,7 +939,7 @@ const SHORTCUTS = {
 const keptKeys = new Set();
 document.addEventListener('keydown', (e) => {
   const run = conn?.phase === 'session' && SHORTCUTS[viewer.shortcutOf(e)];
-  if (!run) return;
+  if (!run) { keptKeys.delete(e.code); return; }          // its release may have gone to another window
   e.preventDefault(); e.stopPropagation();
   keptKeys.add(e.code);
   if (!e.repeat) run();
@@ -996,7 +996,7 @@ function renderRotation() { viewer.choiceList($('rotateRow'), ROTATIONS, rotatio
 function renderArmed() {
   const mods = viewer.heldMods(), long = viewer.isLongHeld(), right = viewer.isPhone() ? 'long press' : 'right-click';
   const draws = viewer.isDrawing() && (stageSheet.hidden || openPanel !== 'draw');   // the open panel says it too
-  const text = long ? 'Lift: ' + right + '. Move: drag' : draws ? 'Drawing on their screen' : viewer.isRightNext() ? 'Next tap: ' + right : mods ? mods + ' + your next key or tap' : '';
+  const text = long ? 'Lift: ' + right + (viewer.isPhone() ? '' : '. Move: drag') : draws ? 'Drawing on their screen' : viewer.isRightNext() ? 'Next tap: ' + right : mods ? mods + ' + your next key or tap' : '';
   $('armed').hidden = !text;
   $('armedOff').hidden = long;
   $('armedOff').textContent = draws ? 'Stop' : 'Cancel';

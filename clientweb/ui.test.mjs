@@ -585,6 +585,7 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 48, 12), 1.7)), false);   // several at once, 35 ms each
   assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 40, 20), 6)), true);      // several at once, and all of them late
   assert.equal(v.fellBehind({ ...s(0, 0, 0), lost: 1 }, { ...s(60, 40, 20), lost: 9 }), false);   // packets were lost: the network's doing
+  assert.equal(v.fellBehind({ ...timed(s(0, 0, 0), 0), lost: 1 }, { ...timed(s(60, 40, 20), 1), lost: 2 }), true);    // but a decoder without a rest is too slow with or without them
   start(); sent = [];
   const bad = (n) => { for (let i = 0; i < n; i++) v.checkLag(s(0, 0, 0), s(60, 30, 30)); return sent.splice(0).map((m) => [m.fps, m.scale]); };
   assert.deepEqual(bad(2), []); v.checkLag(s(0, 0, 0), s(60, 60, 0));
@@ -613,7 +614,15 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   v.setMode('touch'); assert.equal(swipe(60), ''); assert.equal(nodes.phoneRow.hidden, true); assert.equal(nodes.modRow.hidden, false);
   v.handleHello({ ...hello, touch: true }); v.setMode('touch'); assert.equal(swipe(60), 'md0 mu0'); assert.equal(swipe(400), 'md0 mu0');
   assert.equal(nodes.phoneRow.hidden, false); assert.equal(nodes.modRow.hidden, true); assert.equal(nodes.fnRow.hidden, true);
-  v.setUserViewOnly(true); assert.equal(swipe(60), ''); v.setUserViewOnly(false); v.handleHello(pc);
+  v.setUserViewOnly(true); assert.equal(swipe(60), ''); v.setUserViewOnly(false);
+  // with the trackpad a phone gets a pointer to aim with, and whole taps: a press that waits for its release would be a long one
+  const ours = nodes.wrap.kids.find((n) => n.className === 'remote-pointer');
+  const late = () => { const t = timers.find((x) => x.ms === 180); clearTimeout(t); t?.go(); };
+  assert.equal(ours.hidden, true); v.setMode('trackpad'); assert.equal(ours.hidden, false); sent = [];
+  tap(); assert.equal(said(), ''); late(); assert.deepEqual(sent.map((m) => m.t + (m.n ?? '')), ['click1']); sent = [];
+  tap(); fire('touchstart', [[500, 300]], 100); fire('touchend', []); late(); assert.deepEqual(sent.filter((m) => m.t !== 'mm').map((m) => m.t + m.n), ['click2']); sent = [];
+  tap(); fire('touchstart', [[500, 300]], 100); fire('touchmove', [[540, 300]]); late(); assert.equal(said(), 'md0'); fire('touchend', []); assert.equal(said(), 'mu0');
+  v.setMode('touch'); assert.equal(ours.hidden, true); v.handleHello(pc);
   assert.equal(v.isViewOnly(), false); v.handleHello({ ...hello, noinput: 'off' }); assert.equal(v.isViewOnly(), true);
   v.handleHello(hello); assert.equal(v.isViewOnly(), false);
 
