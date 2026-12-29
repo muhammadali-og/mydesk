@@ -309,9 +309,10 @@ function clipBridge(api, f) {
   return {
     seq: async () => (await api('GET', '/clip?brief=1')).seq,
     read: () => api('GET', '/clip'),
-    file: async (n) => {
-      const r = await f('/ui/api/clip/file/' + n, { credentials: 'same-origin', cache: 'no-store' });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+    /** The bytes from..to of file n in the list that read() gave with seq. */
+    file: async (n, seq, from, to) => {
+      const r = await f('/ui/api/clip/file/' + n + '?seq=' + seq + '&at=' + from + '&len=' + (to - from), { credentials: 'same-origin', cache: 'no-store' });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
       return r.arrayBuffer();
     },
     setText: (text) => api('POST', '/clip/text', { text }),
@@ -322,6 +323,7 @@ function clipBridge(api, f) {
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
     },
     commit: (id) => api('POST', at(id, 'commit'), {}),
+    cancel: (id) => api('POST', at(id, 'cancel'), {}),
   };
 }
 
@@ -373,15 +375,24 @@ export function androidBridge(native) {
       read: (all) => call('clip', { read: true, all: !!all }),
       setText: (text) => call('setClip', { text }),
     },
-    /** Write a file into the phone's Downloads. Resolves to the folder's name. */
-    async saveFile(blob, name) {
+    /** A new file in the phone's Downloads, written part by part. end() resolves to the folder's name. */
+    async openFile(name) {
       let r = await call('saveBegin', { name });
       while (r.asking) { await new Promise((ok) => setTimeout(ok, 300)); r = await call('saveBegin', { name }); }   // old phones ask their user first
       const id = r.id;
+      return {
+        write: (bytes) => call('saveData', { id, data: b64encode(bytes) }),
+        end: async () => (await call('saveEnd', { id })).where,
+        drop: () => { call('saveDrop', { id }).catch(() => {}); },
+      };
+    },
+    /** Write a file into the phone's Downloads. Resolves to the folder's name. */
+    async saveFile(blob, name) {
+      const f = await bridge.openFile(name);
       try {
-        for (let o = 0; o < blob.size; o += SAVE_CHUNK) await call('saveData', { id, data: b64encode(await blob.slice(o, o + SAVE_CHUNK).arrayBuffer()) });
-        return (await call('saveEnd', { id })).where;
-      } catch (e) { call('saveDrop', { id }).catch(() => {}); throw e; }
+        for (let o = 0; o < blob.size; o += SAVE_CHUNK) await f.write(await blob.slice(o, o + SAVE_CHUNK).arrayBuffer());
+        return await f.end();
+      } catch (e) { f.drop(); throw e; }
     },
     /** Subscribe to push events from the native side. Returns an unsubscribe function. */
     onEvent(fn) {

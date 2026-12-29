@@ -767,6 +767,7 @@ $('infoOn').checked = lineOn;
 $('infoOn').addEventListener('change', () => { lineOn = $('infoOn').checked; LS.set('infoline', lineOn ? '1' : ''); showLine(); });
 viewer.setSender((o) => sendJSON(o), () => (conn && conn.channel ? conn.channel.bufferedAmount : 0));
 clip.bind({ send: (o) => sendJSON(o), perm: () => (conn && conn.phase === 'session' ? conn.perm : {}), host: () => (conn && conn.host) || 'the remote device' });
+$('xfers').addEventListener('click', () => { if (document.activeElement === document.body) viewer.focusStage(); });   // its button may be gone, and the keyboard with it
 clip.initDrop($('app'), () => { openSheet(); if (openPanel !== 'files') togglePanel('files'); });
 $('clipAuto').checked = clip.enabled();
 $('clipAuto').addEventListener('change', () => { clip.setEnabled($('clipAuto').checked); renderTools(); });
@@ -1438,7 +1439,7 @@ detectBridge().then((bridge) => {
   if (!bridge) { $('v-home').classList.add('solo'); return; }
   keyBridge = bridge;
   clip.setNative(bridge.clip);
-  setSaver(bridge.saveFile);
+  setSaver(bridge.saveFile, bridge.openFile);
   const sessionsTab = document.querySelector('.tab[data-tab="sessions"]');
   host = initHost(bridge, {
     onUnread: () => {},
