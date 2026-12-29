@@ -35,7 +35,7 @@ $env:MDT_SESSION = [Diagnostics.Process]::GetCurrentProcess().SessionId
 Start-Sleep 8
 Push-Location host
 go test -tags adminpc -c -o "$env:RUNNER_TEMP\adminpc.exe" .
-& "$env:RUNNER_TEMP\adminpc.exe" '-test.run' '^TestAdminPC$' '-test.v' '-test.timeout' '6m' *> "$env:RUNNER_TEMP\admin.txt"
+& "$env:RUNNER_TEMP\adminpc.exe" '-test.run' '^Test(Admin|Mouse)PC$' '-test.v' '-test.timeout' '6m' *> "$env:RUNNER_TEMP\admin.txt"
 $code = $LASTEXITCODE; Get-Content "$env:RUNNER_TEMP\admin.txt" -TotalCount 200
 Pop-Location
 if ($code) { Get-Content "$env:ProgramData\MyDesk\service.log" -Tail 60 }

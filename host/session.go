@@ -229,6 +229,7 @@ type session struct {
 	cursor   atomic.Int32         // the viewer shows the pointer itself; goes up each time it asks for the shape
 	movedTo  atomic.Int64         // where the viewer last put the pointer: x<<32 | y
 	movedAt  atomic.Int64         // ... and when, Unix ms
+	pressed  mousePress           // the last one; only for the goroutine that reads the messages
 	noVideo  atomic.Bool          // the viewer can't show the video track, or the encoder failed: JPEG frames
 	normal   atomic.Bool          // ended on purpose (bye, host user): the resume ticket dies with it
 	byHost   atomic.Bool          // ended by the person at the PC
@@ -687,9 +688,42 @@ func (ss *session) handleInput(m *clientMsg) {
 	// In service mode injection must happen on a thread attached to the
 	// current input desktop (sign-in screen, UAC prompt ...).
 	refused := false
+	isPress := m.T == "md" || m.T == "click"
+	if isPress {
+		ss.keepApart(m)
+	}
 	onInputDesktop(func() { refused = ss.injectInput(m) })
+	if isPress {
+		ss.pressed.at = time.Now()
+	}
 	if refused { // told from here: every session's input waits for that thread
 		ss.adminRefused()
+	}
+}
+
+type mousePress struct {
+	at      time.Time
+	b, x, y int
+}
+
+// keepApart waits until Windows can't take a click of its own (m.New) for the
+// second half of a double-click: it goes by when presses arrive, and after a
+// stall of the connection several clicks arrive at once.
+func (ss *session) keepApart(m *clientMsg) {
+	to := ss.movedTo.Load()
+	p := mousePress{b: m.B, x: int(int32(to >> 32)), y: int(int32(to))}
+	if m.T == "click" {
+		p.x, p.y = toScreen(ss.currentMon(), m.X, m.Y)
+	}
+	last := ss.pressed
+	ss.pressed = p
+	limit, w, h := doubleClick()
+	if !m.New || last.b != p.b || 2*max(p.x-last.x, last.x-p.x) > w || 2*max(p.y-last.y, last.y-p.y) > h {
+		return
+	}
+	select {
+	case <-ss.ctx.Done():
+	case <-time.After(time.Until(last.at.Add(limit + 20*time.Millisecond))): // Windows' clock steps by 16 ms
 	}
 }
 
@@ -1098,7 +1132,7 @@ func (ss *session) captureLoop() {
 		ss.sendJSON(map[string]any{
 			"t": "hello", "host": ss.srv.deviceName(), "monitors": mons, "monitor": st.Monitor,
 			"w": c.outW, "h": c.outH, "quality": st.Quality, "fps": st.FPS, "scale": st.Scale,
-			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "clipfiles": true, "clipfolders": true, "clipnews": true, "downloads": true, "switch": true, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.power != nil, "power": power,
+			"viewOnly": !p.Input, "perm": p, "video": vid.enc != nil, "clipfiles": true, "clipfolders": true, "clipnews": true, "downloads": true, "sidebuttons": true, "switch": true, "audio": ss.info.Audio && !ss.srv.auth.config().NoAudio, "restart": ss.srv.power != nil, "power": power,
 			"cursor": true, "draw": true, "sysinfo": true, "wake": true, "macs": ownMACs(), "privacy": privacySupported(),
 			"fit": true, "res": canFitScreen(mon), "stat": true, "fine": vid.enc != nil,
 			"admin": ss.srv.adminPC, "elevate": ss.srv.elevator() != nil,

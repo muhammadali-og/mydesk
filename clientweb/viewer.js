@@ -24,6 +24,7 @@ let monitors = [], curMonitor = 0;
 let cfgState = { quality: 0, fps: 0, scale: 0 };
 let presetFor = null;              // videoOn when the quality preset was last sent, null = not yet
 let permInput = true, userViewOnly = false;
+let sideButtons = false;           // it knows the back and forward buttons of a mouse; an older one takes them for the left one
 let hostPhone = false;             // it is a phone or tablet: a finger that swipes here is one that swipes there
 export const isPhone = () => hostPhone;
 let hostTouch = false;             // the other device is a phone, or shows no pointer: fingers fit it better
@@ -345,6 +346,7 @@ export function handleHello(m) {
   cfgState = { quality: m.quality, fps: m.fps, scale: m.scale };
   hostFits = m.fit === true;
   hostPhone = m.touch === true;
+  sideButtons = m.sidebuttons === true;
   hostTouch = hostPhone || m.cursor !== true;
   renderKeys();
   inputMode = modeFor();
@@ -766,7 +768,9 @@ export function follow(v, b, c) {
 }
 function moveNow(x, y) { if (isViewOnly()) return; cursor.x = x; cursor.y = y; pointerMoved(true); pendingMove = null; sendInput({ t: 'mm', x, y }); }
 function wheel(dx, dy) { wheelAcc.dx += dx; wheelAcc.dy += dy; scheduleFlush(); }
-function buttonDown(b) { heldButtons.add(b); sendInput({ t: 'md', b }); }
+// own: a click of its own, not the second one of a double-click. Windows there only sees when they arrive, and after a
+// stall of the connection that is all at once.
+function buttonDown(b, own = true) { heldButtons.add(b); sendInput({ t: 'md', b, new: own }); }
 function buttonUp(b) { heldButtons.delete(b); sendInput({ t: 'mu', b }); }
 
 function releaseAll() {
@@ -822,10 +826,10 @@ function withMods(fn) {
   for (const m of list.slice().reverse()) sendInput({ t: 'ku', k: m });
   clearMods();
 }
-function clickAt(b, x, y, n = 1) {
+function clickAt(b, x, y, n = 1, own = true) {
   if (isViewOnly()) return;
   cursor.x = x; cursor.y = y; pointerMoved(true); pendingMove = null;
-  withMods(() => sendInput({ t: 'click', b, x, y, n }));
+  withMods(() => sendInput({ t: 'click', b, x, y, n, new: own }));
 }
 function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch { /* ignore */ } }
 
@@ -1010,7 +1014,7 @@ function onTouchEnd(e) {
       // the second tap of a double-click lands where the first did: Windows wants both within a few pixels
       const at = cur.second && !right ? lastTap : { x: cur.sx, y: cur.sy };
       const p = touch ? toNorm(at.x, at.y) : { x: cursor.x, y: cursor.y };
-      if (right) rightClick(p); else if (touch || cur.second) clickAt(0, p.x, p.y, twice ? 2 : 1); else tapAt(p.x, p.y);
+      if (right) rightClick(p); else if (touch || cur.second) clickAt(0, p.x, p.y, twice ? 2 : 1, !cur.second); else tapAt(p.x, p.y);
       lastTap = cur.second || right ? { t: 0, x: 0, y: 0 } : { t: e.timeStamp, x: cur.sx, y: cur.sy };
     }
     g = remaining ? { kind: 'ignore' } : null;
@@ -1096,13 +1100,14 @@ stage.addEventListener('mousedown', (e) => {
   const p = toNorm(e.clientX, e.clientY);
   if (drawing) { if (e.button === 0) startStroke(p); return; }
   moveNow(p.x, p.y);
-  buttonDown(e.button === 1 ? 1 : e.button === 2 ? 2 : 0);
+  if (e.button > 2 && !sideButtons) { combo(['Alt', e.button === 3 ? 'ArrowLeft' : 'ArrowRight']); return; }
+  buttonDown(e.button, e.detail < 2);
 });
 window.addEventListener('mouseup', (e) => {
   if (recentTouch()) return;
   if (stroke) endStroke();
-  const b = e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
-  if (heldButtons.has(b)) { flush(); buttonUp(b); }
+  if (e.button > 2 && (stage.contains(e.target) || heldButtons.has(e.button))) e.preventDefault();   // or the browser goes back a page itself
+  if (heldButtons.has(e.button)) { flush(); buttonUp(e.button); }
 });
 stage.addEventListener('contextmenu', (e) => e.preventDefault());
 stage.addEventListener('wheel', (e) => {
