@@ -605,6 +605,9 @@ func installService(importFrom, keepID string) error {
 	}
 	if !strings.EqualFold(filepath.Clean(self), filepath.Clean(target)) {
 		if err := copyExe(self, target); err != nil {
+			if existing != nil {
+				_ = existing.Start() // the old version goes on
+			}
 			return fmt.Errorf("copy program: %w", err)
 		}
 	}
@@ -694,14 +697,32 @@ func copyExe(src, dst string) error {
 	if err := os.WriteFile(tmp, data, 0o755); err != nil {
 		return err
 	}
-	if _, err := os.Stat(dst); err == nil {
-		os.Remove(dst + ".old")
-		if err := os.Rename(dst, dst+".old"); err != nil {
+	removeOldExes(dst)
+	old := dst + ".old"
+	for i := 2; i < 100 && fileExists(old); i++ { // a window of the version before still runs from it
+		old = fmt.Sprintf("%s.old%d", dst, i)
+	}
+	if fileExists(dst) {
+		if err := os.Rename(dst, old); err != nil {
 			os.Remove(tmp)
 			return err
 		}
 	}
-	return os.Rename(tmp, dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Rename(old, dst)
+		return err
+	}
+	return nil
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// removeOldExes deletes what copyExe renamed, except what still runs.
+func removeOldExes(exe string) {
+	old, _ := filepath.Glob(exe + ".old*")
+	for _, p := range old {
+		os.Remove(p)
+	}
 }
 
 // checkKeepsID: the service would have the ID keepID, from its own settings if
@@ -825,7 +846,7 @@ func uninstallService() error {
 	fmt.Println("MyDesk service removed.")
 	if idir, err := installDir(); err == nil {
 		exe := filepath.Join(idir, "mydesk.exe")
-		os.Remove(exe + ".old")
+		removeOldExes(exe)
 		if self, _ := os.Executable(); strings.EqualFold(filepath.Clean(self), filepath.Clean(exe)) {
 			fmt.Println("  Delete", idir, "after this program exits.")
 		} else if err := os.Remove(exe); err == nil {
