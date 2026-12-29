@@ -47,12 +47,11 @@ func dialPC(t *testing.T, ctx context.Context) *pcViewer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.save()
 	dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	var r *p2pDialResult
 	for try := 0; try < 4; try++ {
-		if r, err = p2pDial(dctx, deriveID(ident.spki), defaultBrokers, (&p2pService{srv: &server{}}).iceConfig(), "test-viewer"); err == nil {
+		if r, err = p2pDial(dctx, deriveID(ident.spki), defaultBrokers, (&p2pService{srv: &server{auth: newAuthManager(cfg)}}).iceConfig(), "test-viewer"); err == nil {
 			break
 		}
 		time.Sleep(2 * time.Second)
