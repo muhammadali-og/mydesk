@@ -218,7 +218,7 @@ export function initHost(bridge, hooks) {
     $('supNew').hidden = !sup || code;               // the ID is needed with the code too
     if (sup) {
       $('supCode').textContent = sup.code ? fmtSupportCode(sup.code) : '';
-      $('supLeft').textContent = 'It lets one person in, in the next ' + fmtDuration(sup.expiresIn);
+      $('supLeft').textContent = 'It lets one person in and ends in ' + fmtDuration(sup.expiresIn);
     }
 
     const lan = $('hostLan');
@@ -775,7 +775,7 @@ export function initHost(bridge, hooks) {
     if (!cur) { closeModal(); return; }
     openModal(cur);
     $('reqQueue').hidden = vm.pending.length < 2;
-    $('reqQueue').textContent = vm.pending.length > 1 ? (vm.pending.length - 1) + ' more waiting' : '';
+    $('reqQueue').textContent = vm.pending.length > 1 ? ', ' + (vm.pending.length - 1) + ' more waiting' : '';
   }
 
   let shownAt = 0;

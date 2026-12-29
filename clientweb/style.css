@@ -169,7 +169,7 @@ option { background: var(--card); color: var(--ink); }
 @keyframes fade { from { opacity: 0; } }
 
 .card { background: var(--card); border-radius: 4px; padding: 20px; display: flex; flex-direction: column; align-items: stretch; gap: 12px; min-width: 0; }
-.card > .btn, .part > .btn, .adv > .btn { align-self: flex-start; }
+.card > .btn, .part > .btn { align-self: flex-start; }
 .notice { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; padding: 12px 12px 12px 20px; background: var(--card); border-radius: 4px; animation: come .24s var(--ease); }
 .notice-t { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .notice-t b { display: block; font-weight: 700; }
@@ -193,7 +193,8 @@ option { background: var(--card); color: var(--ink); }
 .own-code { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; }
 .own-code p { flex: 1 1 auto; }
 .own-code .btn { flex: 0 0 auto; }
-#supLeft { flex: 1 0 100%; }
+#supLeft { flex: 1 1 180px; }
+#supCancel { order: 1; }
 .code { font: 600 18px/28px var(--mono); user-select: text; -webkit-user-select: text; }
 .own-phone { flex: 1 0 100%; padding: 4px 16px; border-top: 1px solid var(--line); }
 .todo, .lan, .codes { margin: 0; padding: 0; list-style: none; }
@@ -296,7 +297,7 @@ option { background: var(--card); color: var(--ink); }
 .save-row .btn { flex: 0 0 auto; }
 .upd-now { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 .adv summary, details summary { min-height: 44px; padding: 10px 0; font-weight: 600; cursor: pointer; }
-.adv[open] { display: flex; flex-direction: column; gap: 12px; }
+.adv > :not(summary) + * { margin-top: 12px; }
 .qr { width: 208px; max-width: 100%; }
 .qr svg { display: block; width: 100%; height: auto; }
 .qr-bg { fill: #fafbfa; }
@@ -624,7 +625,7 @@ option { background: var(--card); color: var(--ink); }
   .own-in { padding: 10px 12px; }
   .bigid { font-size: 26px; line-height: 36px; letter-spacing: -.02em; }
   .own-do .btn { padding: 0 12px; }
-  #supCancel { order: 1; margin-top: 4px; }
+  #supCancel { margin-top: 4px; }
   .go { padding: 12px; }
   .go h2 { font-size: 16px; }
   #recentRow.places, #recentRow.rows { display: flex; flex-direction: column; gap: 8px; }
