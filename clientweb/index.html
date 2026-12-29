@@ -50,7 +50,7 @@
   <main class="main">
     <div class="main-in">
       <div id="connBanner" class="notice live" hidden role="status">
-        <span id="connBannerTxt" class="notice-t"></span>
+        <span class="notice-t"><b id="connBannerTxt"></b><span id="connBannerMsg"></span></span>
         <span class="notice-a">
           <button id="connBannerOpen" type="button" class="btn">See what they can do</button>
           <button id="connBannerEnd" type="button" class="btn danger">Disconnect</button>
@@ -84,12 +84,16 @@
               <button id="hostCopy" type="button" class="btn">Copy ID</button>
               <button id="supNew" type="button" class="btn">Get help</button>
             </div>
-            <div id="supOn" class="own-code" hidden>
-              <p><span class="lbl">Support code</span> <output id="supCode" class="code" aria-label="Support code"></output></p>
-              <button id="supCancel" type="button" class="btn" aria-label="Cancel the code">Cancel</button>
-              <p id="supLeft" class="note"></p>
-            </div>
             <p id="hostErr" class="err" hidden></p>
+          </div>
+          <div id="supOn" class="own-code" hidden>
+            <div><p class="lbl">Support code</p>
+              <output id="supCode" class="code" aria-label="Support code"></output>
+              <p id="supLeft" class="note"></p></div>
+            <div class="own-do">
+              <button id="supCopy" type="button" class="btn">Copy code</button>
+              <button id="supCancel" type="button" class="btn">Cancel the code</button>
+            </div>
           </div>
           <div id="androidBox" class="own-phone" hidden>
             <label class="switch-row">
@@ -151,7 +155,7 @@
         <section id="inSec" hidden aria-labelledby="inTitle">
           <div class="sec-head"><h2 id="inTitle">Who was here</h2><button id="inClear" type="button" class="btn plain">Clear the list</button></div>
           <div id="inList" class="rows"></div>
-          <p class="note">These are the IDs the other devices gave. Connecting back still checks their key.</p>
+          <p class="note under">These are the IDs the other devices gave. Connecting back still checks their key.</p>
         </section>
       </section>
 
@@ -390,6 +394,7 @@
 
 <!-- ============ Incoming request (host only, above everything) ============ -->
 <dialog id="reqModal" class="dialog req" aria-labelledby="reqTitle reqWho" aria-describedby="reqSub reqWas reqWarn">
+  <p id="reqQueue" class="req-queue" hidden></p>
   <p id="reqTitle" class="note">Someone wants to use this device</p>
   <h2 id="reqWho" class="req-who"></h2>
   <p id="reqSub" class="note"></p>
@@ -399,12 +404,12 @@
   <div class="req-actions">
     <button id="reqAccept" type="button" class="btn two-line"><span>Allow full control</span><small>Mouse, keyboard, clipboard, files</small></button>
     <button id="reqView" type="button" class="btn">Allow viewing only</button>
-    <button id="reqReject" type="button" class="btn" autofocus>Reject</button>
+    <button id="reqReject" type="button" class="btn primary" autofocus>Reject</button>
   </div>
   <div class="countdown" aria-hidden="true"><span id="reqBar" class="countdown-bar"></span></div>
-  <p class="note"><span id="reqLeft"></span><span id="reqQueue" hidden></span></p>
+  <p class="note"><span id="reqLeft"></span></p>
   <details id="reqTrustRow" hidden>
-    <summary>Let it in later without asking</summary>
+    <summary>Let this device in later without asking</summary>
     <div class="field"><label class="lbl" for="reqTrust">When you allow it now, trust it for</label>
     <select id="reqTrust" aria-describedby="reqTrustNote"></select>
     <p id="reqTrustNote" class="note">It then connects without anyone accepting. Trust only your own devices.</p></div>
@@ -489,8 +494,10 @@
   <div id="banner" class="over" role="status" hidden></div>
   <div id="armed" class="over" hidden><span id="armedTxt" role="status"></span><button id="armedOff" type="button" class="btn">Cancel</button></div>
   <div id="reconn" role="status" aria-live="polite" hidden>
-    <p id="reconnTxt"></p>
-    <button id="reconnCancel" type="button" class="btn primary">Leave session</button>
+    <div class="lost">
+      <p id="reconnTxt"></p>
+      <button id="reconnCancel" type="button" class="btn primary">Leave session</button>
+    </div>
   </div>
 
   <div id="bar">
@@ -582,10 +589,12 @@
         <input id="clipAuto" type="checkbox" role="switch">
         <span class="switch" aria-hidden="true"></span>
       </label>
+      <h3>From them</h3>
       <div class="row"><button type="button" id="clipGet" class="btn">Get their clipboard</button></div>
       <textarea id="clipOut" rows="3" placeholder="Their clipboard appears here" aria-label="Clipboard of the remote device" spellcheck="false"></textarea>
       <div class="row"><button type="button" id="clipCopy" class="btn">Copy this text</button></div>
       <div id="clipFiles" class="filelist"></div>
+      <h3>To them</h3>
       <textarea id="clipIn" rows="3" placeholder="Text to send" aria-label="Text to send" spellcheck="false"></textarea>
       <div class="row"><button type="button" id="clipPaste" class="btn">Paste my clipboard here</button><button type="button" id="clipSend" class="btn primary">Send to them</button></div>
     </section>

@@ -173,6 +173,13 @@ option { background: var(--card); color: var(--ink); }
 .notice { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; padding: 12px 12px 12px 20px; background: var(--card); border-radius: 4px; animation: come .24s var(--ease); }
 .notice-t { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .notice-t b { display: block; font-weight: 700; }
+/* somebody is on this device: no other notice looks like this one */
+.notice.live { background: var(--main); color: var(--main-ink); }
+.live b::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 8px; border-radius: 50%; background: var(--sun); box-shadow: inset 0 0 0 1.5px currentColor; }
+.live .btn { background: transparent; border-color: currentColor; color: inherit; }
+.live .btn.danger { background: var(--main-ink); border-color: var(--main-ink); color: var(--main); }
+.live :focus-visible { outline-color: var(--main-ink); }
+@media (hover: hover) { .live .btn:not(:disabled):hover, .live .btn.danger:not(:disabled):hover { background: var(--main-hover); color: var(--main-ink); } }
 .notice-a { display: flex; gap: 8px; }
 .upd-notes { flex: 1 0 100%; margin: 0; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/20px var(--font); color: var(--ink-2); }
 @keyframes come { from { opacity: 0; transform: translateY(8px); } }
@@ -190,12 +197,9 @@ option { background: var(--card); color: var(--ink); }
 #hostWhat { min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bigid { font-size: 32px; line-height: 44px; font-weight: 600; letter-spacing: -.01em; user-select: text; -webkit-user-select: text; }
 .own-do { display: flex; flex-wrap: wrap; gap: 8px; }
-.own-code { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; }
-.own-code p { flex: 1 1 auto; }
-.own-code .btn { flex: 0 0 auto; }
-#supLeft { flex: 1 1 180px; }
-#supCancel { order: 1; }
-.code { font: 600 18px/28px var(--mono); user-select: text; -webkit-user-select: text; }
+.own-code { flex: 1 0 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.own-code > :first-child { flex: 1 1 200px; }
+.code { display: block; font: 600 32px/44px var(--mono); user-select: text; -webkit-user-select: text; }
 .own-phone { flex: 1 0 100%; padding: 4px 16px; border-top: 1px solid var(--line); }
 .todo, .lan, .codes { margin: 0; padding: 0; list-style: none; }
 .st { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 12px; padding: 8px 0; border-top: 1px solid var(--line); }
@@ -217,6 +221,7 @@ option { background: var(--card); color: var(--ink); }
 .places .bmeta { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; padding: 8px 12px 12px; }
 .bname { display: block; font-weight: 700; line-height: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .places .bname { grid-column: 1 / -1; padding-right: 32px; }
+.places .bid { grid-column: 1 / -1; }
 .bsub { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--ink-2); font-size: 14px; line-height: 20px; white-space: nowrap; overflow: hidden; }
 .bsub .state { color: var(--ink); flex: 0 0 auto; }
 .bsub .ago { overflow: hidden; text-overflow: ellipsis; }
@@ -264,6 +269,8 @@ option { background: var(--card); color: var(--ink); }
 .sess-list:empty { display: none; }
 .sess-head { display: flex; align-items: flex-start; gap: 8px 16px; flex-wrap: wrap; }
 .sess-who { flex: 1 1 240px; min-width: 0; }
+.sess-can { font-size: 14px; line-height: 20px; }
+.note.under { margin-top: 12px; }
 .sess-name { font-size: 18px; line-height: 24px; font-weight: 700; overflow-wrap: anywhere; }
 .perms .switch-row, .part .switch-row, .card > .switch-row, .field.line { border-top: 1px solid var(--line); }
 .trust-line { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
@@ -283,6 +290,7 @@ option { background: var(--card); color: var(--ink); }
 
 /* ---------- settings ---------- */
 .set { display: grid; grid-template-columns: 184px minmax(0, 640px); gap: 16px 32px; align-items: start; padding-top: 8px; }
+.set-nav[hidden] + .set-in { grid-column: 1 / -1; max-width: 640px; }
 .set-nav { position: sticky; top: 0; display: flex; flex-direction: column; gap: 4px; margin-left: -12px; }
 .set-nav button { min-height: 44px; padding: 0 12px; background: transparent; border: 0; border-radius: 4px; color: var(--ink-2); text-align: left; cursor: pointer; }
 @media (hover: hover) { .set-nav button:hover { color: var(--ink); background: var(--card); } }
@@ -334,6 +342,7 @@ option { background: var(--card); color: var(--ink); }
 
 .req-who { font-size: 26px; line-height: 32px; font-weight: 700; overflow-wrap: anywhere; }
 .req-was { font-size: 18px; line-height: 24px; font-weight: 600; }
+.req-queue { padding-bottom: 8px; border-bottom: 1px solid var(--line); font-weight: 600; }
 .req-actions { display: flex; flex-direction: column; gap: 8px; }
 .req-actions .btn { min-height: 48px; }
 .btn.two-line { flex-direction: column; gap: 0; min-height: 60px; }
@@ -482,8 +491,10 @@ option { background: var(--card); color: var(--ink); }
 #armedTxt { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #armed .btn { pointer-events: auto; min-height: 44px; border-color: transparent; }
 #banner:not([hidden]) ~ #armed { margin-top: 56px; }
-#reconn { position: absolute; inset: 0; z-index: 25; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; background: rgba(0, 0, 0, .72); text-align: center; animation: fade .3s ease-out; }
-#reconn::before { content: ""; width: 32px; height: 32px; border: 2px dashed var(--ink-2); border-radius: 50%; animation: turn 6s linear infinite; }
+#reconn { position: absolute; inset: 0; z-index: 25; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(0, 0, 0, .72); text-align: center; animation: fade .3s ease-out; }
+.lost { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px; background: var(--card); border-radius: 4px; }
+#padHint.away { visibility: hidden; }
+.lost::before { content: ""; width: 32px; height: 32px; border: 2px dashed var(--ink-2); border-radius: 50%; animation: turn 6s linear infinite; }
 #reconn p { font-size: 18px; line-height: 26px; font-weight: 600; max-width: 36ch; }
 .infoline { position: absolute; z-index: 20; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; display: flex; flex-wrap: wrap; gap: 0 12px; padding: 4px 8px; font-size: 14px; line-height: 20px; background: var(--card); border-radius: 4px; }
 .infoline:active { cursor: grabbing; }
@@ -637,6 +648,8 @@ option { background: var(--card); color: var(--ink); }
   .places .bid { display: none; }
   .places .wake, .places .left .wake { left: auto; right: 48px; top: 10px; border-color: var(--edge); }
   .places .has-wake .bmeta { padding-right: 124px; }
+  .dev .bsub { flex-wrap: wrap; gap: 0 6px; }                                       /* beside Wake the last use goes below */
+  .dev .bname { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .places .more { top: 10px; bottom: auto; }
   .rows .bid { display: none; }
   .first { grid-template-columns: minmax(0, 1fr); gap: 12px; }
@@ -660,6 +673,7 @@ option { background: var(--card); color: var(--ink); }
   #toasts { bottom: calc(var(--sab) + 80px); }
 }
 @media (max-width: 699px) and (max-height: 560px) { .signcard .sub, #authSame { display: none; } }   /* the keyboard is open */
+.night.sheeted:not([hidden]) ~ #toasts { bottom: auto; top: calc(var(--sat) + 56px); }              /* not on the panel's buttons */
 .wide ~ #toasts, .strip ~ #toasts { bottom: calc(var(--sab) + 56px); }
 
 @media (prefers-reduced-motion: reduce) {

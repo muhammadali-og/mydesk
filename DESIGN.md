@@ -27,6 +27,10 @@ Corners 4 px on cards, fields and buttons. Pictures and the phone's sheets are s
 
 ## 6. Parts
 - **State mark**: disc = on, crescent = off, dashed ring = not known. 12 px, always with its word.
+- **Someone is here**: the only notice in the main colour turned round (`.notice.live`), with the yellow mark. What they can do comes first, their message stands on a line of its own. The number on Sessions counts people, never messages.
+- **A question that lets somebody in**: Reject is the filled button and has the focus, the two yes buttons are quiet. How many more are waiting stands above everything.
+- **Support code**: as large as the ID, in a row of its own, because it is read out loud.
+- **Last use** is always written "Used 2 days ago": beside "Online" a bare "2 days ago" reads like a contradiction. Getting in without typing one is "No password needed", never "No password".
 - **Place card**: picture, name, state, last use. The whole card connects. "Wake" lies on the picture. Everything else is behind "…".
 - **Dialog**: `ask()` in `util.js` replaces the browser's own question boxes. The button says what it does ("Disconnect"), never "OK".
 - **Session bar**: above the picture on a computer, below and above it on an upright phone, beside it on a sideways phone, never on the picture unless it fills the screen. Then a small mark opens it.

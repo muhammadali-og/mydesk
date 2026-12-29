@@ -109,6 +109,7 @@ export function initHost(bridge, hooks) {
     if (vm.interactive) out.push('Whoever has the ID can ask, and someone here says yes or no.');
     if (vm.passwordSet) out.push('With the password' + (vm.totp && vm.totp.enabled ? ' and a two-step code' : '') + ' they get in without asking.');
     if (n) out.push(n === 1 ? vm.trusted[0].name + ' gets in without asking and without a password.' : n + ' trusted devices get in without asking and without a password.');
+    if (out.length && vm.platform && vm.platform.has.includes('captureMode') && vm.platform.captureMode !== 'always') out.push('They see the screen only when someone confirms it on this phone, because unattended access is off.');
     return out.length ? out.join(' ') : 'Nobody can get in: requests are off and no password is set.';
   }
 
@@ -154,18 +155,18 @@ export function initHost(bridge, hooks) {
   /** What a visitor can do. Never a sentence that begins with the name, which they chose: "Nobody can see this PC". */
   const doing = (perm) => 'can see ' + (perm.input ? 'and control ' : '') + 'this ' + (isAndroid ? 'phone' : 'PC');
   const quoted = (name) => '“' + name + '”';
-  // "Someone is on this device": on every page but Sessions, which says it itself. The number on the tab: unread messages, else visitors.
+  // "Someone is on this device": on every page but Sessions, which says it itself. The number on the tab: visitors, nothing else.
   function renderLive() {
     const n = vm.sessions.length;
     const badge = $('navBadge');
-    const shown = unread || n;
-    badge.hidden = shown === 0;
-    badge.textContent = shown > 99 ? '99+' : String(shown);
-    badge.setAttribute('aria-label', unread ? unread + ' new messages' : n + ' connected');
+    badge.hidden = n === 0;
+    badge.textContent = String(n);
+    badge.setAttribute('aria-label', n + ' connected');
     const one = n === 1 ? vm.sessions[0] : null, last = unread ? chat.filter((m) => m.from === 'remote').pop() : null;
     $('connBanner').hidden = n === 0 || hooks.isSessionsTabOpen();
     // who is here stays readable, whatever they write
-    $('connBannerTxt').textContent = !n ? '' : (one ? 'Someone ' + doing(one.perm) + ': ' + quoted(one.name) : n + ' devices are connected to this one') + (last ? '. Message' + (one ? '' : ' from ' + quoted(last.name)) + ': ' + last.text.slice(0, 140) : '');
+    $('connBannerTxt').textContent = !n ? '' : (one ? 'Someone ' + doing(one.perm) + ': ' + quoted(one.name) : n + ' devices are connected to this one: ' + vm.sessions.map((x) => quoted(x.name)).join(', '));
+    $('connBannerMsg').textContent = last ? 'Message' + (one ? '' : ' from ' + quoted(last.name)) + ': ' + last.text.slice(0, 140) : '';
     $('connBannerOpen').textContent = last ? 'Answer' : 'Show';
     $('connBannerEnd').hidden = !one;
   }
@@ -260,6 +261,7 @@ export function initHost(bridge, hooks) {
   }
 
   async function copy(text, okMsg) { if (await copyText(text)) toast(okMsg, true); else toast('Could not copy. Select the text and copy it yourself.'); }
+  $('supCopy').addEventListener('click', () => { const s = $('supCode').textContent; if (s) copy(s, 'Code copied'); });
   $('hostCopy').addEventListener('click', () => { if (vm.id) copy(vm.id, 'ID copied'); });
 
   $('hostSwitch').addEventListener('change', async (e) => {
@@ -315,7 +317,7 @@ export function initHost(bridge, hooks) {
 
   function sessionCard(x) {
     const dur = el('span', { 'data-since': String(x.since) });
-    const sub = el('p', { class: 'note' });
+    const sub = el('p', { class: 'sess-can' });
     sub.append('It ' + doing(x.perm) + ', connected for ', dur, (x.ip === 'p2p' ? '' : ', from ' + (x.ip || 'an unknown address')) + (x.relay ? ', through a relay server' : '') + (x.deviceId ? ', ID ' + fmtHostId(x.deviceId) : ''));
     const dc = el('button', { type: 'button', class: 'btn danger', text: 'Disconnect' });
     const wasTrusted = !!trustKeyFor(x.deviceId);
@@ -775,7 +777,7 @@ export function initHost(bridge, hooks) {
     if (!cur) { closeModal(); return; }
     openModal(cur);
     $('reqQueue').hidden = vm.pending.length < 2;
-    $('reqQueue').textContent = vm.pending.length > 1 ? ', ' + (vm.pending.length - 1) + ' more waiting' : '';
+    $('reqQueue').textContent = vm.pending.length > 1 ? (vm.pending.length - 1) + ' more waiting after this one' : '';
   }
 
   let shownAt = 0;
@@ -814,7 +816,7 @@ export function initHost(bridge, hooks) {
     const d = deadlines.get(modalRid);
     if (!d) return;
     const left = countdownLeft(d.end, Date.now());
-    $('reqLeft').textContent = left > 0 ? 'Rejected by itself in ' + fmtDuration(left) : 'Too late';
+    $('reqLeft').textContent = left > 0 ? 'Rejected automatically in ' + fmtDuration(left) : 'Too late';
     $('reqBar').style.transform = 'scaleX(' + countdownFraction(left, d.total).toFixed(3) + ')';
     $('reqBar').parentNode.classList.toggle('low', left <= 10);
   }

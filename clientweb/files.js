@@ -157,7 +157,7 @@ function onGetR(m) {
   d.size = m.size;
   // Keep the name the user clicked: the remote side must not choose what
   // (or which file type) gets saved on this device.
-  d.ui.progress(0, d.name + ' \u00b7 ' + fmtSize(d.size));
+  d.ui.progress(0, d.name + ', ' + fmtSize(d.size));
 }
 
 /** Inner-3 payload: u32 rid (LE) + data. */
@@ -180,7 +180,7 @@ export function onChunk(p) {
     d.chunks.push(data);        // payload buffer is private to this record: safe to retain
     io.sendJSON({ t: 'fs_ack', rid, n });
   }
-  d.ui.progress(d.size ? d.got / d.size : 0, d.name + ' \u00b7 ' + fmtSize(d.got) + ' / ' + fmtSize(d.size));
+  d.ui.progress(d.size ? d.got / d.size : 0, d.name + ', ' + fmtSize(d.got) + ' / ' + fmtSize(d.size));
 }
 
 async function onEnd(m) {
@@ -267,7 +267,7 @@ async function run(u) {
     io.sendChunk(payload);
     u.sent++;
     off = end;
-    u.ui.progress(total ? Math.min(u.acked * CHUNK, total) / total : 1, u.file.name + ' \u00b7 ' + fmtSize(Math.min(u.acked * CHUNK, total)) + ' / ' + fmtSize(total));
+    u.ui.progress(total ? Math.min(u.acked * CHUNK, total) / total : 1, u.file.name + ', ' + fmtSize(Math.min(u.acked * CHUNK, total)) + ' / ' + fmtSize(total));
   }
   io.sendJSON({ t: 'fs_end', rid: u.rid });
   // fs_done completes it (acks keep updating progress meanwhile)
@@ -285,7 +285,7 @@ function onUpAck(m) {
     u.acked = Math.max(u.acked, Number(m.n) || 0);
     const total = u.file.size;
     const bytes = Math.min(u.acked * CHUNK, total);
-    u.ui.progress(total ? bytes / total : 1, u.file.name + ' \u00b7 ' + fmtSize(bytes) + ' / ' + fmtSize(total));
+    u.ui.progress(total ? bytes / total : 1, u.file.name + ', ' + fmtSize(bytes) + ' / ' + fmtSize(total));
     u.signal();
   }
 }

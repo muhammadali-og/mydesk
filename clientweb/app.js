@@ -297,7 +297,8 @@ function fillAuthHeader(c) {
   const entry = book.findEntry(c.id);
   $('authHost').textContent = entry?.alias || c.hello.name || c.host;
   $('authId').textContent = fmtId(c.id);
-  $('authSame').hidden = !known(entry);
+  $('authSame').hidden = !isMatched(c);
+  $('authSame').textContent = known(entry) ? 'Same device as last time.' : 'New device. You compared its fingerprint.';
   $('authFp').textContent = c.fp;
   $('authWords').textContent = 'Their view should be ' + words(c.fp) + '. The view alone is not enough: the fingerprint must be the same. An older MyDesk shows only the fingerprint.';
 }
@@ -517,6 +518,7 @@ function nextResumeDelay(c) {
   return RESUME_DELAYS[Math.min(c.resumeTry++, RESUME_DELAYS.length - 1)];
 }
 function showReconnecting(text) {
+  $('padHint').classList.toggle('away', !!text);      // nothing to steer now
   $('reconn').hidden = !text;
   if (text) $('reconnTxt').textContent = text;
 }
@@ -841,10 +843,10 @@ $('clipAuto').checked = clip.enabled();
 $('clipAuto').addEventListener('change', () => { clip.setEnabled($('clipAuto').checked); renderTools(); });
 
 // ---------------------------------------------------------------- toolbar / sheet
-function openSheet() { stageSheet.hidden = false; entered(); renderStatus(); viewer.layout(); }
+function openSheet() { stageSheet.hidden = false; $('app').classList.add('sheeted'); entered(); renderStatus(); viewer.layout(); }
 function closeSheet() {
   const had = stageSheet.contains(document.activeElement);
-  autoKeys = false; stageSheet.hidden = true;
+  autoKeys = false; stageSheet.hidden = true; $('app').classList.remove('sheeted');
   if (had && conn?.phase === 'session') viewer.focusStage();       // what is typed next goes there again
   viewer.layout(); renderTools();
 }
@@ -998,7 +1000,7 @@ function renderArmed() {
 const QUICK = { control: ['clip', 'keys', 'keyboard', 'rightclick'], watch: ['clip', 'files', 'chat'], desk: ['files', 'chat', 'clip', 'keys', 'monitor', 'fullscreen', 'keyboard', 'rightclick'] };
 function quickTools(all) {
   if (!viewer.isDesk()) return QUICK[viewer.isViewOnly() ? 'watch' : 'control'].filter((k) => all.has(k));
-  let left = shell.clientWidth - 400;              // who, More and Leave
+  let left = shell.clientWidth - 400 - $('barTags').offsetWidth;              // who, More and Leave
   return QUICK.desk.filter((k) => { const t = all.get(k); if (!t || (k === 'keyboard' && !hasTouch)) return false; left -= 48 + t.label.length * 7.5; return left > 0; });
 }
 /** New buttons only when something changed: one swapped under a finger or a mouse button loses its click. */
@@ -1017,7 +1019,7 @@ function renderTools() {
   let group = '';
   // on: true/false for something that is switched on or off, null for a button that just does something.
   // sub: the current state, never what a tap would change it to.
-  const add = (pic, label, on, fn, { sub = on ? 'On' : '', badge = 0 } = {}) => all.set(pic, { pic, label, on, fn, sub, badge, group });
+  const add = (pic, label, on, fn, { sub = on === null ? '' : on ? 'On' : 'Off', badge = 0 } = {}) => all.set(pic, { pic, label, on, fn, sub, badge, group });
   const panel = (pic, label, name, opts) => { add(pic, label, null, () => pressTool(name), opts); all.get(pic).panel = name; };
 
   group = 'Do together';
@@ -1025,7 +1027,7 @@ function renderTools() {
   panel('chat', 'Chat', 'chat', { badge: unread });
   if (perm.clipboard) panel('clip', 'Clipboard', 'clip', { sub: clip.enabled() ? 'Shared' : 'By hand' });
   if (perm.input && caps.draw) add('draw', 'Draw', viewer.isDrawing(), toggleDrawing);
-  if (conn.audioCap) add('sound', 'Sound', soundOn, toggleSound, { sub: soundOn ? soundState() : '' });
+  if (conn.audioCap) add('sound', 'Sound', soundOn, toggleSound, { sub: soundOn ? soundState() : 'Off' });
   if (recSupported()) add('record', 'Record', !!recorder, toggleRecording);
 
   group = 'Picture';
@@ -1291,13 +1293,13 @@ function stopRecording() {
 function movable(node, key, pos, m, onClick) {   // pos: 0..1 of the room it can move in, so it keeps its place when the phone turns or the keyboard opens
   try { const p = JSON.parse(LS.get(key, 'null')); if (p && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) pos = p; } catch { /* ignore */ }
   const room = () => {
-    const a = $('app');
+    const a = $('stage');                          // the picture's part: not under the bars
     return { w: Math.max(1, (a.clientWidth || window.innerWidth) - (node.offsetWidth || 48) - 2 * m), h: Math.max(1, (a.clientHeight || window.innerHeight) - (node.offsetHeight || 48) - 2 * m) };
   };
   const place = () => {
     const r = room();
-    node.style.left = m + pos.x * r.w + 'px';
-    node.style.top = m + pos.y * r.h + 'px';
+    node.style.left = $('stage').offsetLeft + m + pos.x * r.w + 'px';
+    node.style.top = $('stage').offsetTop + m + pos.y * r.h + 'px';
   };
   let sx = 0, sy = 0, from = pos, dragging = false, pid = -1;
   node.addEventListener('pointerdown', (e) => {
@@ -1381,7 +1383,7 @@ function deviceCard(list, e) {
   c.mark.className = 'mark ' + MARKS[s];
   c.word.textContent = WORDS[s];
   c.ago.textContent = s === 'wake' ? (call.sent ? 'Waking, can take a minute' : 'Sending the wake-up signal') : silent.has(e.id) && s === 'off' ? 'Did not answer'
-    : !e.lastConnected ? 'Not connected yet' : trusted ? 'No password' : list === 'bookList' ? 'Used ' + timeAgo(e.lastConnected) : timeAgo(e.lastConnected);
+    : !e.lastConnected ? 'Not connected yet' : trusted ? 'No password needed' : 'Used ' + timeAgo(e.lastConnected);
   c.main.title = (trusted ? 'It lets this device in without the password, ' + fmtTrust(e.trustedUntil) + '. ' : '') + (e.lastConnected ? 'Used ' + timeAgo(e.lastConnected) : '');
   c.more.setAttribute('aria-label', 'More for ' + name);
   c.wakeBtn.setAttribute('aria-label', 'Wake ' + name);
