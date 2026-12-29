@@ -110,8 +110,7 @@ type guiConfig struct {
 	Handler     http.Handler // the window's pages and API
 	ID          string       // "1 234 567 890"; "" = not known yet
 	StartHidden bool
-	QuitLabel   func() string       // tray menu; nil = "Quit"
-	BeforeQuit  func()              // the user chose Quit; may be nil
+	BeforeQuit  func()              // the user chose Exit; may be nil
 	Exit        func() error        // service mode: stop the service for good; nil = quitting already ends everything
 	EndSessions func(sids []string) // the session bar's Disconnect
 	Watch       func(context.Context, func())
@@ -167,16 +166,6 @@ func (a *guiApp) quit() {
 	}
 }
 
-func (a *guiApp) quitByUser() {
-	if a.cfg.Exit == nil && a.sessions.Load() > 0 && confirmBox("Exit MyDesk?", a.exitText(), exitAskTime) != askYes {
-		return
-	}
-	if a.cfg.BeforeQuit != nil {
-		a.cfg.BeforeQuit()
-	}
-	a.quit()
-}
-
 // exit ends MyDesk so that nobody can connect until a person opens it again.
 func (a *guiApp) exit() error {
 	if a.cfg.BeforeQuit != nil {
@@ -192,7 +181,8 @@ func (a *guiApp) exit() error {
 }
 
 func (a *guiApp) exitFromTray() {
-	if confirmBox("Exit MyDesk completely?", a.exitText(), exitAskTime) != askYes {
+	asks := a.cfg.Exit != nil || a.sessions.Load() > 0 // else opening it again undoes everything
+	if asks && confirmBox("Exit MyDesk?", a.exitText(), exitAskTime) != askYes {
 		return
 	}
 	if err := a.exit(); err != nil {
@@ -244,13 +234,9 @@ func findAppWindow() uintptr {
 // newGUI creates the tray icon and the session bar; run then shows the window.
 func newGUI(cfg guiConfig) *guiApp {
 	a := &guiApp{cfg: cfg, wake: make(chan struct{}, 1)}
-	var exit func()
-	if cfg.Exit != nil {
-		exit = a.exitFromTray
-	}
 	a.tray = startTray(trayConfig{
 		Tooltip: trayTooltip(cfg.ID, 0), ID: cfg.ID,
-		Open: a.show, Quit: a.quitByUser, QuitLabel: cfg.QuitLabel, Exit: exit,
+		Open: a.show, Exit: a.exitFromTray,
 		AutostartGet: autostartEnabled, AutostartSet: setAutostart,
 	})
 	if a.tray == nil {
@@ -309,7 +295,7 @@ func (a *guiApp) run(ctx context.Context) error {
 			a.hidden.Store(true)
 			runtime.WindowHide(c)
 			if a.hinted.CompareAndSwap(false, true) {
-				a.tray.Notify("MyDesk is still running", "This PC can still be reached. To stop that, right-click the MyDesk icon and choose Exit.")
+				a.tray.Notify("MyDesk is still running", "This PC can still be reached. To stop that, right-click the MyDesk icon and choose Exit MyDesk.")
 			}
 			return true
 		},
@@ -326,7 +312,6 @@ func runGUI(ctx context.Context, srv *server, ui *localUI, startHidden bool,
 	idText := formatID(srv.p2pID)
 	a := newGUI(guiConfig{
 		Handler: wailsHandler(ui), ID: idText, StartHidden: startHidden, Watch: watch, Logger: logger,
-		QuitLabel: func() string { return "Exit MyDesk (nobody can connect)" },
 		BeforeQuit: func() {
 			srv.endAllSessions("MyDesk was closed on this PC")
 			srv.waitNoSessions(goodbyeWait)

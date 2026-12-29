@@ -664,6 +664,8 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.equal(info.judge({ ...s, rtt: 260, base: 240 }), 'good');               // far away, but steady
   assert.equal(info.judge({ ...s, host: { ...h, held: 40 } }), 'net');
   assert.equal(info.judge({ ...s, fps: 12, host: { ...h, cpu: 99 } }), 'there');
+  assert.equal(info.judge({ ...s, fps: 12, host: { ...h, new: 12, sent: 12, enc: 45, cpu: 8 } }), 'good');   // an idle PC with a resting graphics chip
+  assert.equal(info.judge({ ...s, fps: 15, host: { ...h, new: 15, sent: 15, enc: 62, cpu: 40 } }), 'heavy');
   assert.equal(info.judge({ ...s, behind: true, rtt: 900 }), 'here');
   assert.equal(info.judge({ ...s, rtt: 900, host: { ...h, cpu: 99 } }), 'there');  // a busy PC answers late: not the internet
   assert.equal(info.judge({ ...s, rtt: 900, hot: true }), 'here');

@@ -194,12 +194,6 @@ func runServiceFront(ctx context.Context, startHidden bool, watch func(context.C
 	f := newServiceFront()
 	a := newGUI(guiConfig{
 		Handler: f.handler(), StartHidden: startHidden, Watch: watch, Logger: logger,
-		QuitLabel: func() string {
-			if f.sessions.Load() > 0 {
-				return "Disconnect and close MyDesk"
-			}
-			return "Close MyDesk (this PC stays reachable)"
-		},
 		Exit:       turnServiceOff,
 		BeforeQuit: func() { f.post("/ui/api/front/quit") },
 		EndSessions: func(sids []string) {

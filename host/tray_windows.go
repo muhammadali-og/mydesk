@@ -67,7 +67,7 @@ const (
 
 	idiApplication = 32512
 
-	trayOpen, trayCopyID, trayAutostart, trayQuit, trayExit = 1, 2, 3, 4, 5
+	trayOpen, trayCopyID, trayAutostart, trayExit = 1, 2, 3, 4
 )
 
 type notifyIconData struct {
@@ -116,9 +116,7 @@ type trayConfig struct {
 	Tooltip   string
 	ID        string // shown/copied, e.g. "1 234 567 890"
 	Open      func()
-	Quit      func()
-	QuitLabel func() string // menu text of Quit (default "Quit")
-	Exit      func()        // service mode: also stop the service; nil = no such item
+	Exit      func() // ends MyDesk, the service too; nil: a notification-only icon without a menu
 	// "Start with Windows" toggle; Get reports the current state
 	AutostartGet func() bool
 	AutostartSet func(on bool) error
@@ -337,14 +335,7 @@ func (t *tray) showMenu() {
 	}
 	add(asFlags, trayAutostart, "Start with Windows")
 	add(mfSeparator, 0, "")
-	quit := "Quit"
-	if t.cfg.QuitLabel != nil {
-		quit = t.cfg.QuitLabel()
-	}
-	add(mfString, trayQuit, quit)
-	if t.cfg.Exit != nil {
-		add(mfString, trayExit, "Exit completely (nobody can connect)")
-	}
+	add(mfString, trayExit, "Exit MyDesk")
 
 	var pt struct{ X, Y int32 }
 	pTrGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -375,13 +366,9 @@ func (t *tray) command(id int) {
 				t.balloon()
 			}
 		}
-	case trayQuit:
-		if t.cfg.Quit != nil {
-			go t.cfg.Quit() // off the tray thread, which must keep pumping messages
-		}
 	case trayExit:
 		if t.cfg.Exit != nil {
-			go t.cfg.Exit()
+			go t.cfg.Exit() // off the tray thread, which must keep pumping messages
 		}
 	}
 }
@@ -403,7 +390,7 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 				t.cfg.Open()
 			}
 		case wmRButtonUp, wmContextMenu:
-			if t != nil && t.cfg.Quit != nil { // no menu on a notification-only icon
+			if t != nil && t.cfg.Exit != nil { // no menu on a notification-only icon
 				t.showMenu()
 			}
 		case ninBalloonUserClick:

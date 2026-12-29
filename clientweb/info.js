@@ -10,7 +10,9 @@ export function judge(s) {
   if (s.loss >= 0.03) return 'net';
   // A processor at its limit, on either side, delays the answers and the sending just as a slow network does.
   const slow = s.rtt > Math.max(200, (s.base || 0) + 150) || (h && moving && h.held >= 25);
-  if (h && moving && (h.cpu >= 92 || h.enc >= 40) && (slow || s.fps < 30)) return 'there';
+  if (h && moving && h.cpu >= 92 && (slow || s.fps < 30)) return 'there';
+  // Preparing the pictures fills nearly the whole second. One slow picture now and then (a graphics chip that rests) is no problem.
+  if (h && moving && h.sent < 25 && h.enc * h.sent >= 850) return 'heavy';
   if (slow) return s.hot ? 'here' : 'net';
   return h && !moving ? 'still' : 'good';
 }
@@ -19,10 +21,11 @@ export const VERDICTS = {
   still: ['Good', 'Everything runs well. Nothing moves on that screen, so few pictures are sent.'],
   net: ['Slow internet', 'The internet between the two devices is slow right now. MyDesk sends fewer or coarser pictures until it recovers.'],
   silent: ['No answer', 'Nothing arrives from the other device. Its internet or yours is interrupted.'],
-  there: ['That PC is busy', 'The other PC is busy with its own programs, so it sends fewer pictures.'],
+  there: ['That PC is busy', 'The processor of the other PC is at its limit, so it sends fewer pictures.'],
+  heavy: ['Large picture', 'The other PC needs long to prepare each picture. A lower quality, or a smaller screen size, makes it smoother.'],
   here: ['This device is busy', 'This device can’t show the pictures fast enough. Close other programs, or pick a lower quality.'],
 };
-const PAST = { net: 'Slow internet', silent: 'No answer from the other device', there: 'The other PC was busy', here: 'This device was too busy', lost: 'Connection lost' };
+const PAST = { net: 'Slow internet', silent: 'No answer from the other device', there: 'The other PC was busy', heavy: 'The picture was too large for the other PC', here: 'This device was too busy', lost: 'Connection lost' };
 
 // Problems of this session, the newest first: { kind, at, until }. One that comes back within GAP_MS goes on.
 const GAP_MS = 5000, KEEP = 20;
