@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
@@ -46,6 +47,7 @@ import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
+    private var night = false // a session is on the screen: dark whatever the phone's theme
     private var chooserCb: ValueCallback<Array<Uri>>? = null
     private var pushPending = false
 
@@ -105,9 +107,9 @@ class MainActivity : AppCompatActivity() {
         volumeControlStream = AudioManager.STREAM_MUSIC // the volume keys set the sound of the remote device, also while it is silent
         val root = FrameLayout(this)
         web = WebView(this)
-        web.setBackgroundColor(0xFF03091B.toInt())
         root.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
+        paintAround()
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             v.setPadding(b.left, b.top, b.right, b.bottom)
@@ -481,7 +483,8 @@ class MainActivity : AppCompatActivity() {
                 "clearHistory" -> { host.clearHistory(); AppCore.fire("changed"); ok() }
                 "setImmersive" -> {
                     val on = a.optBoolean("on")
-                    runOnUiThread { applyImmersive(on) }
+                    val dark = a.optBoolean("night")
+                    runOnUiThread { night = dark; paintAround(); applyImmersive(on) }
                     ok()
                 }
                 "setOrientation" -> {
@@ -516,6 +519,25 @@ class MainActivity : AppCompatActivity() {
                 else -> err("unknown method")
             }
         }
+    }
+
+    /** What is seen around the page (behind the system bars, beside the camera, before the page is there) has its colour. */
+    private fun paintAround() {
+        val dark = night || resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val color = ContextCompat.getColor(this, if (dark) R.color.page_dark else R.color.page_light)
+        web.setBackgroundColor(color)
+        window.decorView.setBackgroundColor(color)
+        @Suppress("DEPRECATION") // Android 15 draws the page behind the bars; before that they have a colour of their own
+        run { window.statusBarColor = color; window.navigationBarColor = color }
+        WindowCompat.getInsetsController(window, window.decorView).run {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) { // the theme changes while the app runs
+        super.onConfigurationChanged(newConfig)
+        paintAround()
     }
 
     private fun applyImmersive(on: Boolean) {

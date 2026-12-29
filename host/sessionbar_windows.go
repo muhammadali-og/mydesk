@@ -40,8 +40,8 @@ const (
 	barPad           = 13
 
 	// 0x00BBGGRR
-	barBg, barLine, barInk, barSoft = 0x2A1A12, 0x4D372B, 0xFFFFFF, 0xC9B8AA
-	barLive, barRed, barBtn         = 0x77C94F, 0x3B3BD0, 0x46301F
+	barBg, barLine, barInk, barSoft = 0x1F221B, 0x3A4033, 0xEFF2EE, 0xAFB6A9
+	barLive, barRed, barBtn         = 0x1AC2FF, 0x1C26A8, 0x2D332A
 )
 
 type sessionBar struct {
@@ -137,7 +137,7 @@ func (b *sessionBar) place() {
 	w, h := b.px(barW), b.px(barH)
 	m := b.px(16)
 	pSetWindowPos.Call(b.hwnd, ^uintptr(0), uintptr(int(wa.Right)-w-m), uintptr(int(wa.Bottom)-h-m), uintptr(w), uintptr(h), 0x10) // topmost, no activate
-	rgn, _, _ := pSbCreateRoundRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(b.px(16)), uintptr(b.px(16)))
+	rgn, _, _ := pSbCreateRoundRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(b.px(8)), uintptr(b.px(8)))
 	pSbSetWindowRgn.Call(b.hwnd, rgn, 1) // Windows owns the region now
 	b.placed = true
 }
@@ -189,7 +189,7 @@ func (b *sessionBar) paint() {
 	}
 	pPvSetBkMode.Call(dc, 1)
 	w, h := int32(b.px(barW)), int32(b.px(barH))
-	box(rectW{0, 0, w, h}, barBg, barLine, 16)
+	box(rectW{0, 0, w, h}, barBg, barLine, 8)
 
 	d := int32(b.px(9))
 	br, _, _ := pSbCreateBrush.Call(barLive)
@@ -203,9 +203,9 @@ func (b *sessionBar) paint() {
 	left := int32(b.px(barPad + 9 + 10))
 	text(who, rectW{left, int32(b.px(10)), open.Left - int32(b.px(8)), int32(b.px(31))}, 14, 600, barInk, 0)
 	text(what, rectW{left, int32(b.px(30)), open.Left - int32(b.px(8)), int32(b.px(49))}, 12, 400, barSoft, 0)
-	box(open, barBtn, barLine, 9)
+	box(open, barBtn, barLine, 8)
 	text("Open", open, 13, 400, barInk, 1) // DT_CENTER
-	box(end, barRed, barRed, 9)
+	box(end, barRed, barRed, 8)
 	text("Disconnect", end, 13, 600, barInk, 1)
 }
 

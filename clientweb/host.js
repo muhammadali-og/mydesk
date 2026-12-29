@@ -898,7 +898,7 @@ export function initHost(bridge, hooks) {
     },
     stopSharing: () => run(() => bridge.setHosting(false)),
     clearHistory: () => run(() => bridge.clearHistory(), 'The list is empty now'),
-    setImmersive: (on) => { if (typeof bridge.setImmersive === 'function') bridge.setImmersive(on).catch(() => {}); },
+    setImmersive: (on, night) => { if (typeof bridge.setImmersive === 'function') bridge.setImmersive(on, night).catch(() => {}); },
     hasImmersive: () => typeof bridge.setImmersive === 'function',
   };
 }

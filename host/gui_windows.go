@@ -27,6 +27,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/sys/windows/registry"
 )
 
 // guiMode reports whether this launch is the plain desktop app: no flags, or
@@ -43,7 +44,10 @@ func guiMode(headless, background, minimized bool, nflag, narg int) bool {
 }
 
 // guiEntryHTML is what "/" returns: the app lives under /app/.
-const guiEntryHTML = `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/app/"><title>MyDesk</title><body style="background:#03091b">`
+const guiEntryHTML = `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/app/"><title>MyDesk</title>` + waitStyle
+
+// waitStyle: the colours of the app while its page is not there yet.
+const waitStyle = `<style>body{background:#e1e6e3;color:#17201c}@media(prefers-color-scheme:dark){body{background:#101513;color:#eef2ef}}</style>`
 
 // wailsHandler wraps the local UI for Wails' asset server (see file comment).
 func wailsHandler(u *localUI) http.Handler {
@@ -294,7 +298,7 @@ func (a *guiApp) run(ctx context.Context) error {
 		Height:                           720,
 		MinWidth:                         800,
 		MinHeight:                        560,
-		BackgroundColour:                 &wailsopts.RGBA{R: 3, G: 9, B: 27, A: 255},
+		BackgroundColour:                 windowColour(),
 		AssetServer:                      &assetserver.Options{Handler: a.windowAPI(a.cfg.Handler)},
 		OnStartup: func(c context.Context) {
 			a.ctx.Store(&c)
@@ -314,10 +318,22 @@ func (a *guiApp) run(ctx context.Context) error {
 			return true
 		},
 		Windows: &windows.Options{
-			Theme:               windows.Dark,
+			Theme:               windows.SystemDefault,
 			WebviewUserDataPath: filepath.Join(dataDir, "webview"),
 		},
 	})
+}
+
+// windowColour is the colour of the empty window, so that it does not flash: light or dark as Windows is set for apps.
+func windowColour() *wailsopts.RGBA {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE)
+	if err == nil {
+		defer k.Close()
+		if light, _, err := k.GetIntegerValue("AppsUseLightTheme"); err == nil && light == 0 {
+			return &wailsopts.RGBA{R: 0x10, G: 0x15, B: 0x13, A: 255}
+		}
+	}
+	return &wailsopts.RGBA{R: 0xe1, G: 0xe6, B: 0xe3, A: 255}
 }
 
 // runGUI is the desktop app: this process hosts the PC and shows its window.

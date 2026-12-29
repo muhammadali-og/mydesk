@@ -86,11 +86,12 @@ function refit() {
 }
 if (globalThis.ResizeObserver) new ResizeObserver(refit).observe(document.querySelector('.signcard'));
 /** Back into the tile (or away, when it is not in sight). The window under it can be used at once. */
-export function back(tile) {
+export function back(tile, fp) {
+  const r = tile?.getBoundingClientRect();
+  if (!on && fp && !calm() && seen(r)) { box.hidden = false; fill(fp, false); }   // a session ends: its place comes back from behind it
   if (!on) return;
   stop();
   box.classList.add('leaving');
-  const r = tile?.getBoundingClientRect();
   if (calm() || !box.animate) { empty(); return; }
   if (seen(r)) {
     const [a, b] = path(r, true);

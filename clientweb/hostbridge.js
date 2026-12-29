@@ -359,7 +359,7 @@ export function androidBridge(native) {
     wake: (mac) => call('wake', { mac }),
     pickFolder: () => call('pickFolder', {}),
     removeFolder: (name) => call('removeFolder', { name }),
-    setImmersive: (on) => call('setImmersive', { on: !!on }),
+    setImmersive: (on, night) => call('setImmersive', { on: !!on, night: !!night }),   // night: a session is always dark, also around the page
     /** 'landscape' or 'portrait' whatever the phone's auto-rotate says, 'auto' = back to the phone's setting. */
     setOrientation: (mode) => call('setOrientation', { mode }),
     clearHistory: () => call('clearHistory', {}),

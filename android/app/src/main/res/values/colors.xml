@@ -1,4 +1,7 @@
 <resources>
-    <color name="ic_bg">#0E1116</color>
-    <color name="page_bg">#03091B</color>
+    <color name="ic_bg">#17201C</color>
+    <color name="page_light">#E1E6E3</color>
+    <color name="page_dark">#101513</color>
+    <color name="page_bg">@color/page_light</color>
+    <color name="accent">#17201C</color>
 </resources>

@@ -72,7 +72,7 @@ function goHome(msg, reconnectId) {
   stopRecording();
   viewer.setVideo(null);                        // an ended stream still counts as playing: the phone's screen would stay on
   attachSound(null);
-  const left = conn ? conn.id : lastId;
+  const left = conn ? conn.id : lastId, ran = currentScreen === 'app' && !msg;
   dropConnection();
   clearTimeout(liftTimer);
   clearToasts();
@@ -86,7 +86,7 @@ function goHome(msg, reconnectId) {
   showReconnecting('');
   setHomeMsg(msg || '', reconnectId || '');
   show('home');
-  stage.back(viewOf(left));
+  stage.back(viewOf(left), ran && book.findEntry(left)?.fp);
 }
 
 function setHomeMsg(msg, reconnectId) {
@@ -673,7 +673,7 @@ function startSession() {
   renderStatus();
   viewer.focusStage();
   immersive = true;
-  if (host) host.setImmersive(true);
+  if (host) host.setImmersive(true, true);
 }
 
 function bindFiles(c) {
@@ -1016,7 +1016,7 @@ function renderTools() {
   panel('quality', 'Quality', 'quality', { sub: viewer.qualityLabel() });
   const mon = viewer.getMonitors();
   if (mon.list.length > 1) panel('monitor', 'Monitor', 'monitor', { sub: (mon.list.findIndex((m) => m.i === mon.cur) + 1) + ' of ' + mon.list.length });
-  if (host && host.hasImmersive()) add('fullscreen', 'Full screen', immersive, () => { immersive = !immersive; host.setImmersive(immersive); renderTools(); });
+  if (host && host.hasImmersive()) add('fullscreen', 'Full screen', immersive, () => { immersive = !immersive; host.setImmersive(immersive, true); renderTools(); });
   else if (appWindow() || fullscreenSupported()) add('fullscreen', 'Full screen', isFullscreen(), toggleFullscreen);
   if (canRotate()) panel('rotate', 'Rotation', 'rotate', { sub: ROTATIONS.find(([k]) => k === rotation)[1] });
   if (viewer.isStretched() || viewer.hasBorders()) add('stretch', 'Fill screen', viewer.isStretched(), () => { viewer.setStretch(!viewer.isStretched()); renderTools(); });
@@ -1417,7 +1417,7 @@ function sortHome() {
 function enterHome() {
   if (currentTab === 'home') sortHome();
   startPresence();
-  renderHome();
+  renderHome(false);
 }
 function renderHome(moving = true) {
   if (currentScreen !== 'home') return;
