@@ -130,6 +130,9 @@ type guiApp struct {
 	lastTip  string
 }
 
+// openAgain: start MyDesk again once this process is done.
+var openAgain atomic.Bool
+
 // show brings the window to the front (from the tray, the bar, a second
 // launch, or an incoming request).
 func (a *guiApp) show() {
@@ -193,9 +196,9 @@ func (a *guiApp) exitFromTray() {
 const exitAskTime = 2 * time.Minute
 
 func (a *guiApp) exitText() string {
-	s := "Nobody can connect to this PC, trusted devices neither, until someone opens MyDesk here again."
-	if a.cfg.Exit != nil {
-		s += " It stays off after a restart too."
+	s := "Nobody can connect to this PC, trusted devices neither, until MyDesk is opened here again."
+	if autostartEnabled() {
+		s += "\n\nStart with Windows is on, so MyDesk also starts the next time you sign in."
 	}
 	if a.sessions.Load() > 0 {
 		s += "\n\nA device is connected right now. It is disconnected and can't come back by itself."
@@ -257,7 +260,13 @@ func (a *guiApp) run(ctx context.Context) error {
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if a.cfg.Watch != nil {
-		go a.cfg.Watch(wctx, a.show)
+		go a.cfg.Watch(wctx, func() {
+			if a.quitting.Load() { // opened again while this one still says goodbye
+				openAgain.Store(true)
+				return
+			}
+			a.show()
+		})
 	}
 	if a.cfg.StartHidden { // only the tray icon until the window is wanted: saves a whole browser engine
 		select {

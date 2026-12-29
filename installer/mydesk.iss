@@ -50,7 +50,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 [Run]
 ; Start with Windows: the app creates a logon task for the installing user, the same
 ; thing its own "Start with Windows" switch does (it no longer uses the HKCU Run key)
-Filename: "{app}\{#AppExe}"; Parameters: "-autostart on"; Flags: runhidden waituntilterminated runasoriginaluser; \
+Filename: "{app}\{#AppExe}"; Parameters: "-autostart keep"; Flags: runhidden waituntilterminated runasoriginaluser; \
     Tasks: autostart; StatusMsg: "Setting up Start with Windows..."
 ; firewall rule for direct P2P (inbound UDP/TCP for the program, any profile)
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"" program=""{app}\{#AppExe}"""; \
@@ -65,7 +65,7 @@ Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait pos
 
 [UninstallRun]
 Filename: "{app}\{#AppExe}"; Parameters: "-service uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveService"
-Filename: "{app}\{#AppExe}"; Parameters: "-autostart off"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutostart"
+Filename: "{app}\{#AppExe}"; Parameters: "-autostart remove"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutostart"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden waituntilterminated; RunOnceId: "KillApp"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"" program=""{app}\{#AppExe}"""; \
     Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewall"
@@ -119,9 +119,12 @@ begin
 end;
 
 // User data (ID, password, address book) is kept on purpose; only startup entries go.
-// (-autostart off above removes the logon task; this catches a Run entry left by old versions.)
+// (-autostart remove above does it for the user who uninstalls; this is the same for an elevated uninstall.)
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
+  begin
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#AppName}');
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', '{#AppName}');
+  end;
 end;

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"strings"
 	"testing"
 
@@ -11,29 +10,19 @@ import (
 // scratchAutostart points autostart at a scratch Run key and task name.
 func scratchAutostart(t *testing.T) {
 	t.Helper()
-	oldKey, oldFmt := autostartKeyPath, autostartTaskFmt
+	oldKey, oldNote, oldFmt := autostartKeyPath, autostartNotePath, autostartTaskFmt
 	autostartKeyPath = `Software\MyDeskTest\Run`
+	autostartNotePath = `Software\MyDeskTest\Note`
 	autostartTaskFmt = "MyDeskTest autostart (%s)"
 	t.Cleanup(func() {
 		if name, err := autostartTaskName(); err == nil && autostartTaskExists() {
 			_ = schtasks("/delete", "/tn", name, "/f")
 		}
-		autostartKeyPath, autostartTaskFmt = oldKey, oldFmt
+		autostartKeyPath, autostartNotePath, autostartTaskFmt = oldKey, oldNote, oldFmt
+		registry.DeleteKey(registry.CURRENT_USER, `Software\MyDeskTest\Note`)
 		registry.DeleteKey(registry.CURRENT_USER, `Software\MyDeskTest\Run`)
 		registry.DeleteKey(registry.CURRENT_USER, `Software\MyDeskTest`)
 	})
-}
-
-func setLegacyRun(t *testing.T, v string) {
-	t.Helper()
-	k, _, err := registry.CreateKey(registry.CURRENT_USER, autostartKeyPath, registry.SET_VALUE)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer k.Close()
-	if err := k.SetStringValue(autostartValue, v); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestAutostartTaskXML(t *testing.T) {
@@ -53,60 +42,64 @@ func TestAutostartTaskXML(t *testing.T) {
 	}
 }
 
-func TestAutostartTask(t *testing.T) {
-	scratchAutostart(t)
+func setNote(t *testing.T, b []byte) {
+	t.Helper()
+	if err := setRegValue(autostartNotePath, func(k registry.Key) error { return k.SetBinaryValue(autostartValue, b) }); err != nil {
+		t.Fatal(err)
+	}
+}
 
-	if autostartEnabled() {
-		t.Fatal("enabled before anything was set")
+func TestAutostart(t *testing.T) {
+	scratchAutostart(t)
+	if on, known := autostartState(); on || known {
+		t.Fatalf("before anything was set: on=%v known=%v", on, known)
 	}
-	if err := setAutostart(false); err != nil { // removing what isn't there is fine
-		t.Fatalf("disable when absent: %v", err)
-	}
-	setLegacyRun(t, `"C:\old\mydesk.exe" --minimized`)
-	if !autostartEnabled() {
-		t.Fatal("a legacy Run entry should count as enabled")
+	if err := removeAutostart(); err != nil { // removing what isn't there is fine
+		t.Fatal(err)
 	}
 	if err := setAutostart(true); err != nil {
 		t.Fatal(err)
 	}
-	if !autostartTaskExists() {
-		t.Fatal("no logon task after setAutostart(true)")
+	if !autostartEnabled() || autostartOff() || !autostartTaskExists() {
+		t.Fatal("not on after setAutostart(true)")
 	}
-	if _, ok := legacyRunValue(); ok {
-		t.Error("setAutostart(true) left the legacy Run entry")
+	// what Windows writes when the user turns the entry off or on in its list
+	for first, on := range map[byte]bool{2: true, 6: true, 0: true, 3: false, 7: false, 1: false} {
+		setNote(t, []byte{first, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+		if autostartEnabled() != on || autostartOff() == on {
+			t.Errorf("note %d: enabled=%v, want %v", first, autostartEnabled(), on)
+		}
 	}
-	if !autostartEnabled() {
-		t.Fatal("not enabled after setAutostart(true)")
+	if err := setAutostart(true); err != nil || !autostartEnabled() { // MyDesk's switch wins over an older note
+		t.Fatalf("on again: %v", err)
 	}
 	if err := setAutostart(false); err != nil {
 		t.Fatal(err)
 	}
-	if autostartEnabled() || autostartTaskExists() {
-		t.Error("still enabled after setAutostart(false)")
+	if on, known := autostartState(); on || !known || !autostartOff() {
+		t.Error("off must stay in Windows' list, switched off")
+	}
+	migrateAutostart(true, t.Logf)
+	if autostartEnabled() {
+		t.Error("an update switched it on again")
+	}
+	if err := removeAutostart(); err != nil {
+		t.Fatal(err)
+	}
+	if _, known := autostartState(); known || autostartTaskExists() {
+		t.Error("something is left after uninstalling")
 	}
 }
 
 func TestMigrateAutostart(t *testing.T) {
 	scratchAutostart(t)
-	logf := func(string, ...any) {}
-
-	setLegacyRun(t, `"C:\some other copy\mydesk.exe" --minimized`)
-	migrateAutostart(logf)
-	if autostartTaskExists() {
-		t.Fatal("migrated another copy's Run entry")
+	migrateAutostart(false, t.Logf)
+	if _, known := autostartState(); known {
+		t.Fatal("switched on without anyone asking")
 	}
-
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	setLegacyRun(t, `"`+exe+`" --minimized`)
-	migrateAutostart(logf)
-	if !autostartTaskExists() {
-		t.Fatal("own Run entry was not moved to a logon task")
-	}
-	if _, ok := legacyRunValue(); ok {
-		t.Error("own Run entry still there after migration")
+	migrateAutostart(true, t.Logf) // the service has always started with Windows
+	if !autostartEnabled() {
+		t.Fatal("not in the list after the update")
 	}
 }
 

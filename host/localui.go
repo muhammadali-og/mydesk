@@ -286,7 +286,10 @@ func (u *localUI) openBrowser(target string) error {
 
 // frontHeader marks calls that come through the window of service mode, which
 // can change settings with an administrator's approval (machinepatch.go).
-const frontHeader = "X-MyDesk-Front"
+const (
+	frontHeader     = "X-MyDesk-Front"
+	autostartHeader = "X-MyDesk-Autostart" // the front: true or false
+)
 
 // errManaged rejects setting changes in service mode: the settings are
 // machine-wide (ProgramData) and only administrators may change them.
@@ -380,6 +383,10 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 	if history == nil {
 		history = []historyEntry{}
 	}
+	autostart := autostartEnabled()
+	if s.managed {
+		autostart = r.Header.Get(autostartHeader) == "true"
+	}
 	st := map[string]any{
 		"version": version, "id": s.p2pID, "server_id": cfg.DeviceID, "name": s.deviceName(), "fingerprint": fingerprint(s.ident.spki),
 		"server":       map[string]any{"url": cfg.ServerURL, "connected": connected, "error": serr, "key_set": cfg.ServerKey != ""},
@@ -389,7 +396,7 @@ func (u *localUI) handleState(w http.ResponseWriter, r *http.Request) {
 		"trust":          map[string]any{"enabled": !cfg.TrustOff, "remember": cfg.TrustRemember, "remember_days": cfg.rememberDays()},
 		"trusted":        trusted,
 		"p2p":            map[string]int{"brokers": p2pOn, "total": p2pTotal},
-		"platform":       map[string]bool{"autostart": autostartEnabled(), "service": u.serviceActive() && profileName == ""}, // a -profile test instance is not the service
+		"platform":       map[string]bool{"autostart": autostart, "service": u.serviceActive() && profileName == ""}, // a -profile test instance is not the service
 		"service_switch": map[string]any{"busy": swBusy, "error": swErr, "available": s.managed || u.onServiceOn.Load() != nil},
 		"update_check":   cfg.updateCheckOn(),
 		"idle_minutes":   cfg.IdleMin,
@@ -479,12 +486,17 @@ func (u *localUI) handleServiceMode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
 
-// handleAutostart turns "Start with Windows" (HKCU Run entry) on or off.
+// handleAutostart turns "Start with Windows" on or off. In service
+// mode the front does it, as the user (servicefront_windows.go).
 func (u *localUI) handleAutostart(w http.ResponseWriter, r *http.Request) {
 	if u.srv.managed {
-		writeErr(w, http.StatusForbidden, "Not available in service mode: the service already starts with Windows.")
+		writeErr(w, http.StatusForbidden, "Not available here: change it in the MyDesk window.")
 		return
 	}
+	serveAutostart(w, r)
+}
+
+func serveAutostart(w http.ResponseWriter, r *http.Request) {
 	var body struct{ On *bool }
 	if decodeBody(r, &body) != nil || body.On == nil {
 		writeErr(w, http.StatusBadRequest, "bad request")

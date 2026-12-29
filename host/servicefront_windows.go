@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -160,6 +161,7 @@ func (f *serviceFront) handler() http.Handler {
 			r.Out.Host = addr
 			r.Out.Header.Set("X-MyDesk-UI", token) // replaces anything the page sent
 			r.Out.Header.Set(frontHeader, "1")
+			r.Out.Header.Set(autostartHeader, strconv.FormatBool(autostartEnabled())) // a user's setting: the helper can't read it
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			writeErr(w, http.StatusBadGateway, errServiceUnreachable.Error())
@@ -172,6 +174,10 @@ func (f *serviceFront) handler() http.Handler {
 	mux.HandleFunc("POST /ui/api/keycapture", keys.handleKeyCapture)
 	(&localClip{}).routes(mux, func(h http.HandlerFunc) http.HandlerFunc { return h })
 	mux.HandleFunc("/ui/api/clip/", http.NotFound)
+	mux.HandleFunc("POST /ui/api/autostart", func(w http.ResponseWriter, r *http.Request) {
+		serveAutostart(w, r)
+		syncServiceStart()
+	})
 	(&machineSettings{elevate: f.elevate, name: f.deviceName, inUse: func() bool { return f.sessions.Load() > 0 }}).routes(mux)
 	mux.Handle("/ui/api/", proxy)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -202,6 +208,11 @@ func runServiceFront(ctx context.Context, startHidden bool, watch func(context.C
 			}
 		},
 	})
+	go func() {
+		for ; ctx.Err() == nil; sleepCtx(ctx, 3*time.Second) { // it may be switched in Windows' list too
+			syncServiceStart()
+		}
+	}()
 	f.onState = func(st frontState) { a.setSessions(formatID(st.ID), st.Sessions) }
 	go func() {
 		for gone := 0; ctx.Err() == nil; sleepCtx(ctx, time.Second) {

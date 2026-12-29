@@ -1,26 +1,33 @@
 package main
 
-// Start with Windows: a per-user Task Scheduler logon task that runs
-// "<exe>" --minimized (hidden in the tray). No administrator rights needed.
+// Start with Windows. The switch is an entry in the user's Run key: that is what
+// Windows shows in its own list of startup apps (Settings, Task Manager), and
+// where it notes under StartupApproved whether the user switched it off there.
+// MyDesk's own switch writes the same note, so both always agree.
 //
-// Earlier versions used HKCU\...\Run\MyDesk. On some Windows 11 builds Explorer
-// silently skips Run entries it has not recorded under ...\RunNotification
-// (seen 2026-12-06: every newly added entry, even cmd.exe, was skipped), so the
-// Run value is now only migrated away from (see migrateAutostart).
+// On some Windows 11 builds Explorer silently skips Run entries it has not
+// recorded under ...\RunNotification (seen 2026-12-06: every newly added entry,
+// even cmd.exe, was skipped). So a logon task starts "<exe>" --minimized as
+// well; it obeys the switch (autostartOff in main.go), and whichever of the two
+// comes second finds MyDesk running and ends.
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf16"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -28,8 +35,9 @@ const autostartValue = "MyDesk"
 
 // Variables so tests can use scratch names.
 var (
-	autostartKeyPath = `Software\Microsoft\Windows\CurrentVersion\Run`
-	autostartTaskFmt = "MyDesk autostart (%s)" // task names are machine-wide: one per user
+	autostartKeyPath  = `Software\Microsoft\Windows\CurrentVersion\Run`
+	autostartNotePath = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`
+	autostartTaskFmt  = "MyDesk autostart (%s)" // task names are machine-wide: one per user
 )
 
 // autostartUser returns the current user's SID (used in the task XML, so a
@@ -110,62 +118,99 @@ func autostartTaskExists() bool {
 	return err == nil && schtasks("/query", "/tn", name) == nil
 }
 
-// legacyRunValue returns the old Run entry, if any.
-func legacyRunValue() (string, bool) {
-	k, err := registry.OpenKey(registry.CURRENT_USER, autostartKeyPath, registry.QUERY_VALUE)
-	if err != nil {
-		return "", false
+// autostartState reads the switch. known: MyDesk or the user has set it.
+func autostartState() (on, known bool) {
+	entry := false
+	if k, err := registry.OpenKey(registry.CURRENT_USER, autostartKeyPath, registry.QUERY_VALUE); err == nil {
+		_, _, err = k.GetStringValue(autostartValue)
+		entry = err == nil
+		k.Close()
 	}
-	defer k.Close()
-	v, _, err := k.GetStringValue(autostartValue)
-	return v, err == nil
+	off, noted := autostartNote()
+	return entry && !off, entry || noted
 }
 
-func deleteLegacyRunValue() error {
-	k, err := registry.OpenKey(registry.CURRENT_USER, autostartKeyPath, registry.SET_VALUE)
-	if errors.Is(err, registry.ErrNotExist) {
-		return nil
-	}
+// autostartNote reads what Windows notes about the entry: the lowest bit of the first byte means off.
+func autostartNote() (off, noted bool) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, autostartNotePath, registry.QUERY_VALUE)
 	if err != nil {
-		return err
+		return false, false
 	}
 	defer k.Close()
-	if err := k.DeleteValue(autostartValue); err != nil && !errors.Is(err, registry.ErrNotExist) {
-		return err
-	}
-	return nil
+	b, _, err := k.GetBinaryValue(autostartValue)
+	return err == nil && len(b) > 0 && b[0]&1 == 1, err == nil
 }
 
 // autostartEnabled reports whether MyDesk starts with Windows.
 func autostartEnabled() bool {
-	if profileName != "" {
-		return false
-	}
-	if _, ok := legacyRunValue(); ok {
-		return true // not migrated yet; migrateAutostart turns it into the task
-	}
-	return autostartTaskExists()
+	on, _ := autostartState()
+	return on && profileName == ""
 }
 
-// setAutostart creates or deletes the logon task of the current user and
-// always removes the legacy Run entry.
+// autostartOff reports that the user switched it off, here or in Windows.
+func autostartOff() bool { off, _ := autostartNote(); return off }
+
+func setRegValue(path string, set func(k registry.Key) error) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, path, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	return set(k)
+}
+
+// setAutostart turns the switch of the current user. Off keeps the entry, so
+// that it stays in Windows' list and can be switched on there.
 func setAutostart(on bool) error {
 	if profileName != "" {
 		return nil // test profiles never touch autostart
 	}
-	name, err := autostartTaskName()
+	note := make([]byte, 12)
+	note[0] = 2
+	if !on {
+		note[0] = 3
+		ft := windows.NsecToFiletime(time.Now().UnixNano())
+		binary.LittleEndian.PutUint32(note[4:], ft.LowDateTime)
+		binary.LittleEndian.PutUint32(note[8:], ft.HighDateTime)
+	}
+	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if !on {
-		if autostartTaskExists() {
-			if err := schtasks("/delete", "/tn", name, "/f"); err != nil {
-				return err
-			}
-		}
-		return deleteLegacyRunValue()
+	if err := setRegValue(autostartNotePath, func(k registry.Key) error { return k.SetBinaryValue(autostartValue, note) }); err != nil {
+		return err
 	}
-	exe, err := os.Executable()
+	if err := setRegValue(autostartKeyPath, func(k registry.Key) error { return k.SetStringValue(autostartValue, `"`+exe+`" --minimized`) }); err != nil || !on {
+		return err
+	}
+	if err := createAutostartTask(exe); err != nil {
+		log.Printf("autostart: the logon task: %v", err) // the entry alone does it on most PCs
+	}
+	return nil
+}
+
+// removeAutostart is for uninstalling.
+func removeAutostart() error {
+	var errs []error
+	for _, path := range []string{autostartKeyPath, autostartNotePath} {
+		k, err := registry.OpenKey(registry.CURRENT_USER, path, registry.SET_VALUE)
+		if err == nil {
+			err = k.DeleteValue(autostartValue)
+			k.Close()
+		}
+		if err != nil && !errors.Is(err, registry.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	if autostartTaskExists() {
+		name, _ := autostartTaskName()
+		errs = append(errs, schtasks("/delete", "/tn", name, "/f"))
+	}
+	return errors.Join(errs...)
+}
+
+func createAutostartTask(exe string) error {
+	name, err := autostartTaskName()
 	if err != nil {
 		return err
 	}
@@ -191,29 +236,22 @@ func setAutostart(on bool) error {
 	if werr != nil {
 		return werr
 	}
-	if err := schtasks("/create", "/tn", name, "/xml", f.Name(), "/f"); err != nil {
-		return err
-	}
-	return deleteLegacyRunValue()
+	return schtasks("/create", "/tn", name, "/xml", f.Name(), "/f")
 }
 
-// migrateAutostart moves an old Run entry of this very exe to the logon task.
-// Run entries of another copy (a dev build, an old path) are left alone.
-func migrateAutostart(logf func(string, ...any)) {
+// migrateAutostart puts MyDesk in Windows' list of startup apps when an older
+// version started it by the logon task alone, or (service) by the service.
+// A list from which someone removed it stays as it is.
+func migrateAutostart(service bool, logf func(string, ...any)) {
 	if profileName != "" {
 		return
 	}
-	v, ok := legacyRunValue()
-	if !ok {
-		return
-	}
-	exe, err := os.Executable()
-	if err != nil || !strings.EqualFold(strings.TrimSpace(v), `"`+exe+`" --minimized`) {
+	if _, known := autostartState(); known || !service && !autostartTaskExists() {
 		return
 	}
 	if err := setAutostart(true); err != nil {
-		logf("autostart: moving the Run entry to a logon task failed: %v", err)
+		logf("autostart: %v", err)
 		return
 	}
-	logf("autostart: moved from the Run entry to the logon task")
+	logf("autostart: MyDesk is now in Windows' list of startup apps")
 }

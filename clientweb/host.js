@@ -568,7 +568,7 @@ export function initHost(bridge, hooks) {
     if (document.activeElement !== upd) upd.checked = vm.updateCheck !== false;
     upd.disabled = locked;
     const auto = $('hsAutostart');
-    $('hsAutoRow').hidden = vm.managed || !(isDesktop && typeof bridge.setAutostart === 'function');   // the service always starts with Windows
+    $('hsAutoRow').hidden = vm.managed && !vm.elevate || !(isDesktop && typeof bridge.setAutostart === 'function');
     if (document.activeElement !== auto) auto.checked = vm.platform.autostart;
     auto.disabled = locked && !vm.platform.has.includes('autostart');
     $('hsAudioRow').hidden = vm.audio === null;
@@ -615,7 +615,8 @@ export function initHost(bridge, hooks) {
   });
   $('exitRow').hidden = !can('exitApp');
   $('exitBtn').addEventListener('click', async () => {
-    if (!confirm('Exit MyDesk completely?\n\nNobody can connect to this PC, trusted devices neither, until someone opens MyDesk here again.' +
+    if (!confirm('Exit MyDesk?\n\nNobody can connect to this PC, trusted devices neither, until MyDesk is opened here again.' +
+      (vm.platform.autostart ? '\n\nStart with Windows is on, so MyDesk also starts the next time you sign in.' : '') +
       (vm.sessions.length ? '\n\nA device is connected right now. It is disconnected and can’t come back by itself.' : ''))) return;
     $('exitBtn').disabled = true;
     try { await bridge.exitApp(); } catch (e) { fail(e); }
@@ -713,7 +714,7 @@ export function initHost(bridge, hooks) {
   $('supCancel').addEventListener('click', () => run(() => bridge.support(false), 'The code no longer works'));
 
   $('hsAutostart').addEventListener('change', async (e) => {
-    try { await bridge.setAutostart(e.target.checked); toast(e.target.checked ? 'MyDesk will start with Windows' : 'Autostart off', true); } catch (err) { fail(err); }
+    try { await bridge.setAutostart(e.target.checked); toast(e.target.checked ? 'MyDesk starts with Windows' : 'MyDesk no longer starts with Windows', true); } catch (err) { fail(err); }
     poll();
   });
   $('pwForm').addEventListener('submit', async (e) => {

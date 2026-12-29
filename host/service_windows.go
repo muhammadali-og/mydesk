@@ -73,7 +73,7 @@ func serviceCommand(cmd, importFrom string) error {
 	case "uninstall":
 		return uninstallService()
 	case "start":
-		return turnServiceOn()
+		return turnServiceOn(true)
 	case "run":
 		isSvc, err := svc.IsWindowsService()
 		if err != nil {
@@ -208,6 +208,10 @@ func (svcHandler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 			switch c.Cmd {
 			case svc.Interrogate:
 				status <- c.CurrentStatus
+			case svcManual:
+				_ = setServiceStart(windows.SERVICE_AUTO_START, windows.SERVICE_DEMAND_START)
+			case svcAuto:
+				_ = setServiceStart(windows.SERVICE_DEMAND_START, windows.SERVICE_AUTO_START)
 			case svcExit, svc.Stop, svc.Shutdown:
 				if c.Cmd == svcExit && setServiceStart(windows.SERVICE_AUTO_START, windows.SERVICE_DEMAND_START) != nil {
 					continue // it would be back after a restart: keep running, the window reports it

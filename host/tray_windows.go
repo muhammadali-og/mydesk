@@ -38,6 +38,8 @@ var (
 	pTrDestroyIcon       = user32TR.NewProc("DestroyIcon")
 	pTrShellNotifyIcon   = shell32TR.NewProc("Shell_NotifyIconW")
 	pTrExtractIconEx     = shell32TR.NewProc("ExtractIconExW")
+	pTrSetTimer          = user32TR.NewProc("SetTimer")
+	pTrKillTimer         = user32TR.NewProc("KillTimer")
 	pTrGetModuleHandle   = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW")
 )
 
@@ -48,6 +50,8 @@ const (
 	wmLButtonUp   = 0x0202
 	wmRButtonUp   = 0x0205
 	wmContextMenu = 0x007B
+	wmClose       = 0x0010
+	wmTimer       = 0x0113
 	wmTrayIcon    = 0x8000 + 1 // WM_APP+1, callback of the notify icon
 	wmTrayBalloon = 0x8000 + 2
 	wmTrayClose   = 0x8000 + 3
@@ -66,6 +70,9 @@ const (
 	tpmBottomAlign                   = 0x20
 
 	idiApplication = 32512
+
+	wsExToolWindow, wsPopup = 0x80, 0x80000000
+	trayRetryTimer          = 1
 
 	trayOpen, trayCopyID, trayAutostart, trayExit = 1, 2, 3, 4
 )
@@ -207,19 +214,17 @@ func (t *tray) loop(ready chan<- bool) {
 		Instance: hInst, ClassName: className,
 	}
 	pTrRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc)))
-	// HWND_MESSAGE (-3) parent: an invisible message-only window
-	hwnd, _, _ := pTrCreateWindowEx.Call(0, uintptr(unsafe.Pointer(className)), 0, 0, 0, 0, 0, 0,
-		^uintptr(2), 0, hInst, 0)
+	// a top-level window that is never shown: a message-only one doesn't hear that Explorer started again (TaskbarCreated)
+	hwnd, _, _ := pTrCreateWindowEx.Call(wsExToolWindow, uintptr(unsafe.Pointer(className)), 0, wsPopup, 0, 0, 0, 0,
+		0, 0, hInst, 0)
 	if hwnd == 0 {
 		ready <- false
 		return
 	}
 	t.hwnd = hwnd
 	t.icon = loadTrayIcon()
-	if !t.add() {
-		pTrDestroyWindow.Call(hwnd)
-		ready <- false
-		return
+	if !t.add() { // right after signing in the taskbar may not be there yet
+		pTrSetTimer.Call(hwnd, trayRetryTimer, 1000, 0)
 	}
 	ready <- true
 
@@ -383,6 +388,13 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		taskbarCreatedMsg = uint32(r)
 	}
 	switch uint32(msg) {
+	case wmTimer:
+		if t != nil && t.add() {
+			pTrKillTimer.Call(hwnd, wparam)
+		}
+		return 0
+	case wmClose: // from a program that ends apps politely: it would take only the icon away
+		return 0
 	case wmTrayIcon:
 		switch uint32(lparam) {
 		case wmLButtonUp: // a double click sends this twice; showing the one window again is harmless
