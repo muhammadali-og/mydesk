@@ -122,6 +122,8 @@ assert.equal((await a.getState()).id, '1234567890');
 assert.equal((await a.getChat(3)).since, 3);
 await a.setHosting(true); await a.sendChat('s', 'hi'); await a.setOrientation('landscape');
 assert.deepEqual(log, [['setHosting', { on: true }], ['sendChat', { sid: 's', text: 'hi' }], ['setOrientation', { mode: 'landscape' }]]);
+assert.deepEqual(androidBridge({ corners: () => '[0,36,0,12]' }).corners(), [0, 36, 0, 12]);
+for (const bad of [undefined, () => 'junk', () => '[1,2]', () => '[1,2,3,"x"]']) assert.equal(androidBridge({ corners: bad }).corners(), null);
 let got = null;
 const off = a.onEvent((e) => { got = e; });
 globalThis.__mydeskHostEvent('{"type":"state"}');
@@ -476,9 +478,27 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   // double-click: the second tap lands where the first did
   fire('touchstart', [[500, 300]], 1000); fire('touchend', []); fire('touchstart', [[510, 308]], 100); fire('touchend', []);
   assert.deepEqual(sent.map((m) => [m.t, m.x, m.y]), [['click', 0.5, 0.5], ['click', 0.5, 0.5]]); sent = [];
+  // beside the picture, where the rest of an upright phone's screen is black, nothing is tapped, dragged or right-clicked
+  for (const [x, y] of [[500, 700], [1100, 300]]) {
+    fire('touchstart', [[x, y]], 1000); fire('touchend', [], 80); fire('touchstart', [[x, y]], 1000); fire('touchend', [], 700);
+    fire('touchstart', [[x, y]], 1000); fire('touchmove', [[x, y - 60]], 400); fire('touchend', []);
+    fire('touchstart', [[x, y]], 1000); fire('touchstart', [[x, y], [x + 40, y]]); fire('touchend', []);
+    assert.equal(said(), '');
+  }
+  fire('touchstart', [[500, 606]], 1000); fire('touchend', [], 80); assert.deepEqual(sent.map((m) => [m.t, m.y]), [['click', 1]]); sent = [];
+  v.setRightNext(true); fire('touchstart', [[500, 700]], 1000); fire('touchend', [], 80); assert.equal(v.isRightNext(), true); v.setRightNext(false);
   // trackpad: a tap clicks where the pointer is, two fingers and the toolbar make right-clicks
   v.setMode('trackpad');
-  tap(); assert.equal(said(), 'click0');
+  const wait180 = () => new Promise((r) => setTimeout(r, 200));
+  tap(); assert.equal(said(), 'md0'); await wait180(); assert.equal(said(), 'mu0');
+  // a finger that comes back at once and moves drags with the button still down; one that taps again double-clicks
+  tap(); fire('touchstart', [[500, 300]], 100); fire('touchmove', [[540, 300]]); await wait180(); assert.equal(said(), 'md0'); fire('touchend', []); assert.equal(said(), 'mu0');
+  tap(); fire('touchstart', [[500, 300]], 100); fire('touchend', []); assert.equal(said(), 'md0 mu0 click0'); await wait180(); assert.equal(said(), '');
+  tap(80, 0, 100); fire('touchstart', [[500, 300]], 100); fire('touchmove', [[540, 300]]); fire('touchend', []); assert.equal(said(), 'md0 mu0');   // also soon after another
+  tap(); fire('touchstart', [[500, 300]], 100); fire('touchcancel', []); assert.equal(said(), 'md0 mu0');
+  tap(); fire('touchstart', [[500, 300]], 100); fire('touchstart', [[500, 300], [560, 300]]); assert.equal(said(), 'md0 mu0'); fire('touchcancel', []);
+  tap(); v.setMode('touch'); assert.equal(said(), 'md0 mu0'); v.setMode('trackpad');
+  tap(); v.suspend(); assert.equal(said(), 'md0'); await wait180(); assert.equal(said(), '');                 // the connection is gone: nothing to let go
   tap(700); assert.equal(said(), '');
   v.setRightNext(true); tap(); assert.equal(said(), 'click2'); assert.equal(v.isRightNext(), false);
   // one position per frame, the newest; fewer while the connection is full, and the last one before the button goes up
@@ -560,7 +580,11 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.equal(v.fellBehind(s(0, 0, 0), {}), false);               // a browser that doesn't count them
   const timed = (o, time) => ({ ...o, time });
   assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 40, 20), 0.1)), false);   // decoding is quick: they came in a bunch
-  assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 40, 20), 0.6)), true);
+  assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 40, 20), 1)), true);
+  assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 48, 12), 0.58)), false);  // 12 ms each: could do more than 60
+  assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 48, 12), 1.7)), false);   // several at once, 35 ms each
+  assert.equal(v.fellBehind(timed(s(0, 0, 0), 0), timed(s(60, 40, 20), 6)), true);      // several at once, and all of them late
+  assert.equal(v.fellBehind({ ...s(0, 0, 0), lost: 1 }, { ...s(60, 40, 20), lost: 9 }), false);   // packets were lost: the network's doing
   start(); sent = [];
   const bad = (n) => { for (let i = 0; i < n; i++) v.checkLag(s(0, 0, 0), s(60, 30, 30)); return sent.splice(0).map((m) => [m.fps, m.scale]); };
   assert.deepEqual(bad(2), []); v.checkLag(s(0, 0, 0), s(60, 60, 0));
@@ -584,6 +608,12 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   v.handleHello({ ...hello, touch: true }); assert.equal(v.getMode(), 'touch');
   v.setMode('trackpad'); v.handleHello(pc); v.setMode('touch'); v.handleHello({ ...hello, touch: true }); assert.equal(v.getMode(), 'trackpad');
   v.handleHello(pc); assert.equal(v.getMode(), 'touch'); delete globalThis.matchMedia;
+  // a phone at the other end: a swipe is a finger that moves there, and the keys are its own
+  const swipe = (ms) => { sent = []; fire('touchstart', [[500, 300]], 1000); fire('touchmove', [[500, 200]], ms); frame(); fire('touchend', []); return said(); };
+  v.setMode('touch'); assert.equal(swipe(60), ''); assert.equal(nodes.phoneRow.hidden, true); assert.equal(nodes.modRow.hidden, false);
+  v.handleHello({ ...hello, touch: true }); v.setMode('touch'); assert.equal(swipe(60), 'md0 mu0'); assert.equal(swipe(400), 'md0 mu0');
+  assert.equal(nodes.phoneRow.hidden, false); assert.equal(nodes.modRow.hidden, true); assert.equal(nodes.fnRow.hidden, true);
+  v.setUserViewOnly(true); assert.equal(swipe(60), ''); v.setUserViewOnly(false); v.handleHello(pc);
   assert.equal(v.isViewOnly(), false); v.handleHello({ ...hello, noinput: 'off' }); assert.equal(v.isViewOnly(), true);
   v.handleHello(hello); assert.equal(v.isViewOnly(), false);
 
@@ -631,6 +661,19 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   v.handleHello({ ...two, monitor: 1 }); v.resumed(); sent = []; v.handleHello(two); assert.ok(sent.some((m) => m.t === 'mon') && !sent.some((m) => m.t === 'res'));
   v.handleHello({ ...two, monitor: 1 }); assert.ok(sent.some((m) => m.t === 'res'));
   v.handleMatch({ on: false }); assert.equal(v.isMatched(), false); sent = []; size(1200, 800); assert.ok(!sent.some((m) => m.t === 'res'));
+  // each remote device keeps its own settings; a new one gets what was set for all of them before
+  localStorage.setItem('mydesk.quality', 'high');
+  const visit = (id, h) => { v.reset(); v.setDevice(id); sent = []; v.handleHello(h); return sent.filter((m) => ['cfg', 'mon', 'res'].includes(m.t)).map((m) => m.t + (m.i ?? m.quality ?? '')).join(' '); };
+  const both = { ...fits, monitors: [fits.monitors[0], { i: 1, w: 1920, h: 1080 }] };
+  assert.equal(visit('1111111111', both), 'cfg85'); assert.equal(v.stepMonitor(1), 2); assert.equal(v.stepMonitor(-1), 2); v.setMatch(true); v.setStretch(true); v.remember('sound', false);
+  assert.equal(visit('2222222222', both), 'cfg85'); assert.equal(v.isStretched(), false); assert.equal(v.remembered('sound', true), true);
+  assert.equal(visit('1111111111', both), 'mon1 cfg85'); assert.equal(v.isStretched(), true); assert.equal(v.remembered('sound', true), false);
+  sent = []; v.handleHello({ ...both, monitor: 1 }); assert.ok(sent.some((m) => m.t === 'res'));                       // that screen is matched again
+  assert.equal(visit('1111111111', { ...fits, res: false }), 'cfg85');                                                // one screen now, and no other sizes
+  v.forgetDevice('1111111111'); assert.equal(visit('1111111111', both), 'cfg85');
+  assert.equal(visit('3333333333', fits), 'cfg85'); assert.equal(v.stepMonitor(1), 0);
+  localStorage.setItem('mydesk.view.4444444444', 'null'); assert.equal(visit('4444444444', fits), 'cfg85');
+  localStorage.removeItem('mydesk.quality'); start(); v.setDevice('5555555555'); v.handleHello(fits);
   // extra-sharp text: asked for with each hello, laid over the video, taken away where the screen changed
   const layer = nodes.wrap.kids.find((n) => n.className === 'remote-fine');
   sent = []; v.handleHello({ ...fits, fine: true }); assert.deepEqual(sent.filter((m) => m.t === 'fine'), [{ t: 'fine', on: true }]);
@@ -662,20 +705,54 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   globalThis.setTimeout = realTimeout; globalThis.clearTimeout = realClear;
 }
 
+// the place of the picture on a phone with round corners, where a word being composed is typed, the delay, the session's own keys
+{
+  const v = await import('./viewer.js');
+  const none = [0, 0, 0, 0], r = [40, 40, 40, 40], box = (...a) => { const b = v.safeBox(...a); return [b.x, b.y, b.w, b.h].map(Math.round); };
+  assert.deepEqual(box(1000, 600, 16 / 9, none, none), [0, 0, 1000, 600]);                 // a PC: all of it
+  assert.deepEqual(box(412, 915, 16 / 9, none, r), [0, 40, 412, 835]);                    // upright: down out of the corners, full width
+  assert.deepEqual(box(915, 412, 16 / 9, none, r), [40, 0, 835, 412]);                    // sideways: nothing lost, there is room at the sides
+  assert.deepEqual(box(915, 412, 20 / 9, none, r), [12, 12, 891, 388]);                   // the phone's own shape: a little smaller
+  assert.deepEqual(box(915, 412, 16 / 9, [50, 0, 0, 0], none), [50, 0, 865, 412]);        // a cutout on one side
+  assert.deepEqual(box(412, 915, 16 / 9, [0, 60, 0, 0], r), [0, 60, 412, 815]);
+  assert.deepEqual(box(412, 915, 16 / 9, none, r, true), [12, 12, 388, 891]);             // filled: the largest that clears the corners
+  assert.deepEqual(box(30, 30, 1, [40, 40, 0, 0], none), [0, 0, 30, 30]);                 // too small for any of it
+
+  const d = (a, b, f) => { const x = v.typedDiff(a, b, f); return [x.back, x.text]; };
+  assert.deepEqual(d('', 'h'), [0, 'h']); assert.deepEqual(d('hel', 'hell'), [0, 'l']); assert.deepEqual(d('hello', 'hello'), [0, '']);
+  assert.deepEqual(d('teh', 'the'), [2, 'he']); assert.deepEqual(d('helo', 'hell'), [1, 'l']); assert.deepEqual(d('hel', 'he'), [1, '']); assert.deepEqual(d('hel', ''), [3, '']);
+  assert.deepEqual(d('hello', 'Hello'), [5, 'Hello']); assert.deepEqual(d('nihao', '你好'), [5, '你好']); assert.deepEqual(d('하', '한'), [1, '한']);
+  assert.deepEqual(d('a\u{1F600}', 'a\u{1F601}'), [1, '\u{1F601}']);                        // one Backspace takes the whole character
+  assert.deepEqual(d('hel', 'hell', 3), [0, 'l']); assert.deepEqual(d('hel', 'Hello', 3), [0, 'lo']);   // the caret was moved: what stands elsewhere stays
+  assert.deepEqual(d('hell', 'Help', 3), [1, 'p']); assert.deepEqual(d('hel', 'Hell', 2), [0, 'l']); assert.deepEqual(d('hel', 'he', 3), [1, '']); assert.deepEqual(d('hel', 'Hi', 3), [0, '']);
+
+  let p = v.answered(null, 1, 30); assert.equal(p.rtt, 30);
+  p = v.answered(p, 2, 260); p = v.answered(p, 2, 260); p = v.answered(p, 2, 260); assert.equal(p.rtt, 30);   // one late answer, read three times
+  p = v.answered(p, 3, 400); assert.equal(p.rtt, 260); p = v.answered(p, 4, 0); assert.equal(p.rtt, 260); assert.equal(v.answered(null, 0, 0), null);
+
+  const k = (o) => v.shortcutOf({ ctrlKey: true, altKey: true, shiftKey: true, ...o });
+  assert.equal(k({ key: 'S', code: 'KeyS' }), 's'); assert.equal(k({ key: 'Ś', code: 'KeyS' }), 's'); assert.equal(k({ key: 'ArrowLeft', code: 'ArrowLeft' }), 'arrowleft');
+  assert.equal(k({ key: 'O', code: 'KeyS' }), 'o'); assert.equal(k({ key: 'S', code: 'KeyS', altKey: false }), '');
+}
+
 // what a stutter comes from, and what is remembered of it
 {
   const info = await import('./info.js');
-  const h = { new: 50, sent: 45, enc: 15, held: 0, cpu: 40 }, s = { fps: 45, rtt: 30, base: 25, loss: 0, behind: false, quiet: 0, host: h };
+  const h = { new: 50, sent: 45, want: 50, enc: 15, held: 0, cpu: 40 }, s = { fps: 45, rtt: 30, base: 25, loss: 0, behind: false, quiet: 0, host: h };
   assert.equal(info.judge(s), 'good');
   assert.equal(info.judge({ ...s, host: null }), 'good');
-  assert.equal(info.judge({ ...s, fps: 0, host: { ...h, new: 0, cpu: 100, held: 90 } }), 'still');
+  assert.equal(info.judge({ ...s, fps: 0, host: { ...h, new: 0, sent: 0, want: 0, cpu: 100, held: 90 } }), 'still');
   assert.equal(info.judge({ ...s, loss: 0.05 }), 'net');
   assert.equal(info.judge({ ...s, rtt: 400 }), 'net');
   assert.equal(info.judge({ ...s, rtt: 260, base: 240 }), 'good');               // far away, but steady
   assert.equal(info.judge({ ...s, host: { ...h, held: 40 } }), 'net');
-  assert.equal(info.judge({ ...s, fps: 12, host: { ...h, cpu: 99 } }), 'there');
-  assert.equal(info.judge({ ...s, fps: 12, host: { ...h, new: 12, sent: 12, enc: 45, cpu: 8 } }), 'good');   // an idle PC with a resting graphics chip
-  assert.equal(info.judge({ ...s, fps: 15, host: { ...h, new: 15, sent: 15, enc: 62, cpu: 40 } }), 'heavy');
+  assert.equal(info.judge({ ...s, fps: 12, host: { ...h, want: 60, sent: 12, cpu: 99 } }), 'there');
+  assert.equal(info.judge({ ...s, fps: 28, host: { ...h, new: 28, want: 60, sent: 28, enc: 60, cpu: 12 } }), 'heavy');   // the graphics chip is full
+  for (const [what, x] of [['24 fps film, resting chip', { new: 24, want: 24, sent: 24, enc: 41, cpu: 5 }], ['typing', { new: 8, want: 8, sent: 8, enc: 42, cpu: 5 }], ['film at 95 % load', { new: 24, want: 24, sent: 24, cpu: 95 }],
+    ['an older host', { new: 24, want: 0, sent: 24, enc: 45, cpu: 95 }]]) assert.equal(info.judge({ ...s, fps: x.sent, host: { ...h, ...x } }), 'good', what);
+  assert.equal(info.judge({ ...s, fps: 20, host: { ...h, want: 60, sent: 20, held: 60 } }), 'net');              // left out because the link is full
+  assert.equal(info.judge({ ...s, fps: 20, host: { ...h, want: 60, sent: 60 } }), 'here');
+  assert.equal(info.judge({ ...s, loss: 0.05, behind: true }), 'net');                                         // lost packets cause dropped pictures too
   assert.equal(info.judge({ ...s, behind: true, rtt: 900 }), 'here');
   assert.equal(info.judge({ ...s, rtt: 900, host: { ...h, cpu: 99 } }), 'there');  // a busy PC answers late: not the internet
   assert.equal(info.judge({ ...s, rtt: 900, hot: true }), 'here');
@@ -684,10 +761,15 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   info.reset();
   const slow = { ...s, kbs: 100, rtt: 900 }, ok = { ...s, kbs: 100 }, t = 1_000_000;
   info.onStat({ ...h, est: 5000, hw: true });
-  info.sample(ok, t); info.sample(ok, t + 1000); info.sample(slow, t + 2000); info.sample(ok, t + 3000);
-  assert.equal(info.history().length, 0); assert.equal(info.label(), 'Good');    // one bad second is no problem
+  info.sample({ ...ok, loss: 0.2 }, t - 9000); assert.equal(info.label(), 'Measuring…'); info.reset();   // the start is always rough
+  info.onStat({ ...h, est: 5000, hw: true }); info.sample(ok, t); assert.equal(info.label(), 'Good');
+  for (let i = 0; i < 8; i++) { info.sample(i % 2 ? ok : slow, t + 100 + i); assert.equal(info.label(), 'Good'); }
+  info.sample(slow, t + 1000); info.sample(slow, t + 2000); info.sample(ok, t + 3000);
+  assert.equal(info.history().length, 0); assert.equal(info.label(), 'Good');    // two bad seconds are no problem
   for (let i = 4; i < 9; i++) info.sample(slow, t + i * 1000);
-  assert.equal(info.label(), 'Slow internet'); assert.match(info.history()[0][1], /^Slow internet, 4 s$/);
+  assert.equal(info.label(), 'Slow internet'); assert.match(info.history()[0][1], /^Slow internet, 5 s$/);
+  for (let i = 0; i < 2; i++) info.sample(ok, t + 8100 + i); assert.equal(info.label(), 'Slow internet');
+  info.onStat({ ...h, new: 1 }); info.sample(ok, t + 8200); assert.equal(info.label(), 'Good');   // a screen at rest is as good as a moving one
   assert.match(info.cause(t + 9000), /^Slow internet just before/); assert.equal(info.cause(t + 60000), '');
   info.note('lost', t + 9000); info.resumed(); assert.equal(info.history().length, 2); assert.equal(info.label(), 'Measuring…');
   for (let i = 0; i < 6; i++) info.sample({ ...ok, kbs: 0 }, t + 20000 + i * 1000);

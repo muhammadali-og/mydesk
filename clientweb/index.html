@@ -465,7 +465,7 @@
 
     <section id="p-input" class="panel" hidden>
       <div class="choices" id="inputRow" role="group" aria-label="Input"></div>
-      <p class="note">In both: tap with two fingers for a right-click, slide two fingers to scroll, pinch to zoom, tap with three fingers for the keyboard.</p>
+      <p class="note">In both: tap with two fingers for a right-click, slide two fingers to scroll, pinch to zoom, tap with three fingers for the keyboard. Zoomed in with Touch, slide one finger to move the picture.</p>
     </section>
 
     <section id="p-rotate" class="panel" hidden>
@@ -483,7 +483,7 @@
         <input id="fineOn" type="checkbox" role="switch">
         <span class="switch" aria-hidden="true"></span>
       </label>
-      <p class="note">Remembered on this device.</p>
+      <p class="note">Quality is remembered for each device you connect to.</p>
     </section>
 
     <section id="p-monitor" class="panel" hidden>
@@ -491,13 +491,15 @@
     </section>
 
     <section id="p-keys" class="panel" hidden>
+      <div class="row" id="phoneRow" hidden></div>
       <div class="row" id="modRow"></div>
       <div class="row" id="keyRow1"></div>
       <div class="row" id="keyRow2"></div>
-      <div class="row"><button type="button" id="fnToggle" class="btn small" aria-expanded="false">F1 to F12</button></div>
+      <div class="row" id="fnLine"><button type="button" id="fnToggle" class="btn small" aria-expanded="false">F1 to F12</button></div>
       <div class="row" id="fnRow" hidden></div>
       <div class="row" id="shortRow"></div>
       <div class="row" id="adminRow" hidden><button type="button" id="adminKey" class="btn small">Ask for administrator access</button></div>
+      <p id="shortcutNote" class="note">MyDesk’s own keys, with Ctrl+Alt+Shift held: arrows for the next or previous monitor, S sound, P save a picture of that screen, I view only, F11 full screen. They are not sent to the other device.</p>
     </section>
 
     <section id="p-draw" class="panel" hidden>
