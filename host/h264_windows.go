@@ -10,6 +10,7 @@ package main
 // WebRTC video track (video.go, docs/PROTOCOL_P2P.md).
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -941,7 +942,7 @@ func appendSampleBytes(dst []byte, sample comObj) []byte {
 	if hr := b.call(vBufLock, uintptr(unsafe.Pointer(&p)), uintptr(unsafe.Pointer(&maxLen)), uintptr(unsafe.Pointer(&cur))); failed(hr) {
 		return dst
 	}
-	dst = append(dst, unsafe.Slice((*byte)(uptr(p)), cur)...)
+	dst = append(dst, withoutFiller(append([]byte(nil), unsafe.Slice((*byte)(uptr(p)), cur)...))...)
 	b.call(vBufUnlock)
 	return dst
 }
@@ -1028,4 +1029,30 @@ func bgraToNV12(dst, src []byte, sw, sh, w, h int) {
 		}(pairs*k/workers, pairs*(k+1)/workers)
 	}
 	wg.Wait()
+}
+
+// withoutFiller takes the padding (NAL type 12) out of an access unit, in place.
+// AMD's encoders add it to hold a constant bitrate. It is never sent, but would
+// count as sent: the link would look full, and pictures would be left out.
+func withoutFiller(au []byte) []byte {
+	start := []byte{0, 0, 1}
+	out := au[:0]
+	for from := 0; from < len(au); { // from: where a start code begins
+		end, i := len(au), bytes.Index(au[from:], start)
+		if i < 0 {
+			return append(out, au[from:]...)
+		}
+		nal := from + i + 3
+		if j := bytes.Index(au[nal:], start); j >= 0 {
+			end = nal + j
+			if end > nal && au[end-1] == 0 { // the next one's start code has four bytes
+				end--
+			}
+		}
+		if nal >= len(au) || au[nal]&0x1f != 12 {
+			out = append(out, au[from:end]...)
+		}
+		from = end
+	}
+	return out
 }
