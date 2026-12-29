@@ -12,5 +12,7 @@ and wired in with a `replace` in `host/go.mod`. Changed are `pkg/edge/chromium.g
    instead of ending the app ("The WebView2 process crashed"); an engine that can't
    start yet (the last one is still ending) is tried for 9 s. After the first start
    `errorCallback` only logs.
+4. The engine starts with `--disable_direct_composition_video_overlays=1`: no video
+   planes of their own, which flicker on some graphics chips when something lies over them.
 
 Still unfixed upstream in v1.0.23. When upgrading Wails, re-apply or drop if fixed.

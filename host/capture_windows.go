@@ -230,10 +230,7 @@ func (c *capturer) pixels() ([]byte, error) {
 	if !c.onGPU {
 		return c.pix, nil
 	}
-	if err := c.dd.put(false, c.dd.pic); err != nil {
-		return nil, err
-	}
-	return c.pix, c.dd.read(c.pix, c.outW, c.outH)
+	return c.pix, c.dd.pixels(c.pix, c.outW, c.outH)
 }
 
 // pointerDrawn: Windows itself has put the pointer into the picture, as it

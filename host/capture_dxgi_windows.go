@@ -84,11 +84,15 @@ type mappedSubresource struct {
 // dupl duplicates one monitor. Used from one goroutine.
 type dupl struct {
 	g       *gpuDev
-	dd      comObj // IDXGIOutputDuplication
-	staging comObj // CPU-readable copy of the last desktop image...
-	pic     comObj // ... or this one, that stays on the graphics chip
-	onGPU   bool   // which of the two is the last
-	have    bool   // it is a real image (the first frame is often black)
+	dd      comObj  // IDXGIOutputDuplication
+	staging comObj  // CPU-readable copy of the last desktop image...
+	pic     comObj  // ... or this one, that stays on the graphics chip
+	onGPU   bool    // which of the two is the last
+	small   *scaler // pic in the size of the viewer's window...
+	smallOK bool    // ... is up to date
+	smallNo bool    // it can't be done here
+	copied  comObj  // CPU-readable copy of it
+	have    bool    // it is a real image (the first frame is often black)
 	w, h    int
 	tick    time.Duration // from one picture of the screen to the next; 0 = not known
 	present time.Duration // when the last image came on the screen (screenClock)
@@ -223,6 +227,7 @@ func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current, noCurs
 		if fi.LastPresentTime != 0 { // else only the pointer moved
 			d.present = clockTime(fi.LastPresentTime)
 			d.shown += max(1, int(fi.AccumulatedFrames))
+			d.smallOK = false
 			if err = d.take(res); err == nil {
 				if d.onGPU && d.have && current {
 					d.changed = d.changes(int(fi.MetadataSize))
@@ -245,7 +250,7 @@ func (d *dupl) frame(dst []byte, dw, dh int, wait time.Duration, current, noCurs
 	if dst == nil {
 		return true, nil
 	}
-	return true, d.read(dst, dw, dh)
+	return true, d.read(d.staging, d.w, d.h, dst, dw, dh)
 }
 
 // acquire waits for the next frame, but not inside the call while a picture is
@@ -328,12 +333,61 @@ func (d *dupl) put(gpu bool, src comObj) (err error) {
 	return nil
 }
 
+// picture is the last image (onGPU) as a w x h one, if it can be scaled well
+// here, else as it is: sw x sh of the texture are in use.
+func (d *dupl) picture(w, h int) (tex comObj, sw, sh int) {
+	if w == d.w && h == d.h || d.smallNo {
+		return d.pic, d.w, d.h
+	}
+	if d.small == nil || d.small.w != w || d.small.h != h {
+		d.dropSmall()
+		var err error
+		if d.small, err = newScaler(d.g, d.pic, d.w, d.h, w, h); err != nil {
+			d.smallNo = true
+			return d.pic, d.w, d.h
+		}
+	}
+	if !d.smallOK {
+		d.small.run()
+		d.smallOK = true
+	}
+	return d.small.out, w, h
+}
+
+func (d *dupl) dropSmall() {
+	if d.small != nil {
+		d.small.close()
+	}
+	d.copied.release()
+	d.small, d.smallOK, d.copied = nil, false, 0
+}
+
+// pixels copies the last image (onGPU) to the CPU, exactly as the encoder gets it.
+func (d *dupl) pixels(dst []byte, w, h int) error {
+	tex, _, _ := d.picture(w, h)
+	if tex == d.pic {
+		if err := d.put(false, d.pic); err != nil {
+			return err
+		}
+		return d.read(d.staging, d.w, d.h, dst, w, h)
+	}
+	if d.copied == 0 {
+		ew, eh := evenSize(w, h)
+		var err error
+		if d.copied, err = d.g.texture(dxgiFormatBGRA, ew, eh, d3dUsageStaging, nil, 0); err != nil {
+			return err
+		}
+	}
+	d.g.ctx.call(vCtxCopyResource, uintptr(d.copied), uintptr(tex))
+	return d.read(d.copied, w, h, dst, w, h)
+}
+
 // hold moves the last image to where the next ones go.
 func (d *dupl) hold(gpu bool) error {
 	if gpu == d.onGPU {
 		return nil
 	}
-	d.onGPU = gpu
+	d.onGPU, d.smallOK = gpu, false
 	if !d.have {
 		return nil
 	}
@@ -343,25 +397,27 @@ func (d *dupl) hold(gpu bool) error {
 	return d.put(false, d.pic)
 }
 
-func (d *dupl) read(dst []byte, dw, dh int) error {
+// read copies sw x sh pixels of a texture that the CPU can read to dst, scaled to dw x dh.
+func (d *dupl) read(tex comObj, sw, sh int, dst []byte, dw, dh int) error {
 	var m mappedSubresource
-	if hr := d.g.ctx.call(vCtxMap, uintptr(d.staging), 0, 1, 0, uintptr(unsafe.Pointer(&m))); failed(hr) { // D3D11_MAP_READ
+	if hr := d.g.ctx.call(vCtxMap, uintptr(tex), 0, 1, 0, uintptr(unsafe.Pointer(&m))); failed(hr) { // D3D11_MAP_READ
 		return hrErr("Map", hr)
 	}
-	defer d.g.ctx.call(vCtxUnmap, uintptr(d.staging), 0)
+	defer d.g.ctx.call(vCtxUnmap, uintptr(tex), 0)
 	pitch := int(m.RowPitch)
-	src := unsafe.Slice((*byte)(uptr(m.Data)), pitch*(d.h-1)+d.w*4)
-	if dw == d.w && dh == d.h {
+	src := unsafe.Slice((*byte)(uptr(m.Data)), pitch*(sh-1)+sw*4)
+	if dw == sw && dh == sh {
 		for y := 0; y < dh; y++ {
 			copy(dst[y*dw*4:(y+1)*dw*4], src[y*pitch:])
 		}
 		return nil
 	}
-	scaleBGRA(dst, dw, dh, src, d.w, d.h, pitch)
+	scaleBGRA(dst, dw, dh, src, sw, sh, pitch)
 	return nil
 }
 
 func (d *dupl) close() {
+	d.dropSmall()
 	for _, o := range []*comObj{&d.staging, &d.pic, &d.dd} {
 		o.release()
 		*o = 0

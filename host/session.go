@@ -1387,7 +1387,8 @@ func (ss *session) sendVideo(v *videoState, capt *capturer, pix []byte, rects []
 	if again {
 		pix = nil
 	} else if capt.onGPU {
-		err = v.enc.load(capt.dd.pic, capt.mon.W, capt.mon.H, w, h)
+		tex, sw, sh := capt.dd.picture(w, h)
+		err = v.enc.load(tex, sw, sh, w, h)
 	}
 	if err != nil {
 		ss.videoFailed(v, err, w, h, st)

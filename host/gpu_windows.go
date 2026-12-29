@@ -73,6 +73,7 @@ const (
 // replaced. Its calls may come from any thread.
 type gpuDev struct {
 	dev, ctx   comObj
+	mt         comObj // ID3D10Multithread: the lock around several calls
 	vdev, vctx comObj // the video processor; 0: pictures go through the CPU
 	luid       int64  // the adapter
 	name       string // of the chip
@@ -114,13 +115,12 @@ func openGPU(ad comObj) (*gpuDev, error) {
 	if failed(hr) {
 		return nil, hrErr("D3D11CreateDevice", hr)
 	}
-	var mt comObj // the encoder uses the device from its own threads
-	if hr := g.dev.call(vQueryInterface, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&mt))); failed(hr) {
+	// the encoder uses the device from its own threads
+	if hr := g.dev.call(vQueryInterface, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&g.mt))); failed(hr) {
 		g.release()
 		return nil, hrErr("ID3D10Multithread", hr)
 	}
-	mt.call(vSetMultithread, 1)
-	mt.release()
+	g.mt.call(vSetMultithread, 1)
 	if !failed(g.dev.call(vQueryInterface, uintptr(unsafe.Pointer(&iidID3D11VideoDevice)), uintptr(unsafe.Pointer(&g.vdev)))) &&
 		failed(g.ctx.call(vQueryInterface, uintptr(unsafe.Pointer(&iidID3D11VideoContext)), uintptr(unsafe.Pointer(&g.vctx)))) {
 		g.vdev.release()
@@ -153,7 +153,7 @@ func (g *gpuDev) close() {
 }
 
 func (g *gpuDev) release() {
-	for _, o := range []comObj{g.vctx, g.vdev, g.ctx, g.dev} {
+	for _, o := range []comObj{g.vctx, g.vdev, g.mt, g.ctx, g.dev} {
 		o.release()
 	}
 }
@@ -164,8 +164,8 @@ func (g *gpuDev) texture(format uint32, w, h int, usage uint32, data []byte, pit
 	td := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: format, SampleCount: 1, Usage: usage}
 	if usage == d3dUsageStaging {
 		td.CPUAccessFlags = d3dCPUAccessRead
-	} else {
-		td.BindFlags = d3dBindTarget
+	} else if td.BindFlags = d3dBindTarget; format != dxgiFormatNV12 {
+		td.BindFlags |= d3dBindShader // scale_windows.go
 	}
 	var init uintptr
 	if data != nil {

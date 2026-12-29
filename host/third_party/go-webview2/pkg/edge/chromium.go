@@ -173,7 +173,10 @@ func (e *Chromium) fatal(err error) {
 const externalScript = "window.external={invoke:s=>window.chrome.webview.postMessage(s)}"
 
 func (e *Chromium) createEnvironment() error {
-	return createCoreWebView2EnvironmentWithOptions(e.BrowserPath, e.DataPath, e.envCompleted, strings.Join(e.AdditionalBrowserArgs, " "))
+	// The remote screen would switch between a plane of its own and the page each time something lies over it: NVIDIA and
+	// newer AMD drivers flicker then, and colour the two differently.
+	args := append([]string{"--disable_direct_composition_video_overlays=1"}, e.AdditionalBrowserArgs...)
+	return createCoreWebView2EnvironmentWithOptions(e.BrowserPath, e.DataPath, e.envCompleted, strings.Join(args, " "))
 }
 
 func (e *Chromium) SetErrorCallback(callback func(error)) {
