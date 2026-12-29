@@ -1,6 +1,6 @@
 // "This device" host panels. Only started when a HostBridge exists (see hostbridge.js).
 // Security: every host/remote-provided string reaches the DOM through textContent (util.el), never innerHTML.
-import { $, el, toast, ask } from './util.js';
+import { $, el, toast, ask, copyText } from './util.js';
 import { scene, words } from './place.js';
 import { sunrise } from './stage.js';
 import {
@@ -108,7 +108,7 @@ export function initHost(bridge, hooks) {
     const out = [], n = vm.trust.enabled ? vm.trusted.length : 0;
     if (vm.interactive) out.push('Whoever has the ID can ask, and someone here says yes or no.');
     if (vm.passwordSet) out.push('With the password' + (vm.totp && vm.totp.enabled ? ' and a two-step code' : '') + ' they get in without asking.');
-    if (n) out.push(n === 1 ? vm.trusted[0].name + ' gets in without either.' : n + ' trusted devices get in without either.');
+    if (n) out.push(n === 1 ? vm.trusted[0].name + ' gets in without asking and without a password.' : n + ' trusted devices get in without asking and without a password.');
     return out.length ? out.join(' ') : 'Nobody can get in: requests are off and no password is set.';
   }
 
@@ -151,8 +151,9 @@ export function initHost(bridge, hooks) {
     b.textContent = 'Update now';
   });
 
-  /** What a visitor can do, as a sentence after the name. */
-  const doing = (perm) => (perm.input ? ' can see and control this ' : ' can see this ') + (isAndroid ? 'phone' : 'PC');
+  /** What a visitor can do. Never a sentence that begins with the name, which they chose: "Nobody can see this PC". */
+  const doing = (perm) => 'can see ' + (perm.input ? 'and control ' : '') + 'this ' + (isAndroid ? 'phone' : 'PC');
+  const quoted = (name) => '“' + name + '”';
   // "Someone is on this device": on every page but Sessions, which says it itself. The number on the tab: unread messages, else visitors.
   function renderLive() {
     const n = vm.sessions.length;
@@ -163,7 +164,8 @@ export function initHost(bridge, hooks) {
     badge.setAttribute('aria-label', unread ? unread + ' new messages' : n + ' connected');
     const one = n === 1 ? vm.sessions[0] : null, last = unread ? chat.filter((m) => m.from === 'remote').pop() : null;
     $('connBanner').hidden = n === 0 || hooks.isSessionsTabOpen();
-    $('connBannerTxt').textContent = !n ? '' : last ? last.name + ' writes: ' + last.text.slice(0, 140) : one ? one.name + doing(one.perm) : n + ' devices are connected to this one';
+    // who is here stays readable, whatever they write
+    $('connBannerTxt').textContent = !n ? '' : (one ? 'Someone ' + doing(one.perm) + ': ' + quoted(one.name) : n + ' devices are connected to this one') + (last ? '. Message' + (one ? '' : ' from ' + quoted(last.name)) + ': ' + last.text.slice(0, 140) : '');
     $('connBannerOpen').textContent = last ? 'Answer' : 'Show';
     $('connBannerEnd').hidden = !one;
   }
@@ -212,8 +214,8 @@ export function initHost(bridge, hooks) {
     const sup = vm.support;
     const code = !!(sup && sup.code) && shared;
     $('supOn').hidden = !code;
-    $('supOff').hidden = code || !shared;
-    $('supNew').hidden = !sup;
+    $('supOff').hidden = !shared;
+    $('supNew').hidden = !sup || code;               // the ID is needed with the code too
     if (sup) {
       $('supCode').textContent = sup.code ? fmtSupportCode(sup.code) : '';
       $('supLeft').textContent = 'It lets one person in, in the next ' + fmtDuration(sup.expiresIn);
@@ -257,18 +259,8 @@ export function initHost(bridge, hooks) {
     li.querySelector('button').hidden = !canAct;
   }
 
-  async function copyText(text, okMsg) {
-    let ok = true;
-    try { await navigator.clipboard.writeText(text); } catch {     // no permission or not a secure page
-      const t = el('textarea', { class: 'offscreen' });
-      t.value = text;
-      document.body.appendChild(t); t.select();
-      ok = document.execCommand('copy');
-      t.remove();
-    }
-    if (ok) toast(okMsg, true); else toast('Could not copy. Select the text and copy it yourself.');
-  }
-  $('hostCopy').addEventListener('click', () => { if (vm.id) copyText(vm.id, 'ID copied'); });
+  async function copy(text, okMsg) { if (await copyText(text)) toast(okMsg, true); else toast('Could not copy. Select the text and copy it yourself.'); }
+  $('hostCopy').addEventListener('click', () => { if (vm.id) copy(vm.id, 'ID copied'); });
 
   $('hostSwitch').addEventListener('change', async (e) => {
     const on = e.target.checked;
@@ -324,13 +316,13 @@ export function initHost(bridge, hooks) {
   function sessionCard(x) {
     const dur = el('span', { 'data-since': String(x.since) });
     const sub = el('p', { class: 'note' });
-    sub.append('Connected for ', dur, (x.ip === 'p2p' ? '' : ', from ' + (x.ip || 'an unknown address')) + (x.relay ? ', through a relay server' : '') + (x.deviceId ? ', ID ' + fmtHostId(x.deviceId) : ''));
+    sub.append('It ' + doing(x.perm) + ', connected for ', dur, (x.ip === 'p2p' ? '' : ', from ' + (x.ip || 'an unknown address')) + (x.relay ? ', through a relay server' : '') + (x.deviceId ? ', ID ' + fmtHostId(x.deviceId) : ''));
     const dc = el('button', { type: 'button', class: 'btn danger', text: 'Disconnect' });
     const wasTrusted = !!trustKeyFor(x.deviceId);
     dc.addEventListener('click', async () => {
       if (await ask(disconnectPrompt(x.name, wasTrusted), 'Disconnect', true)) run(() => bridge.disconnect(x.sid, false), wasTrusted ? 'Disconnected. It is still trusted.' : 'Disconnected');
     });
-    const head = el('div', { class: 'sess-head' }, [el('div', { class: 'sess-who' }, [el('h2', { class: 'sess-name', text: x.name + doing(x.perm) }), sub]), dc]);
+    const head = el('div', { class: 'sess-head' }, [el('div', { class: 'sess-who' }, [el('h2', { class: 'sess-name', text: x.name }), sub]), dc]);
     const perms = el('div', { class: 'perms' });
     const defs = [['input', 'Use mouse and keyboard'], ['clipboard', 'Use the clipboard'], ['files', 'Send and fetch files']];
     for (const [key, label] of defs) {
@@ -620,7 +612,7 @@ export function initHost(bridge, hooks) {
     renderFolders();
     $('pwState').textContent = vm.passwordSet
       ? 'Set. A new one replaces it.'
-      : 'Not set: someone here has to accept every connection.';
+      : 'Not set.';
     $('pwSave').textContent = vm.passwordSet ? 'Change password' : 'Set password';
     renderServiceMode();
     $('svcCard').hidden = $('smRow').hidden && $('exitRow').hidden;
@@ -743,8 +735,8 @@ export function initHost(bridge, hooks) {
   });
   $('tfCancel').addEventListener('click', () => { $('tfErr').textContent = ''; tfShow(''); });
   $('tfDone').addEventListener('click', () => tfShow(''));
-  $('tfCopy').addEventListener('click', () => copyText($('tfKey').textContent.replace(/ /g, ''), 'Key copied'));
-  $('tfCopyCodes').addEventListener('click', () => copyText([...$('tfCodes').children].map((n) => n.textContent).join('\n'), 'Codes copied'));
+  $('tfCopy').addEventListener('click', () => copy($('tfKey').textContent.replace(/ /g, ''), 'Key copied'));
+  $('tfCopyCodes').addEventListener('click', () => copy([...$('tfCodes').children].map((n) => n.textContent).join('\n'), 'Codes copied'));
 
   $('supNew').addEventListener('click', () => run(() => bridge.support(true), vm.managed ? 'Answer the MyDesk prompt on this PC to create the code' : ''));
   $('supCancel').addEventListener('click', () => run(() => bridge.support(false), 'The code no longer works'));
@@ -779,23 +771,25 @@ export function initHost(bridge, hooks) {
       else d.end = now + p.expiresIn * 1000;                  // trust the host's clock for the remaining time
     }
     for (const rid of [...deadlines.keys()]) if (!live.has(rid)) deadlines.delete(rid);
-    const cur = vm.pending[0] || null;
+    const cur = vm.pending.find((p) => p.rid === modalRid) || vm.pending[0] || null;     // the list comes in any order: the one on screen stays
     if (!cur) { closeModal(); return; }
     openModal(cur);
     $('reqQueue').hidden = vm.pending.length < 2;
     $('reqQueue').textContent = vm.pending.length > 1 ? (vm.pending.length - 1) + ' more waiting' : '';
   }
 
+  let shownAt = 0;
   function openModal(p) {
     if (!modal.open) { modal.showModal(); clearInterval(tick); tick = setInterval(updateCountdown, 250); }
     if (modalRid !== p.rid) {
       modalRid = p.rid;
+      shownAt = Date.now();
       // In service mode only the prompt on this PC's own screen may let someone in: no dead buttons here.
       const readOnly = vm.managed && isDesktop;
       $('reqWho').textContent = p.name;
       $('reqSub').textContent = ['They chose this name themselves', p.deviceId ? 'ID ' + fmtHostId(p.deviceId).replace(/ /g, '\u00a0') : 'a browser without an ID', p.ip && p.ip !== 'p2p' ? 'from ' + p.ip : ''].filter(Boolean).join(', ');
       $('reqWas').textContent = readOnly ? 'To let them in, answer in the window “MyDesk - incoming connection” on this PC. Here you can only reject.'
-        : p.deviceId && trustKeyFor(p.deviceId) ? 'It is on your list of trusted devices' : '';
+        : p.deviceId && trustKeyFor(p.deviceId) ? 'It is on your list of trusted devices' + (vm.trust.enabled ? '' : ', but Settings say that they have to ask too') : '';
       $('reqWarn').hidden = readOnly;
       $('reqErr').textContent = '';
       $('reqAccept').hidden = $('reqView').hidden = readOnly;
@@ -824,9 +818,11 @@ export function initHost(bridge, hooks) {
     $('reqBar').style.transform = 'scaleX(' + countdownFraction(left, d.total).toFixed(3) + ')';
     $('reqBar').parentNode.classList.toggle('low', left <= 10);
   }
+  let answering = false;
   async function answer(action) {
     const rid = modalRid;
-    if (!rid) return;
+    if (!rid || answering) return;
+    answering = true;
     $('reqErr').textContent = '';
     const p = vm.pending.find((x) => x.rid === rid);
     // trust_days only for Accept / View only, and only when the host verified a device key
@@ -844,7 +840,7 @@ export function initHost(bridge, hooks) {
       $('reqErr').textContent = msg;
       toast(msg);
       poll();
-    }
+    } finally { answering = false; }
   }
   fillSelect($('reqTrust'), TRUST_REQUEST_CHOICES, 0);
   $('reqTrust').addEventListener('change', async (e) => {
@@ -855,8 +851,10 @@ export function initHost(bridge, hooks) {
     }
     sel.dataset.prev = sel.value;
   });
-  $('reqAccept').addEventListener('click', () => answer('accept'));
-  $('reqView').addEventListener('click', () => answer('view'));
+  // A click meant for what was there before (the remote picture, the request before this one) lets nobody in.
+  const allow = (how) => { if (Date.now() - shownAt >= 700) answer(how); };
+  $('reqAccept').addEventListener('click', () => allow('accept'));
+  $('reqView').addEventListener('click', () => allow('view'));
   $('reqReject').addEventListener('click', () => answer('reject'));
   modal.addEventListener('cancel', (e) => { e.preventDefault(); answer('reject'); });   // Escape
 

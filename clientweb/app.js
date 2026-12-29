@@ -6,7 +6,7 @@ import {
 } from './mdp.js';
 import { connectP2P, ERR_DIRECT } from './p2p.js';
 import { createPresence } from './presence.js';
-import { $, el, LS, clamp, toast, clearToasts, ask, closeAsk, glide, calm, fmtId, timeAgo, saveBlob, setSaver } from './util.js';
+import { $, el, LS, clamp, toast, clearToasts, ask, closeAsk, copyText, glide, calm, fmtId, timeAgo, saveBlob, setSaver } from './util.js';
 import * as book from './book.js';
 import * as devicekey from './devicekey.js';
 import * as viewer from './viewer.js';
@@ -30,7 +30,7 @@ function show(name) {
   for (const id of ['auth', 'keywarn', 'app']) $(id).hidden = id !== SCREENS[name];
   const home = $('home');
   home.inert = name !== 'home';
-  if (name === 'home') { home.hidden = false; enterHome(); return; }
+  if (name === 'home') { home.hidden = false; moveMark(); enterHome(); return; }
   presence.stop();
   if (name === 'keywarn' || name === 'app') home.hidden = true;     // else it goes when the view of the device stands over it
   if (name === 'app') viewer.layout();
@@ -174,7 +174,7 @@ async function connectTo(id, opts = {}) {
   showAuth(opts.notice || '');
 }
 
-const notFoundMsg = (id, off) => nameOf(id) + (off ? ' is offline' : ' did not answer') + '\n\n' + (book.findEntry(id) ? 'It is switched off, asleep or without internet. Someone there can check that MyDesk is open.'
+const notFoundMsg = (id, off) => nameOf(id) + (off ? ' is offline' : ' did not answer') + '\n\n' + (book.findEntry(id) ? (off ? 'It is switched off, asleep or without internet. Someone there can check that MyDesk is open.' : 'It did not answer in time. Try again, or ask someone there to close MyDesk and open it again.')
   : 'It may be switched off, asleep or without internet. Compare the ID with the one on its screen: ' + fmtId(id) + '.');
 function whyNot(id, e) {
   const m = e?.message || '';
@@ -234,7 +234,7 @@ $('kwTrust').addEventListener('click', async () => {
   const id = $('kwTrust').dataset.id;
   const ok = await ask('Trust the new key?\n\n' +
     'Do this only if you know that MyDesk was installed anew there. If you are not sure, someone could be answering in its place, and would see everything you do and type.\n\n' +
-    'Ask the person there to read you the fingerprint: ' + $('kwNew').textContent, 'Trust the new key', true);
+    'Ask the person there to press Fingerprint on their MyDesk Home screen and read it to you. It must be: ' + $('kwNew').textContent, 'Trust the new key', true);
   if (!ok || currentScreen !== 'keywarn') return;
   book.clearPin(id);                       // also drops the trusted flag: trust belonged to the old key
   devicekey.forget(id);
@@ -281,6 +281,8 @@ function authView(state, text) {
   const devId = state === 'wait' && conn && conn.authMode === 'interactive' ? conn.deviceId : '';
   $('authDev').hidden = !devId;
   $('authDev').textContent = devId ? 'They see you as ' + clientName() + ', ID ' + fmtId(devId) + '.' : '';
+  // the button that was pressed is gone: the keyboard goes on from here (Cancel stays one step away, a second Enter must not press it)
+  if (state !== 'first' && !document.activeElement?.offsetParent) $({ wait: 'authWait', fail: 'authRetry', form: 'authReq' }[state])?.focus({ preventScroll: true });
 }
 
 /** The two-step code goes with a password; a support code needs none. */
@@ -295,9 +297,9 @@ function fillAuthHeader(c) {
   const entry = book.findEntry(c.id);
   $('authHost').textContent = entry?.alias || c.hello.name || c.host;
   $('authId').textContent = fmtId(c.id);
-  $('authSame').hidden = !(entry && entry.pub);
+  $('authSame').hidden = !known(entry);
   $('authFp').textContent = c.fp;
-  $('authWords').textContent = 'They see the same view as you: ' + words(c.fp) + '. An older MyDesk has no view, it shows the fingerprint on Home.';
+  $('authWords').textContent = 'Their view should be ' + words(c.fp) + '. The view alone is not enough: the fingerprint must be the same. An older MyDesk shows only the fingerprint.';
 }
 
 function showAuth(notice) {
@@ -306,7 +308,7 @@ function showAuth(notice) {
   $('authPw').value = $('authCode').value = '';
   $('authRemember').checked = false;               // remembering is never the default
   show('auth');
-  if (!isMatched(c)) { authView('first'); $('firstOk').focus({ preventScroll: true }); return; }
+  if (!isMatched(c)) { authView('first'); $('authFp').focus({ preventScroll: true }); return; }   // not the button: an Enter too many must not say "It matches"
   showForm(notice);
 }
 function showForm(notice) {
@@ -319,7 +321,9 @@ function showForm(notice) {
 // On the first connection to a device nothing proves the key is genuine yet (it came from the network),
 // so the user must compare the fingerprint before anything is sent.
 let matched = '';
-const isMatched = (c) => !!book.findEntry(c.id)?.pub || matched === c.id + c.fp;
+/** This device has been in there with this key. A key out of an address book file was compared by nobody here. */
+const known = (e) => !!e?.pub && e.lastConnected > 0;
+const isMatched = (c) => known(book.findEntry(c.id)) || matched === c.id + c.fp;
 $('firstOk').addEventListener('click', () => { const c = conn; if (!c || c.phase !== 'auth') return; matched = c.id + c.fp; showForm(''); });
 
 $('authForm').addEventListener('submit', async (e) => {
@@ -343,14 +347,15 @@ $('authForm').addEventListener('submit', async (e) => {
   try {
     const proof = await mdpPasswordProof(support || pw, salt, iter, c.th);
     const dev = await deviceFields(c);
-    if (conn !== c) return;
+    if (conn !== c || c.phase !== 'authwait') return;            // the connection ended meanwhile, the card says so
     // remember is only meaningful with a device proof (the host stores that key)
     const extra = wantRemember && dev.dpub && au.remember === true ? { remember: true } : {};
     c.channel.sendJSON(authMsg(Object.assign({ mode: c.authMode, proof }, code ? { code } : {}, dev, extra)));
   } catch {
-    if (conn === c) { c.phase = 'auth'; authView('form', 'The password could not be checked. Try again.'); }
+    if (conn === c && c.phase === 'authwait') { c.phase = 'auth'; authView('form', 'The password could not be checked. Try again.'); }
+  } finally {
+    $('authPw').value = $('authCode').value = '';      // never kept
   }
-  $('authPw').value = $('authCode').value = '';        // never kept
 });
 
 $('authReq').addEventListener('click', async () => {
@@ -372,6 +377,7 @@ function onAuthMessage(m) {
   const c = conn;
   if (c.phase === 'resumewait') { onResumeAuth(c, m); return; }
   if (m.t === 'auth_ok') {
+    if (c.phase !== 'authwait' || !isMatched(c)) return;       // nobody asked: a device must not let us in past the comparison
     c.ticket = ticketOf(m);
     const p = m.perm && typeof m.perm === 'object' ? m.perm : {};
     c.perm = { input: !!p.input, clipboard: !!p.clipboard, files: !!p.files };
@@ -614,6 +620,7 @@ function resumeSession(perm) {
 function signInAgain(c) {
   clearTimeout(c.resumeTimer);
   clearTimeout(c.resumeDeadlineTimer);
+  closeAsk();                                    // a question about the old session
   showReconnecting('');
   viewer.reset();
   connectTo(c.id);
@@ -788,7 +795,7 @@ function showBanner() {
 function renderStatus() {
   if (!conn || conn.phase !== 'session') return;
   const s = viewer.getStats();
-  statusEl.textContent = ['ID ' + fmtId(conn.id), s.w + ' × ' + s.h, s.fps + ' fps', s.kbs + ' kB/s', s.video ? 'H.264 video' : 'JPEG frames'].join(', ') + '. Encrypted end to end, connected directly.';
+  statusEl.textContent = ['ID ' + fmtId(conn.id), s.w + ' × ' + s.h, s.fps + ' fps', s.kbs + ' kB/s', s.video ? 'H.264 video' : 'JPEG frames'].join(', ') + '. Encrypted end to end, connected directly.' + (conn.noInput ? ' ' + NO_INPUT[conn.noInput] : '');
 }
 /** Who this is and how the connection does. */
 function renderWho() {
@@ -835,7 +842,12 @@ $('clipAuto').addEventListener('change', () => { clip.setEnabled($('clipAuto').c
 
 // ---------------------------------------------------------------- toolbar / sheet
 function openSheet() { stageSheet.hidden = false; entered(); renderStatus(); viewer.layout(); }
-function closeSheet() { autoKeys = false; stageSheet.hidden = true; viewer.layout(); renderTools(); }
+function closeSheet() {
+  const had = stageSheet.contains(document.activeElement);
+  autoKeys = false; stageSheet.hidden = true;
+  if (had && conn?.phase === 'session') viewer.focusStage();       // what is typed next goes there again
+  viewer.layout(); renderTools();
+}
 /** Opens one tool; the same button again closes it. */
 function pressTool(name) { if (!stageSheet.hidden && openPanel === name) closeSheet(); else showTool(name); }
 function showTool(name) { if (openPanel !== name) showPanel(name); openSheet(); }
@@ -877,6 +889,7 @@ const PANEL_TITLES = {
   input: 'Input', rotate: 'Rotation', quality: 'Quality', monitor: 'Monitors', keys: 'Keys', clip: 'Clipboard', chat: 'Chat', files: 'Files', draw: 'Draw on their screen', power: 'Power', system: 'System', info: 'Connection',
 };
 function showPanel(name) {
+  if (name !== 'keys') autoKeys = false;
   openPanel = name;
   for (const p of panelIds) $('p-' + p).hidden = p !== openPanel;
   stageSheet.classList.toggle('has-panel', !!openPanel);
@@ -919,9 +932,11 @@ async function setAppFull(on) {
 }
 const isFullscreen = () => appFull || !!(document.fullscreenElement || document.webkitFullscreenElement);
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'F11' || !e.ctrlKey || !e.altKey || !e.shiftKey || conn?.phase !== 'session') return;
+  if ((e.key !== 'F11' && e.key !== 'F12') || !e.ctrlKey || !e.altKey || !e.shiftKey || conn?.phase !== 'session') return;
   e.preventDefault(); e.stopPropagation();
-  if (!e.repeat) toggleFullscreen();
+  if (e.repeat) return;
+  if (e.key === 'F11') toggleFullscreen();
+  else { viewer.releaseHeld(); openBar(shell.classList.contains('float')); fab.focus(); }       // the way from the picture to the tools without a mouse
 }, true);
 function toggleFullscreen() {
   if (appWindow()) { setAppFull(!appFull); return; }
@@ -983,7 +998,7 @@ const QUICK = { control: ['clip', 'keys', 'keyboard', 'rightclick'], watch: ['cl
 function quickTools(all) {
   if (!viewer.isDesk()) return QUICK[viewer.isViewOnly() ? 'watch' : 'control'].filter((k) => all.has(k));
   let left = shell.clientWidth - 400;              // who, More and Leave
-  return QUICK.desk.filter((k) => { const t = all.get(k); if (!t) return false; left -= 48 + t.label.length * 7.5; return left > 0; });
+  return QUICK.desk.filter((k) => { const t = all.get(k); if (!t || (k === 'keyboard' && !hasTouch)) return false; left -= 48 + t.label.length * 7.5; return left > 0; });
 }
 /** New buttons only when something changed: one swapped under a finger or a mouse button loses its click. */
 function swap(live, nodes) {
@@ -1034,9 +1049,10 @@ function renderTools() {
   if (perm.input) {
     group = 'How I control';
     panel('keys', 'Keys', 'keys', { sub: viewer.heldMods() && viewer.heldMods() + ' held' });
+    // without a touch screen too: accents and Asian input methods only get through its text field
+    add('keyboard', 'Keyboard', viewer.kbdFocused(), () => { if (viewer.toggleKeyboard() && !autoKeys) closeSheet(); else renderTools(); });
     if (hasTouch) {
       const touch = viewer.getMode() === 'touch', right = viewer.isRightNext();
-      add('keyboard', 'Keyboard', viewer.kbdFocused(), () => { if (viewer.toggleKeyboard() && !autoKeys) closeSheet(); else renderTools(); });
       add('rightclick', 'Right-click', right, () => { viewer.setRightNext(!viewer.isRightNext()); if (viewer.isRightNext()) closeSheet(); }, { sub: right ? 'Next tap' : '' });
       panel(touch ? 'touch' : 'trackpad', 'Input', 'input', { sub: touch ? 'Touch' : 'Trackpad' });
     }
@@ -1058,9 +1074,10 @@ function renderTools() {
   swap($('quick'), quick.map((k) => button(all.get(k))));
   for (const k of quick) all.delete(k);
   const boxes = [];
+  let last = null;
   for (const t of all.values()) {
-    if (boxes.at(-1)?.title !== t.group) boxes.push({ title: t.group, list: [] });
-    boxes.at(-1).list.push(button(t));
+    if (last?.title !== t.group) boxes.push(last = { title: t.group, list: [] });
+    last.list.push(button(t));
   }
   swap($('tools'), boxes.map((g) => el('div', { class: 'tgroup', role: 'group', 'aria-label': g.title }, [el('h3', { text: g.title }), ...g.list])));
   fab.setAttribute('aria-expanded', String(shown && !openPanel));
@@ -1146,16 +1163,9 @@ async function switchSides() {
 }
 
 // ---------------------------------------------------------------- clipboard panel
-async function copyToDevice(text) {
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; }
-  } catch { /* fall through */ }
-  const ta = $('clipOut');
-  try { ta.focus(); ta.select(); ta.setSelectionRange(0, text.length); return document.execCommand('copy'); } catch { return false; }
-}
 $('clipGet').addEventListener('click', () => { if (!conn || !conn.perm.clipboard || !clip.ask(true)) toast('Not connected'); });
 $('clipCopy').addEventListener('click', async () => {
-  const ok = await copyToDevice($('clipOut').value);
+  const ok = await copyText($('clipOut').value);
   toast(ok ? 'Copied' : 'It could not be copied. Select the text and copy it yourself.', ok);
 });
 $('clipSend').addEventListener('click', () => {
@@ -1365,7 +1375,7 @@ function deviceCard(list, e) {
     cards[list].set(e.id, c);
   }
   const s = stateOf(e.id), name = e.alias || fmtId(e.id), trusted = book.trustActive(e.trustedUntil), call = waking.get(e.id);
-  const canWake = s === 'off' && e.macs.length > 0;
+  const canWake = (s === 'off' || s === 'dunno') && e.macs.length > 0;
   c.name.textContent = name;
   c.mark.className = 'mark ' + MARKS[s];
   c.word.textContent = WORDS[s];
@@ -1474,7 +1484,7 @@ function deviceMenu(id) {
   const item = (label, fn, cls) => { const b = el('button', { type: 'button', class: cls || '', text: label }); b.addEventListener('click', () => { $('menuDlg').close(); fn(); }); return b; };
   list.replaceChildren(
     item('Edit name and group', () => editDevice(e)),
-    item('Copy its ID', async () => toast(await copyToDevice(fmtId(id)) ? 'ID copied' : 'The ID could not be copied', true)),
+    item('Copy its ID', async () => toast(await copyText(fmtId(id)) ? 'ID copied' : 'The ID could not be copied', true)),
     item('Remove', async () => {
       if (!await ask('Remove ' + name + '?\n\nIts saved key, and the key that lets this device in there without a password, are forgotten too.', 'Remove', true)) return;
       book.removeEntry(id);
@@ -1558,7 +1568,7 @@ function renderIncoming() {
     const row = [main];
     if (h.id && !book.findEntry(h.id)) {
       const save = el('button', { type: 'button', class: 'btn', text: 'Save', 'aria-label': 'Save ' + h.name + ' in the address book' });
-      save.addEventListener('click', () => { book.upsert(h.id, { alias: h.name }); renderHome(); renderIncoming(); toast(h.name + ' is in the address book now', true); });
+      save.addEventListener('click', () => { book.upsert(h.id, { alias: h.name }); startPresence(); renderHome(); renderIncoming(); toast(h.name + ' is in the address book now', true); });
       row.push(save);
     }
     list.appendChild(el('div', { class: 'rowbox' }, row));
@@ -1663,6 +1673,8 @@ $('setReset').addEventListener('click', () => {
   $('setStun').value = book.getStunText();
   $('setTurn').value = '';
   $('setErr').textContent = '';
+  online = {}; presence.stop(); startPresence();
+  toast('The built-in servers are used again', true);
 });
 $('setSave').addEventListener('click', () => {
   const err = book.saveNetwork({ brokersText: $('setBrokers').value, stunText: $('setStun').value, turnText: $('setTurn').value });

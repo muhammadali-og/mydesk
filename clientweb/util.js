@@ -21,11 +21,21 @@ export function el(tag, props, children) {
   return n;
 }
 
+/** Copies a text; false when this device does not let us. */
+export async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch {     // no permission or not a secure page
+    const t = el('textarea', { class: 'offscreen' });
+    t.value = text;
+    document.body.appendChild(t); t.select();
+    try { return document.execCommand('copy'); } catch { return false; } finally { t.remove(); }
+  }
+}
+
 export function toast(msg, info) {
   const box = $('toasts');
   const t = el('div', { class: 'toast' + (info ? '' : ' bad'), text: String(msg) });
   box.appendChild(t);
-  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 180); }, 3500);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 180); }, Math.max(3500, String(msg).length * 65));     // long enough to read
   while (box.children.length > 3) box.firstChild.remove();
 }
 /** What was said about a session has no place after it. */

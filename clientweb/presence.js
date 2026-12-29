@@ -77,6 +77,7 @@ export function createPresence({ getBrokers, onUpdate }) {
       ids = next;
       for (const k of Object.keys(online)) if (!next.includes(k)) delete online[k];
       if (running) {
+        emit();                                                    // whoever starts it again wants to hear what is known
         syncSubs(gen).catch(() => {});
         return;
       }

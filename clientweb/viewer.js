@@ -258,6 +258,7 @@ export function setPermInput(b) {
   permInput = !!b;
   if (!permInput) { releaseHeld(); clearMods(); }
   syncKeyCapture();
+  layout();                                             // the trackpad comes and goes with it
 }
 export function setUserViewOnly(b) {
   userViewOnly = !!b;
@@ -516,7 +517,7 @@ function showPad() {
 // it would still count as open: the height that comes back says it is closed.
 const room = { w: 0, h: 0, low: 0 };   // at this width: the most height seen, and the least while the keyboard has the focus
 function watchKeyboard(w, h) {
-  if (w !== room.w) { room.w = w; room.h = h; room.low = h; }
+  if (w !== room.w) { room.w = w; room.h = h; room.low = h; hooks.renderTools(); }     // another width has room for other tools
   room.h = Math.max(room.h, h);
   if (!kbdFocused()) room.low = h;
   else if (h > room.low + 100 && h > room.h - 40) kbd.blur();
@@ -1033,6 +1034,7 @@ stage.addEventListener('keydown', (e) => {
     if (!e.repeat) { clearTimeout(pasteTimer); pasteTimer = setTimeout(() => paste(null), 120); }
     return;
   }
+  if (isViewOnly() && e.key === 'Tab') return;            // nothing is sent: Tab goes to the tools
   e.preventDefault();
   if (isViewOnly()) return;
   if (chord && (k === 'c' || k === 'x') && !e.repeat) hooks.copied();

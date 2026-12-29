@@ -75,7 +75,7 @@
       <!-- Home -->
       <section id="v-home" class="view solo" aria-labelledby="recentTitle">
         <section id="hostCard" class="card own" hidden aria-label="This device">
-          <button id="ownPlace" type="button" class="pic" aria-label="Show how others recognise this device"></button>
+          <button id="ownPlace" type="button" class="pic" aria-label="Fingerprint of this device"></button>
           <div class="own-in">
             <p class="own-line"><span id="hostPill" class="state" role="status"></span> <span id="hostWhat">This device</span></p>
             <output id="hostId" class="bigid" aria-label="ID of this device"></output>
@@ -388,7 +388,7 @@
 </dialog>
 
 <!-- ============ Incoming request (host only, above everything) ============ -->
-<dialog id="reqModal" class="dialog req" aria-labelledby="reqWho" aria-describedby="reqSub reqWas">
+<dialog id="reqModal" class="dialog req" aria-labelledby="reqTitle reqWho" aria-describedby="reqSub reqWas reqWarn">
   <p id="reqTitle" class="note">Someone wants to use this device</p>
   <h2 id="reqWho" class="req-who"></h2>
   <p id="reqSub" class="note"></p>
@@ -398,7 +398,7 @@
   <div class="req-actions">
     <button id="reqAccept" type="button" class="btn two-line"><span>Allow full control</span><small>Mouse, keyboard, clipboard, files</small></button>
     <button id="reqView" type="button" class="btn">Allow viewing only</button>
-    <button id="reqReject" type="button" class="btn">Reject</button>
+    <button id="reqReject" type="button" class="btn" autofocus>Reject</button>
   </div>
   <div class="countdown" aria-hidden="true"><span id="reqBar" class="countdown-bar"></span></div>
   <p class="note"><span id="reqLeft"></span> <span id="reqQueue" hidden></span></p>
@@ -424,13 +424,14 @@
 
     <div id="firstBox" class="part-in" hidden>
       <h2>First connection</h2>
-      <p>Make sure it is the right device. Ask the person there to press the view on their MyDesk Home screen and read you the fingerprint.</p>
-      <p id="authFp" class="mono big"></p>
+      <p id="firstTxt">Make sure it is the right device. Ask the person there to press Fingerprint on their MyDesk Home screen and read it to you.</p>
+      <p id="authFp" class="mono big" tabindex="-1"></p>
       <p id="authWords" class="note"></p>
-      <button id="firstOk" type="button" class="btn primary">It matches</button>
+      <button id="firstOk" type="button" class="btn primary" aria-describedby="firstTxt authFp">It matches</button>
     </div>
 
     <form id="authForm" class="part-in" hidden>
+      <p id="authErr" class="err" role="alert"></p>
       <div id="pwBox" class="part-in" hidden>
         <div class="field"><label id="authPwLbl" class="lbl" for="authPw">Password</label>
         <input id="authPw" type="password" autocomplete="off" spellcheck="false" aria-describedby="authErr"></div>
@@ -440,13 +441,12 @@
           <input id="authRemember" type="checkbox" aria-describedby="rememberNote">
           <span>Remember this device<small id="rememberNote" hidden>Next time without the password, until the other device removes it.</small></span>
         </label>
-        <p id="authErr" class="err" role="alert"></p>
         <button id="authPwBtn" type="submit" class="btn primary">Connect</button>
       </div>
       <button id="authReq" type="button" class="btn" hidden>Ask them to accept</button>
     </form>
 
-    <div id="authWait" class="part-in" hidden>
+    <div id="authWait" class="part-in" tabindex="-1" hidden>
       <p id="authWaitTxt" class="working" role="status"></p>
       <p id="authDev" class="note" hidden></p>
     </div>
@@ -477,7 +477,7 @@
 
 <!-- ============ Session ============ -->
 <div id="app" class="night" hidden>
-  <div id="stage" tabindex="0" role="application" aria-label="Screen of the other device. What you type goes there.">
+  <div id="stage" tabindex="0" role="application" aria-label="Screen of the other device. What you type goes there. Control, Alt, Shift and F12 lead to the tools.">
     <div id="pad" aria-hidden="true" hidden><i></i><i></i><i></i><i></i><p id="padHint" hidden>Slide to move the pointer, tap to click.<small>Tap, then slide at once: drag</small></p></div>
     <div id="wrap"><canvas id="screen" width="16" height="9" role="img" aria-label="Screen of the remote device"></canvas></div>
   </div>
@@ -499,7 +499,7 @@
       <button id="fab" type="button" class="tool" aria-expanded="false" aria-controls="sheet"><span>More</span><i id="fabDot" class="bdg" hidden></i></button></div>
     <button id="disconnectBtn" type="button" class="tool leave"><span>Leave</span></button>
   </div>
-  <button id="mark" type="button" aria-label="Show the tools" hidden><span class="mark on" aria-hidden="true"></span><i id="markDot" class="bdg" hidden></i></button>
+  <button id="mark" type="button" aria-label="Show the tools"><span class="mark on" aria-hidden="true"></span><i id="markDot" class="bdg" hidden></i></button>
 
   <div id="sheet" hidden>
     <div class="sheet-head">
