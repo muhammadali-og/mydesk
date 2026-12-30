@@ -21,11 +21,13 @@
 <script src="look.js"></script>
 </head>
 <body>
+<i id="glow" aria-hidden="true"></i>
 
 <!-- ============ App shell: navigation + views ============ -->
 <div id="home" class="shell" hidden>
   <nav id="nav" class="nav" aria-label="Main">
-    <div class="brand">MyDesk</div>
+    <div class="brand"><img src="icon.svg" alt="" width="28" height="28"><span class="tab-t">MyDesk</span></div>
+    <button type="button" id="navFold" class="nav-fold" aria-controls="nav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button>
     <div class="tabs">
       <i id="tabMark" class="tab-mark" aria-hidden="true"></i>
       <button type="button" class="tab" data-tab="home" aria-current="page">

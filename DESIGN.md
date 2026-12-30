@@ -42,7 +42,7 @@ Corners: 10 px on fields, buttons and rows (`--r`), 16 px on cards and pictures 
 - **Notice**: one at a time over the picture; what lasts wins over what passes.
 
 ## 7. Motion
-Only `transform`, `opacity` and, for marks that stretch, `clip-path`. Every movement can be interrupted and goes on from where it is. Nothing moves for decoration, nothing holds up the picture of the other device. With "reduce motion" everything fades in 120 ms.
+Only `transform`, `opacity` and, for marks that stretch, `clip-path`. Two exceptions, both measured without a missed frame: the width of the side bar (the page beside it has to make room) and the change of day and night (blur and a soft mask). Every movement can be interrupted and goes on from where it is. Nothing moves for decoration, nothing holds up the picture of the other device. With "reduce motion" everything fades in 120 ms.
 
 | What | In | Out |
 | --- | --- | --- |
@@ -56,7 +56,8 @@ Only `transform`, `opacity` and, for marks that stretch, `clip-path`. Every move
 | "Connected" card, then into the bar | 420 | 340 |
 | Mark of the chosen tab or topic: stretches, then follows | 360 | 360 |
 | A page arrives: its title rises, blocks follow 30 ms apart | 380, 300 | at once |
-| Day and night change as a growing circle from where you pressed | 620 | – |
+| Day and night: the new light spreads from where you pressed, soft at its edge, out of focus until it is there, a glow (sun or moon) ahead of it | 900 | – |
+| Side bar folds to its pictures and back: its real width moves, words fade | 320 | 320 |
 | Three lines become an X | 300 | 300 |
 | Menu: rows follow each other | 280 | with the menu |
 | Panel in the menu, to the right in, to the left back | 280 | 280 |

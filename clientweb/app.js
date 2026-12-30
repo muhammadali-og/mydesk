@@ -1821,6 +1821,17 @@ function setTab(name) {
 }
 for (const b of document.querySelectorAll('.tab')) b.addEventListener('click', () => setTab(b.dataset.tab));
 
+/** The side bar shows its words or only its pictures, as it was left. */
+function foldNav(folded) {
+  $('home').classList.toggle('folded', folded);
+  $('navFold').setAttribute('aria-expanded', String(!folded));
+  $('navFold').setAttribute('aria-label', folded ? 'Open the menu' : 'Make the menu small');
+  $('navFold').title = folded ? 'Open the menu' : 'Make the menu small';
+  for (const b of document.querySelectorAll('.tab')) b.title = folded ? b.querySelector('.tab-t').textContent : '';
+}
+$('navFold').addEventListener('click', () => { const f = LS.get('fold', '') === ''; if (f) LS.set('fold', '1'); else LS.del('fold'); foldNav(f); });
+foldNav(LS.get('fold', '') !== '');
+
 /** The mark of the current place slides to it. */
 function moveMark(still = false) {
   const tabs = [...document.querySelectorAll('.tab:not([hidden])')], b = tabs.find((t) => t.dataset.tab === currentTab), box = b.parentElement;
@@ -1898,7 +1909,9 @@ function renderLook() {
     return b;
   }));
 }
-/** The new light spreads from the button that was pressed. */
+let turning = null;
+const isNight = () => getComputedStyle(document.documentElement).colorScheme === 'dark';
+/** The new light spreads from the button that was pressed: soft at its edge, out of focus until it is there, a glow ahead of it. */
 function setLook(k, from) {
   const change = () => {
     window.mydeskLook.set(k);
@@ -1906,11 +1919,29 @@ function setLook(k, from) {
     settingsNav();
     if (host) host.showLook();
   };
-  if (calm() || !document.startViewTransition) { change(); return; }
+  const root = document.documentElement, night = k === 'auto' ? matchMedia('(prefers-color-scheme: dark)').matches : k === 'night';
+  if (calm() || !document.startViewTransition || night === isNight()) { change(); return; }
   const r = from.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, far = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
-  document.startViewTransition(change).ready.then(() => document.documentElement.animate(
-    { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${far}px at ${x}px ${y}px)`] },
-    { duration: 620, easing: 'cubic-bezier(.65,0,.35,1)', pseudoElement: '::view-transition-new(root)' })).catch(() => { /* the page was hidden: it has changed all the same */ });
+  const end = far + 260, size = Math.max(innerWidth, innerHeight), at = `translate(${x - size}px,${y - size}px) `;
+  root.style.setProperty('--turn-at', `${x}px ${y}px`);
+  root.style.setProperty('--glow', night ? '#5b6fb0' : '#ffd56a');
+  root.classList.add('turning');
+  const go = (part, frames, easing = 'cubic-bezier(.6,0,.4,1)') => root.animate(frames, { duration: 900, easing, fill: 'both', pseudoElement: `::view-transition-${part}` });
+  let all = [];
+  const t = turning = document.startViewTransition(change);
+  t.ready.then(async () => {
+    all = [
+      go('new(root)', { '--front': ['1px', end + 'px'] }),
+      go('new(root)', { filter: ['blur(12px)', 'blur(0)'], transform: ['scale(1.04)', 'none'] }, 'linear'),      // larger, or the blur would show a rim at the edge of the window
+      go('old(root)', { filter: ['blur(.1px)', 'blur(10px)'], transform: ['none', 'scale(1.04)'] }, 'ease-out'),
+      go('group(glow)', { transform: [at + 'scale(.02)', at + `scale(${end / size})`] }),
+      go('group(glow)', { opacity: [0.02, 0.55, 0] }, 'linear'),
+    ];
+    for (const a of all) a.pause();                       // the first blur takes a graphics chip a moment: it moves once that is ready
+    for (let i = 0, was = 0, now; i < 8; i++, was = now) { now = await new Promise(requestAnimationFrame); if (i > 1 && now - was < 25) break; }
+    for (const a of all) a.play();
+  }).catch(() => { /* the page was hidden: it has changed all the same */ });
+  t.finished.finally(() => { if (turning === t) root.classList.remove('turning'); for (const a of all) a.cancel(); });
 }
 $('setReset').addEventListener('click', () => {
   book.resetNetwork();
