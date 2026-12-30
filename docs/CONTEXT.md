@@ -1,11 +1,11 @@
 # MyDesk — project context / handoff (read this first)
 
-Last updated 2026-12-29. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
+Last updated 2026-12-30. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
 
 ## What MyDesk is
 The user's own AnyDesk-style remote desktop, **free and serverless**. Devices find each other by a **10-digit ID** through free public MQTT brokers, then connect **directly with WebRTC**. Everything is **end-to-end encrypted** (MDP). Repo: https://github.com/muhammadali-og/mydesk (public, branch `main`). Web app: https://muhammadali-og.github.io/mydesk/ (GitHub Pages; `.github/workflows/pages.yml` publishes `clientweb/` on push).
 
-Status (2026-12-29): **v3.7.1** (Windows installer + exes, two signed Android APKs, relay servers) at https://github.com/muhammadali-og/mydesk/releases. New: administrator access that the person at the PC gives during the session, a card for every copy, a steadier and quicker picture, honest connection verdicts, one *Exit*, Windows' startup list, no more crash of the window. See the newest progress-log entry, which also says what still needs a real device. The new look is being built on branch `ui-redesign` (read `.ui-redesign/ROADMAP.md` in its worktree); it must take over this version before it is switched on. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner).
+Status (2026-12-30): **v4.0.0** (Windows installer + exes, two signed Android APKs, relay servers) at https://github.com/muhammadali-og/mydesk/releases. New: the new look on every screen (rules in `DESIGN.md`), Settings by topic, day or night, a side menu that folds, a new bar on the controlled PC, and two access faults closed. See the newest progress-log entry, which also says what still needs a real device. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner).
 
 ## Components and key files
 | Area | Path | Notes |
@@ -89,6 +89,15 @@ Status (2026-12-29): **v3.7.1** (Windows installer + exes, two signed Android AP
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-30, v4.0.0: the new look** (asked for by the owner on 2026-12-28, tried and approved by them on 2026-12-30). What the apps do is unchanged except where it says so. Rules, colours and movements: `DESIGN.md`.
+  * **Every device is a place:** a picture drawn from its key (`place.js`), day when it is online, night when it is not. Connecting is a road between two places, then a "Connected" card that moves into the session bar.
+  * **Settings** show one topic at a time, with what is set now beside each. **New there:** *Look* (like this device, day, night; `look.js`, kept on this device only; the Windows title bar follows). The change spreads from the button with a soft, glowing edge (`setLook` in `app.js`).
+  * **Side menu:** the round button on its edge folds it to its pictures (`foldNav` in `app.js`, remembered on this device). A phone keeps its tabs at the bottom.
+  * **Session:** the three lines open the *Menu* (was *More*); the bar shows signal, a word for the connection, delay and time.
+  * **Controlled PC:** the small bar is drawn new (`host/sessionbar_windows.go`): what they can do, for how long, who. Android notifications and the local network page follow the same look.
+  * **Security:** an uninvited `auth_ok` could skip the comparison of the fingerprint on a first contact, and with two requests waiting a click could let in the wrong one. 3.7.1 and older have both faults.
+  * **Tested:** every screen on test data (computer and phone, light and dark) for contrast, sizes and overflow; every button pressed; what the main tasks send compared with the old version; the real Windows window on a hidden desktop; host, server and Android core tests.
+  * **Not tested:** a real phone, a session between two real devices, the bar during a real session. The first change of day and night after a start can hesitate for a moment (the graphics chip prepares the blur).
 * **2026-12-29 (evening), v3.7.1: mouse and keyboard** (the owner's report: side buttons do nothing there, the left button clicks by itself):
   * **Side buttons:** the viewer sent every button it didn't know as the left one, and the host pressed the left one for every number it didn't know. Now 3 and 4 are back and forward (`sidebuttons` in `hello`; an older host gets Alt+Left/Right, a phone's Back is pressed).
   * **Clicks by themselves:** Windows tells a double-click by when presses arrive, and after a stall of the connection several arrive at once. The viewer says which press is a click of its own (`new`), and the host keeps it apart (`keepApart`).

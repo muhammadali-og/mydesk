@@ -43,6 +43,7 @@ Install MyDesk on two devices and connect by **ID** over the internet, **free**:
 | Switch sides, several viewers at once | ✅ |
 | Address book: who is online, groups, export and import | ✅ (presence via the brokers) |
 | PC user controls permissions and disconnects | ✅ |
+| Light and dark | ✅ like the device, or always day or night (*Settings → Look*) |
 | UAC / lock / login screen | ✅ with service mode (see "Service mode" below) |
 | Administrator access only when somebody allows it | ✅ asked for during the session, answered at the PC |
 | Smooth video | ✅ up to 60 pictures a second. Windows: encoded by the graphics chip, the speed follows the connection. Android: hardware H.264 or VP8. Falls back to JPEG pictures |
