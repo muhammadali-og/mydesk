@@ -121,7 +121,7 @@ function makeCard(text, label, onButton) {
   for (const close of [...leaving]) close();
   const bar = el('div', { class: 'xbar' });
   const txt = el('span', { class: 'xtxt', text });
-  const btn = el('button', { type: 'button', class: 'btn small', text: label });
+  const btn = el('button', { type: 'button', class: 'btn', text: label });
   const row = el('div', { class: 'xfer' }, [el('div', { class: 'prog' }, [bar, txt]), btn]);
   btn.addEventListener('click', () => onButton());
   row.addEventListener('mousedown', (e) => e.preventDefault());   // the keyboard stays with the session
@@ -131,14 +131,15 @@ function makeCard(text, label, onButton) {
     row, close, gone: false,
     progress(frac, text) {
       const pct = Math.round(Math.min(1, Math.max(0, frac)) * 100);
-      bar.style.width = pct + '%';
+      bar.style.transform = 'scaleX(' + Math.min(1, Math.max(0, frac)).toFixed(3) + ')';
       bar.setAttribute('role', 'progressbar');
+      bar.setAttribute('aria-label', text);
       bar.setAttribute('aria-valuenow', pct);
       txt.textContent = text;
     },
     /** stay: until the user closes it. */
     finish(text, ok, stay = !ok) {
-      bar.style.width = '100%';
+      bar.style.transform = 'none';
       bar.setAttribute('role', 'presentation');
       txt.textContent = text;
       $('xferSay').textContent = text;
@@ -157,7 +158,7 @@ export function note(text, stay = false) { makeCard(text, 'Close').finish(text, 
 /** Asks before a copy starts. Returns the card. */
 export function offer(text, label, fn) {
   const c = makeCard(text, label, () => { c.close(); fn(); });
-  const no = el('button', { type: 'button', class: 'btn small', text: 'Close' });
+  const no = el('button', { type: 'button', class: 'btn', text: 'Close' });
   no.addEventListener('click', c.close);
   c.row.appendChild(no);
   $('xferSay').textContent = text;
@@ -318,7 +319,7 @@ async function onEnd(m) {
 // ---------------------------------------------------------------- upload
 function enqueueUploads(files) {
   const dir = state.path;
-  if (!dir) { toast('Open a folder first'); return; }
+  if (!dir) { toast('Open a folder first, the file goes there'); return; }
   uploadAll(dir, files);
 }
 
@@ -445,7 +446,7 @@ export function initUI() {
   $('filesUp').addEventListener('click', () => { if (state.path) load(state.parent || ''); });
   $('filesRefresh').addEventListener('click', () => load(state.path));
   $('filesUpload').addEventListener('click', () => {
-    if (!state.path) { toast('Open a folder first'); return; }
+    if (!state.path) { toast('Open a folder first, the file goes there'); return; }
     $('fileInput').click();
   });
   $('fileInput').addEventListener('change', () => {

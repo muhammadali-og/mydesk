@@ -21,19 +21,11 @@ func TestSessionBarShot(t *testing.T) {
 		t.Fatal("no bar")
 	}
 	defer b.Close()
-	b.Set([]frontSession{{"s1", "Ali's Galaxy S23 Ultra", true, false}})
-	time.Sleep(500 * time.Millisecond)
-	w, h := b.px(barW), b.px(barH)
-	c, err := newCapturer(Monitor{W: w, H: h}, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.close()
-	user32TR.NewProc("PrintWindow").Call(b.hwnd, c.memDC, 2) // PW_RENDERFULLCONTENT
-	pGdiFlush.Call()
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	for i := 0; i < w*h; i++ {
-		img.Set(i%w, i/w, color.NRGBA{c.pix[i*4+2], c.pix[i*4+1], c.pix[i*4], 255})
+	b.Set([]frontSession{{"s1", "Ali's Galaxy S23 Ultra", true, os.Getenv("MYDESK_BAR_ADMIN") != "", time.Now().Unix() - 760}})
+	time.Sleep(700 * time.Millisecond)
+	img := image.NewRGBA(image.Rect(0, 0, b.w, b.h)) // premultiplied, as the bar's own picture is
+	for i := 0; i < b.w*b.h; i++ {
+		img.Set(i%b.w, i/b.w, color.RGBA{b.pix[i*4+2], b.pix[i*4+1], b.pix[i*4], b.pix[i*4+3]})
 	}
 	f, _ := os.Create(out)
 	defer f.Close()

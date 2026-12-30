@@ -1,0 +1,4 @@
+<resources>
+    <color name="page_bg">@color/page_dark</color>
+    <color name="accent">#EEF2EF</color>
+</resources>

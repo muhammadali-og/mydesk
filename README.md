@@ -43,6 +43,7 @@ Install MyDesk on two devices and connect by **ID** over the internet, **free**:
 | Switch sides, several viewers at once | ✅ |
 | Address book: who is online, groups, export and import | ✅ (presence via the brokers) |
 | PC user controls permissions and disconnects | ✅ |
+| Light and dark | ✅ like the device, or always day or night (*Settings → Look*) |
 | UAC / lock / login screen | ✅ with service mode (see "Service mode" below) |
 | Administrator access only when somebody allows it | ✅ asked for during the session, answered at the PC |
 | Smooth video | ✅ up to 60 pictures a second. Windows: encoded by the graphics chip, the speed follows the connection. Android: hardware H.264 or VP8. Falls back to JPEG pictures |
@@ -183,7 +184,7 @@ It is as strong as Windows' prompts on that PC: where they are switched off, it 
 ## Service mode (UAC / lock / login screen)
 A normal program can't see or control the **lock screen, the sign-in screen or UAC prompts**: Windows puts them on a separate *secure desktop*. Installed as a service, MyDesk works like an installed AnyDesk, and the PC is reachable from boot, before anyone signs in.
 
-**Easiest way:** Settings → *Service mode* → **Turn on service mode** (Windows asks for administrator approval; the PC keeps its ID). In service mode the same place has **Turn off service mode**. The desktop app's password and trusted devices are not carried over and are removed when you turn it on: set a password again under Settings, and approve your devices once more.
+**Easiest way:** Settings → *Service mode and exit* → **Turn on service mode** (Windows asks for administrator approval; the PC keeps its ID). In service mode the same place has **Turn off service mode**. The desktop app's password and trusted devices are not carried over and are removed when you turn it on: set a password again under Settings, and approve your devices once more.
 
 **When someone connects** without anyone clicking Accept (a trusted device or the password), Windows shows a notification ("MyDesk: a device connected"). Click it to open MyDesk and see or end the session.
 
@@ -232,7 +233,7 @@ Notes:
 If something fails, check `C:\ProgramData\MyDesk\service.log` and `helper.log`.
 
 ## Settings (web app ⚙)
-Under *Settings → This app → Advanced: network servers*:
+Under *Settings → Connecting to others → Network servers*:
 * **Brokers:** the free MQTT brokers used to find devices. The defaults work; add your own if you like.
 * **STUN:** NAT-traversal helpers (Google, Cloudflare by default).
 * **TURN (optional):** a relay for networks where direct connection is impossible. Free tiers exist, for example metered.ca's Open Relay; paste its `urls`, `username` and `credential`.

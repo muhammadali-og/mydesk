@@ -1,11 +1,11 @@
 # MyDesk — project context / handoff (read this first)
 
-Last updated 2026-12-29. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
+Last updated 2026-12-30. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
 
 ## What MyDesk is
 The user's own AnyDesk-style remote desktop, **free and serverless**. Devices find each other by a **10-digit ID** through free public MQTT brokers, then connect **directly with WebRTC**. Everything is **end-to-end encrypted** (MDP). Repo: https://github.com/muhammadali-og/mydesk (public, branch `main`). Web app: https://muhammadali-og.github.io/mydesk/ (GitHub Pages; `.github/workflows/pages.yml` publishes `clientweb/` on push).
 
-Status (2026-12-29): **v3.7.1** (Windows installer + exes, two signed Android APKs, relay servers) at https://github.com/muhammadali-og/mydesk/releases. New: administrator access that the person at the PC gives during the session, a card for every copy, a steadier and quicker picture, honest connection verdicts, one *Exit*, Windows' startup list, no more crash of the window. See the newest progress-log entry, which also says what still needs a real device. The new look is being built on branch `ui-redesign` (read `.ui-redesign/ROADMAP.md` in its worktree); it must take over this version before it is switched on. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner).
+Status (2026-12-30): **v4.0.0** (Windows installer + exes, two signed Android APKs, relay servers) at https://github.com/muhammadali-og/mydesk/releases. New: the new look on every screen (rules in `DESIGN.md`), Settings by topic, day or night, a side menu that folds, a new bar on the controlled PC, and two access faults closed. See the newest progress-log entry, which also says what still needs a real device. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner).
 
 ## Components and key files
 | Area | Path | Notes |
@@ -89,6 +89,15 @@ Status (2026-12-29): **v3.7.1** (Windows installer + exes, two signed Android AP
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-30, v4.0.0: the new look** (asked for by the owner on 2026-12-28, tried and approved by them on 2026-12-30). What the apps do is unchanged except where it says so. Rules, colours and movements: `DESIGN.md`.
+  * **Every device is a place:** a picture drawn from its key (`place.js`), day when it is online, night when it is not. Connecting is a road between two places, then a "Connected" card that moves into the session bar.
+  * **Settings** show one topic at a time, with what is set now beside each. **New there:** *Look* (like this device, day, night; `look.js`, kept on this device only; the Windows title bar follows). The change spreads from the button with a soft, glowing edge (`setLook` in `app.js`).
+  * **Side menu:** the round button on its edge folds it to its pictures (`foldNav` in `app.js`, remembered on this device). A phone keeps its tabs at the bottom.
+  * **Session:** the three lines open the *Menu* (was *More*); the bar shows signal, a word for the connection, delay and time.
+  * **Controlled PC:** the small bar is drawn new (`host/sessionbar_windows.go`): what they can do, for how long, who. Android notifications and the local network page follow the same look.
+  * **Security:** an uninvited `auth_ok` could skip the comparison of the fingerprint on a first contact, and with two requests waiting a click could let in the wrong one. 3.7.1 and older have both faults.
+  * **Tested:** every screen on test data (computer and phone, light and dark) for contrast, sizes and overflow; every button pressed; what the main tasks send compared with the old version; the real Windows window on a hidden desktop; host, server and Android core tests.
+  * **Not tested:** a real phone, a session between two real devices, the bar during a real session. The first change of day and night after a start can hesitate for a moment (the graphics chip prepares the blur).
 * **2026-12-29 (evening), v3.7.1: mouse and keyboard** (the owner's report: side buttons do nothing there, the left button clicks by itself):
   * **Side buttons:** the viewer sent every button it didn't know as the left one, and the host pressed the left one for every number it didn't know. Now 3 and 4 are back and forward (`sidebuttons` in `hello`; an older host gets Alt+Left/Right, a phone's Back is pressed).
   * **Clicks by themselves:** Windows tells a double-click by when presses arrive, and after a stall of the connection several arrive at once. The viewer says which press is a click of its own (`new`), and the host keeps it apart (`keepApart`).
@@ -193,7 +202,11 @@ Status (2026-12-29): **v3.7.1** (Windows installer + exes, two signed Android AP
     | Power, system info | `service_windows.go`, `sysinfo_windows.go` | `Device.kt` (info only) | `app.js` (`p-power`, `p-system`) |
     | Files | `fsproto.go` | `Files.kt`, `SafStore` in `Device.kt` | `files.js`, `host.js` (shared folders) |
     | One-click update | `update.go` (SHA-256 from the release) | none | `host.js` |
-  * **Look (`clientweb/style.css`, `icons.js`):** Hallmark theme Midnight, stamped in the first lines. Colours, sizes and spacing are tokens in `:root`; they are hex because older Android WebViews can't read oklch. System fonts on purpose: the app must work offline and ask no third party. The home screen lists used devices, online first. The session toolbar is grouped; one panel shows at a time.
+  * **Look: read `DESIGN.md` first (the rules and why).** Every device has a landscape drawn from its key (`place.js`, tested by `place.test.mjs`): sun = online, moon = offline, dashed = never reached. `stage.js` lets it grow out of its tile while connecting. It helps to recognise a device and is never called proof: the first contact still compares the fingerprint. Colours, sizes and spacing are tokens in `:root` of `clientweb/style.css`, light and dark, following the device or Settings > Look (`look.js`, a plain script in the head so that the first picture is right; `mydesk.look` in this device's storage, `<html data-look>`); hex because older Android WebViews can't read oklch. The font is shipped with the app (`atkinson.woff2`, Atkinson Hyperlegible Next, licence in `atkinson-OFL.txt`), so it works offline and asks no third party.
+  * **Settings:** one topic at a time (`topics()`, `showTopic()`, `openTopic()` in `app.js`). A topic is a `<section class="topic" data-group="name" data-ic="sign">` in `index.html`; the list builds itself from the ones that are not hidden, and `data-sub` is the line under the name (`say()` in `host.js`). `placeOf(id)` gives the picture of a device in the address book, null for anybody else.
+  * **Small bar on the controlled PC** (`host/sessionbar_windows.go`): a layered window, drawn in memory with smooth edges (`round`) and shown with `UpdateLayeredWindow`; slides in unless Windows' animation switch is off. `frontSession.Since` gives the minutes. Picture of it without touching the owner's screen: `MYDESK_BAR_SHOT=x.png` with the test binary on its own desktop.
+  * **Session layouts (class on `#app`):** `desk` (bar on top), `up` (phone upright: state on top, tools below), `wide` (phone sideways: tools at the side), `float` (bar hidden behind the small button). One panel shows at a time.
+  * **Security rules in the page:** `auth_ok` counts only while the page waits for it and only after the fingerprint was compared on a first contact; a key that came from an imported file is compared once too. The request window never changes the device it asks about, takes a yes only after 0.7 s, and sends one answer. (3.7.1 and older lack these.)
   * **Reviews (Opus):** design, 8 findings, all fixed. Security, no critical ones; 2 medium and 4 low, all fixed:
     * A view-only viewer could read the support code off the screen. No code can be made during a session now, and any new session ends one.
     * In service mode a viewer could click the "create a code" box and the plain accept box. Remote input and capture pause while either shows.

@@ -44,6 +44,7 @@ object AppCore {
     /** Per-process secret carried by our own notification PendingIntent; gates MainActivity.EXTRA_RESUME_CAPTURE. */
     val resumeToken: String = java.util.UUID.randomUUID().toString()
     const val CH_HOST = "host"
+    const val SUN = 0xFFFFC21A.toInt() // the yellow that means "on"
     const val CH_REQUESTS = "requests"
     const val MODE_CONNECT = "connect"
     const val MODE_ALWAYS = "always"

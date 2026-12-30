@@ -1,7 +1,7 @@
 // Remote screen viewer: frame decode queue + ack, zoom/pan, touch gestures, desktop mouse/keyboard,
 // soft keyboard, special keys, quality presets, monitor picker. Adapted from the v1 web client; the
 // transport is abstracted behind setSender() (JSON goes over the MDP channel).
-import { $, el, LS, clamp, toast } from './util.js';
+import { $, el, LS, clamp, toast, calm as still } from './util.js';
 
 const clamp01 = (v) => clamp(v, 0, 1);
 const now = () => performance.now();
@@ -11,7 +11,7 @@ const ctx = canvas.getContext('2d', { alpha: false });
 export { canvas };
 
 let sender = () => false, buffered = () => 0;
-const hooks = { renderTools() {}, onStatus() {}, keyCapture() {}, async beforePaste() {}, copied() {}, waiting() {}, link() {}, recording: () => false };
+const hooks = { renderTools() {}, onStatus() {}, keyCapture() {}, async beforePaste() {}, copied() {}, waiting() {}, link() {}, picture() {}, keyboard() {}, recording: () => false, full: () => false };
 export function setSender(fn, waiting) { sender = fn; buffered = waiting; }   // waiting(): bytes not sent yet
 export function setHooks(h) { Object.assign(hooks, h); }
 
@@ -182,7 +182,8 @@ export function setVideo(track, receiver, stats) {
   if (track) videoEl.play().catch(() => { /* autoplay of muted video is allowed; retried on the next frame */ });
 }
 
-let videoShown = false;
+let videoShown = false, pictured = false;   // pictured: the first real picture of this session was here
+function firstPicture() { if (!pictured) { pictured = true; hooks.picture(); } }
 function showVideo(on) {
   if (on === videoShown) return;
   if (!on) paintVideo(false);                        // the last picture stays while the next one is on its way; the pointer goes on over it
@@ -205,6 +206,7 @@ function drawVideo(now, meta) {
   // the encoder pads odd sizes by one pixel.
   if (videoOn && videoEl.videoWidth && Math.abs(videoEl.videoWidth - streamW) <= 1 && Math.abs(videoEl.videoHeight - streamH) <= 1) {
     showVideo(true);
+    firstPicture();
     if (hooks.recording()) paintVideo();
     stats.frames += Math.min(shown, 120);   // a new stream starts its own count
     if (videoWatch) stopWatch();
@@ -285,17 +287,19 @@ export function setPermInput(b) {
   permInput = !!b;
   if (!permInput) { releaseHeld(); clearMods(); setDrawing(false); }
   syncKeyCapture();
+  layout();                                             // the trackpad comes and goes with it
 }
 export function setUserViewOnly(b) {
   userViewOnly = !!b;
   if (userViewOnly) { releaseHeld(); clearMods(); rightNext = false; setDrawing(false); }
   syncKeyCapture();
 }
-export function setMode(m) { tapUp(); inputMode = m; LS.set(modeKey(), m); ownPointer(); }
+export function setMode(m) { tapUp(); inputMode = m; LS.set(modeKey(), m); ownPointer(); layout(); }
 
 /** Start of a new session (or after it ended). */
 export function reset() {
   gen++;
+  pictured = false;
   frameQ.length = 0;
   releaseAll();
   monitors = []; curMonitor = 0;
@@ -491,7 +495,7 @@ async function drawFrame(p, g) {
     ctx.drawImage(bmp, f.rects[i].x, f.rects[i].y);
     bmp.close();
   }
-  if (fine) fineEl.hidden = !fineTiles.size; else stats.frames++;
+  if (fine) fineEl.hidden = !fineTiles.size; else { stats.frames++; firstPicture(); }
   send({ t: 'ack', seq: f.seq });   // the host keeps at most 2 unacked frames in flight
 }
 
@@ -528,23 +532,39 @@ function resizeCanvas(w, h) {
 }
 
 // ---------------------------------------------------------------- view (zoom / pan)
-const app = $('app'), sheet = $('sheet');
+const app = $('app'), sheet = $('sheet'), pad = $('pad');
+const TOOLS_W = 68;                    // the tools beside the picture on a sideways phone (style.css .wide)
 /** Keep the session inside what is really visible (a browser's on-screen keyboard covers the page without
- *  resizing it) and pick the toolbar's shape for that size: style.css .side, .short, .strip. */
+ *  resizing it) and pick where the tools go for that size: style.css .desk, .up, .wide, .float, .strip. */
 function fit() {
   const vv = window.visualViewport;
   if (vv && vv.scale < 1.01) { app.style.top = vv.offsetTop + 'px'; app.style.height = vv.height + 'px'; }
-  const w = app.clientWidth, h = app.clientHeight, short = h < 500;
-  app.classList.toggle('short', short);
-  app.classList.toggle('side', w >= 900 || (short && w >= 600));
-  app.classList.toggle('strip', (short || w < 600) && !sheet.hidden && !$('p-keys').hidden);   // else the keys would hide the picture
+  const w = app.clientWidth, h = app.clientHeight, up = w < 600, wide = !up && h < 500 && coarse();
+  const beside = w - (stretch ? w : h * streamW / streamH) >= TOOLS_W;    // they take nothing from the picture there
+  const set = { up, wide, desk: !up && !wide, float: wide ? !beside : !up && hooks.full(), strip: (up || wide) && !sheet.hidden && !$('p-keys').hidden };
+  const desk = app.classList.contains('desk');
+  for (const k in set) app.classList.toggle(k, set[k]);
+  if (!set.float) app.classList.remove('open');
   watchKeyboard(w, h);
+  if (desk !== set.desk) hooks.renderTools();           // a tablet's keyboard changes the height only
+}
+/** by finger the picture goes to the top of an upright phone: what is free below it is the trackpad */
+const onTop = () => app.classList.contains('up') && inputMode === 'trackpad' && coarse() && !isViewOnly();
+function showPad() {
+  const end = base.box.y + base.h, free = base.sh - end;
+  pad.hidden = !(onTop() && view.z <= 1.02 && free >= 110);
+  pad.style.top = end + 16 + 'px';
+  app.style.setProperty('--over', app.classList.contains('up') ? 44 + 12 + (pad.hidden ? 0 : end) + 'px' : app.classList.contains('desk') && !app.classList.contains('float') ? '56px' : '12px');
 }
 // Android's Back and the keyboard's own hide button close the on-screen keyboard but leave the focus in our field, so
 // it would still count as open: the height that comes back says it is closed.
 const room = { w: 0, h: 0, low: 0 };   // at this width: the most height seen, and the least while the keyboard has the focus
 function watchKeyboard(w, h) {
-  if (w !== room.w || !kbdFocused()) { room.w = w; room.h = h; room.low = h; }   // without the keyboard this is all there is: another app may share the screen
+  if (w !== room.w || !kbdFocused()) {                   // without the keyboard this is all there is: another app may share the screen
+    const other = w !== room.w;
+    room.w = w; room.h = h; room.low = h;
+    if (other) hooks.renderTools();                      // another width has room for other tools
+  }
   room.h = Math.max(room.h, h);
   if (h > room.low + 100 && h > room.h - 40) kbd.blur();
   else room.low = Math.min(room.low, h);
@@ -576,10 +596,11 @@ function guessCorners() {
   const x = left(wide ? b : a, innerWidth), y = left(wide ? a : b, innerHeight);
   return [x, y, x, y];
 }
-/** [hard, soft] of safeBox for a stage of this height. */
+/** [hard, soft] of safeBox for a stage of this height. The bars around it, the keyboard and the key strip keep it clear of an edge already. */
 function insets(sh) {
-  const c = globalThis.getComputedStyle?.(stage), below = globalThis.innerHeight - sh - (app.offsetTop || 0) || 0;   // keyboard or key strip
-  const cut = (a) => [a[0], a[1], a[2], Math.max(0, a[3] - Math.max(0, below))];
+  const c = globalThis.getComputedStyle?.(stage), x = stage.offsetLeft || 0, y = stage.offsetTop || 0;
+  const off = [x, y, app.clientWidth - x - stage.clientWidth || 0, globalThis.innerHeight - sh - y - (app.offsetTop || 0) || 0];
+  const cut = (a) => a.map((v, i) => Math.max(0, v - Math.max(0, off[i])));
   const soft = cut(cornersOf?.() || guessCorners());
   corner = Math.round(Math.max(...soft) * 0.3);
   app.style.setProperty?.('--corner', corner + 'px');
@@ -612,6 +633,7 @@ export function layout() {
   if (overflows() && ((tall > sh && sh < old.sh) || (inputMode === 'trackpad' && (sw !== old.sw || sh !== old.sh)))) Object.assign(view, follow(view, base, cursor));
   clampView();
   applyView();
+  showPad();
   askFit();
   askMatch();
 }
@@ -620,8 +642,7 @@ function clampView() {
   const dw = base.w * view.z, dh = base.h * view.z;
   const { x, y, w, h } = base.box;                       // zoomed in, each edge of the picture can still be moved out from under a round corner
   view.ox = dw <= w + 0.5 ? clamp((base.sw - dw) / 2, x, Math.max(x, x + w - dw)) : clamp(view.ox, x + w - dw, x);
-  // by finger the picture goes to the top: what is free below it is the trackpad
-  view.oy = dh <= h + 0.5 ? (coarse() ? y : clamp((base.sh - dh) / 2, y, Math.max(y, y + h - dh))) : clamp(view.oy, y + h - dh, y);
+  view.oy = dh <= h + 0.5 ? (onTop() ? y : clamp((base.sh - dh) / 2, y, Math.max(y, y + h - dh))) : clamp(view.oy, y + h - dh, y);
   if (view.z === 1) { const d = dpr(); view.ox = Math.round(view.ox * d) / d; view.oy = Math.round(view.oy * d) / d; }   // between two pixels it blurs
 }
 function applyView() { wrap.style.transform = 'translate(' + view.ox + 'px,' + view.oy + 'px) scale(' + view.z + ')'; placePointer(); }
@@ -635,10 +656,13 @@ function zoomAt(cx, cy, factor) {
   view.z = nz;
   clampView();
   applyView();
+  showPad();
   askFit();
 }
 function panBy(dx, dy) { view.ox += dx; view.oy += dy; clampView(); applyView(); }
-export function resetView() { view.z = 1; clampView(); applyView(); askFit(); }
+export function resetView() { view.z = 1; clampView(); applyView(); showPad(); askFit(); }
+export const isUpright = () => app.classList.contains('up');
+export const isDesk = () => app.classList.contains('desk');
 export const zoomPercent = () => Math.round(view.z * 100);
 
 function toNorm(cx, cy) {
@@ -846,6 +870,15 @@ let lastTouchAt = 0;
 let longHeld = false;
 
 function setLongHeld(on) { if (on !== longHeld) { longHeld = on; hooks.renderTools(); } }
+/** A ring where a finger's click went: glass gives no click of its own. */
+function ring(p, right) {
+  if (isViewOnly()) return;
+  const r = canvas.getBoundingClientRect(), s = stage.getBoundingClientRect(), n = el('i', { class: 'touch' + (right ? ' right' : '') });
+  if (!n.animate) return;
+  n.style.left = r.left - s.left + p.x * r.width + 'px'; n.style.top = r.top - s.top + p.y * r.height + 'px';
+  stage.appendChild(n);
+  n.animate(still() ? [{ opacity: 0.9 }, { opacity: 0 }] : [{ opacity: 0.9, transform: 'scale(.3)' }, { opacity: 0, transform: 'none' }], { duration: 320, easing: 'cubic-bezier(.23,1,.32,1)' }).onfinish = () => n.remove();
+}
 function clearGestureTimers() { if (g) clearTimeout(g.lp); setLongHeld(false); }
 // Trackpad: a tap presses at once and lets go only when no finger comes back at once: one that does, and moves, drags with the
 // button still down. A click followed by a press would be a double-click, which enlarges the window that was to be moved.
@@ -1015,13 +1048,16 @@ function onTouchEnd(e) {
       // the second tap of a double-click lands where the first did: Windows wants both within a few pixels
       const at = cur.second && !right ? lastTap : { x: cur.sx, y: cur.sy };
       const p = touch ? toNorm(at.x, at.y) : { x: cursor.x, y: cursor.y };
+      ring(p, right);
       if (right) rightClick(p); else if (touch || cur.second) clickAt(0, p.x, p.y, twice ? 2 : 1, !cur.second); else tapAt(p.x, p.y);
       lastTap = cur.second || right ? { t: 0, x: 0, y: 0 } : { t: e.timeStamp, x: cur.sx, y: cur.sy };
     }
     g = remaining ? { kind: 'ignore' } : null;
   } else if (g.kind === 'two') {
     if (e.type === 'touchend' && !g.moved && !drawing && e.timeStamp - g.t0 < TAP_MAX_MS && (inputMode === 'trackpad' || onPicture(g.lmx, g.lmy))) {
-      rightClick(inputMode === 'trackpad' ? { x: cursor.x, y: cursor.y } : toNorm(g.lmx, g.lmy));
+      const p = inputMode === 'trackpad' ? { x: cursor.x, y: cursor.y } : toNorm(g.lmx, g.lmy);
+      ring(p, true);
+      rightClick(p);
     }
     g = remaining ? { kind: 'ignore' } : null;
   } else if (g.kind === 'three') {
@@ -1097,7 +1133,7 @@ window.addEventListener('mousemove', (e) => {
 let pressedAt = null;
 stage.addEventListener('mousedown', (e) => {
   if (recentTouch()) return;
-  stage.focus({ preventScroll: true });
+  if (kbdFocused()) e.preventDefault(); else stage.focus({ preventScroll: true });      // the text field stays open while one clicks where to write
   if (!inCanvas(e)) return;
   e.preventDefault();
   let p = toNorm(e.clientX, e.clientY);
@@ -1151,6 +1187,7 @@ stage.addEventListener('keydown', (e) => {
     if (!e.repeat) { clearTimeout(pasteTimer); pasteTimer = setTimeout(() => paste(null), 120); }
     return;
   }
+  if (isViewOnly() && e.key === 'Tab') return;            // nothing is sent: Tab goes to the tools
   e.preventDefault();
   if (isViewOnly()) return;
   if (chord && (k === 'c' || k === 'x') && !e.repeat) hooks.copied();
@@ -1171,7 +1208,7 @@ async function paste(data) {
   for (const m of ['Control', 'Meta']) if (heldKeys.has(m)) sendInput({ t: 'kd', k: m });   // still held here
 }
 document.addEventListener('paste', (e) => {
-  if (!pasteTimer || document.activeElement !== stage) return;
+  if (!pasteTimer || (document.activeElement !== stage && !kbdFocused())) return;
   e.preventDefault();
   paste(e.clipboardData);
 });
@@ -1248,19 +1285,21 @@ const KBD_KEYS = {
 };
 kbd.addEventListener('keydown', (e) => {
   if (composing || e.isComposing || e.keyCode === 229) return;
-  const k = KBD_KEYS[e.key];
-  if (k) { e.preventDefault(); pressKey(k); return; }
+  if (e.key.length === 1 && e.getModifierState?.('AltGraph')) return;         // "@" or "é" with AltGr is text
+  const held = [['Control', e.ctrlKey], ['Alt', e.altKey], ['Shift', e.shiftKey], ['Meta', e.metaKey]].filter((m) => m[1]).map((m) => m[0]);
+  const k = KBD_KEYS[e.key] || (/^F\d+$/.test(e.key) ? norm(e.key) : '');    // F5 is meant for the other device, not for this page
+  if (k) { e.preventDefault(); if (held.length) combo(held.concat([k])); else pressKey(k); return; }
+  if (norm(e.key) === 'v' && /^(Control|Meta)$/.test(held.join())) {        // as on the picture: the clipboard comes with "paste"
+    if (!e.repeat) { clearTimeout(pasteTimer); pasteTimer = setTimeout(() => paste(null), 120); }
+    return;
+  }
   if ((e.ctrlKey || e.altKey || e.metaKey) && e.key.length === 1) {
     e.preventDefault();
-    const list = [];
-    if (e.ctrlKey) list.push('Control');
-    if (e.altKey) list.push('Alt');
-    if (e.metaKey) list.push('Meta');
-    combo(list.concat([norm(e.key)]));
+    combo(held.concat([norm(e.key)]));
   }
 });
-kbd.addEventListener('blur', () => { composing = false; hooks.renderTools(); });
-kbd.addEventListener('focus', () => hooks.renderTools());
+kbd.addEventListener('blur', () => { composing = false; hooks.keyboard(false); hooks.renderTools(); });
+kbd.addEventListener('focus', () => { hooks.keyboard(true); hooks.renderTools(); });
 
 // ---------------------------------------------------------------- quality / monitors
 /** A list to pick one from; the current one is marked. items: [key, label, description]. */
@@ -1327,12 +1366,12 @@ function repeatBtn(label, key) {
   return b;
 }
 function keyBtn(label, key, when = () => true) {
-  const b = el('button', { type: 'button', class: 'btn small', text: label });
+  const b = el('button', { type: 'button', class: 'btn', text: label });
   b.addEventListener('click', () => { if (when()) pressKey(key); });
   return b;
 }
 function comboBtn(label, keys) {
-  const b = el('button', { type: 'button', class: 'btn small', text: label });
+  const b = el('button', { type: 'button', class: 'btn', text: label });
   b.addEventListener('click', () => {
     clearMods();
     combo(keys);
@@ -1340,7 +1379,7 @@ function comboBtn(label, keys) {
   return b;
 }
 function actionBtn(label, a) {
-  const b = el('button', { type: 'button', class: 'btn small', text: label });
+  const b = el('button', { type: 'button', class: 'btn', text: label });
   b.addEventListener('click', () => sendInput({ t: 'action', a }));
   return b;
 }
@@ -1357,7 +1396,7 @@ export function buildKeys() {
   for (const [l, k] of [['Bksp', 'Backspace'], ['←', 'ArrowLeft'], ['→', 'ArrowRight']]) pr.appendChild(repeatBtn(l, k));
   const modRow = $('modRow');
   for (const [label, key] of [['Ctrl', 'Control'], ['Alt', 'Alt'], ['Shift', 'Shift'], ['Win', 'Meta']]) {
-    const b = el('button', { type: 'button', class: 'btn small', 'aria-pressed': 'false', text: label });
+    const b = el('button', { type: 'button', class: 'btn', 'aria-pressed': 'false', text: label });
     b.addEventListener('click', () => { if (!mods.delete(key)) mods.add(key); renderMods(); });
     modButtons[key] = b;
     modRow.appendChild(b);

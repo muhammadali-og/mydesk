@@ -27,7 +27,7 @@ import (
 
 // waitingHTML is shown until the service answers.
 const waitingHTML = `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="1;url=/"><title>MyDesk</title>` +
-	`<body style="background:#03091b;color:#c9d1e6;font:16px 'Segoe UI',sans-serif;display:grid;place-content:center;height:100vh;margin:0">Connecting to the MyDesk service…`
+	waitStyle + `<body style="font:16px 'Segoe UI',sans-serif;display:grid;place-content:center;height:100vh;margin:0">Connecting to the MyDesk service…`
 
 // serviceUI reads the helper's address and token from the file it publishes.
 func serviceUI() (addr, token string, err error) {

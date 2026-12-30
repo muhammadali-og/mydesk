@@ -12,7 +12,6 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.Point
 import android.graphics.Rect
 import android.media.AudioManager
@@ -53,6 +52,8 @@ import kotlin.math.ceil
 
 class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
+    private var night = false // a session is on the screen, or Settings say so: dark whatever the phone's theme
+    private var day = false   // Settings say light
     private var chooserCb: ValueCallback<Array<Uri>>? = null
     private var pushPending = false
     private var rendererGone = false
@@ -117,10 +118,10 @@ class MainActivity : AppCompatActivity() {
         volumeControlStream = AudioManager.STREAM_MUSIC // the volume keys set the sound of the remote device, also while it is silent
         val root = FrameLayout(this)
         web = WebView(this)
-        web.setBackgroundColor(PAGE_BG)
         web.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> readCorners() }
         root.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
+        paintAround()
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             v.setPadding(b.left, b.top, b.right, b.bottom)
@@ -283,6 +284,7 @@ class MainActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         web.settings.textZoom = (newConfig.fontScale * 100).toInt() // a WebView reads it only when it is made
+        paintAround() // the theme can change while the app runs
         web.post { readCorners() } // another display of a foldable, or the other half of the screen, in the same size
     }
 
@@ -564,7 +566,9 @@ class MainActivity : AppCompatActivity() {
                 "clearHistory" -> { host.clearHistory(); AppCore.fire("changed"); ok() }
                 "setImmersive" -> {
                     val on = a.optBoolean("on")
-                    runOnUiThread { applyImmersive(on) }
+                    val dark = a.optBoolean("night")
+                    val light = a.optBoolean("day")
+                    runOnUiThread { night = dark; day = light; paintAround(); applyImmersive(on) }
                     ok()
                 }
                 "setSession" -> {
@@ -606,15 +610,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** What is seen around the page (behind the system bars, beside the camera, before the page is there) has its colour. */
+    private fun paintAround() {
+        val dark = night || !day && resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val color = ContextCompat.getColor(this, if (dark) R.color.page_dark else R.color.page_light)
+        web.setBackgroundColor(color)
+        window.decorView.setBackgroundColor(color)
+        @Suppress("DEPRECATION") // Android 15 draws the page behind the bars; before that they have a colour of their own
+        run { window.statusBarColor = color; window.navigationBarColor = color }
+        WindowCompat.getInsetsController(window, window.decorView).run {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+
     private fun applyImmersive(on: Boolean) {
         val c = WindowCompat.getInsetsController(window, window.decorView)
         if (on) {
             c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             c.hide(WindowInsetsCompat.Type.systemBars())
         } else c.show(WindowInsetsCompat.Type.systemBars())
-        val bg = if (on) Color.BLACK else PAGE_BG // beside the cutout, as around the picture
-        web.setBackgroundColor(bg)
-        (web.parent as? ViewGroup)?.setBackgroundColor(bg)
     }
 
     private fun setHosting(on: Boolean) {
@@ -633,7 +648,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val PAGE_BG = 0xFF03091B.toInt() // page_bg
         const val EXTRA_RESUME_CAPTURE = "resume_capture"
         const val EXTRA_RESUME_TOKEN = "resume_token"
     }

@@ -13,6 +13,8 @@ import androidx.core.app.ServiceCompat
  * Only ever started with startService: after startForegroundService a session that ends at once would crash the app.
  */
 class ViewService : Service() {
+    private val since = System.currentTimeMillis()
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -20,6 +22,8 @@ class ViewService : Service() {
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Connected to " + intent?.getStringExtra(EXTRA_NAME).orEmpty().ifBlank { "a device" })
             .setContentText("Tap to return.")
+            .setColor(AppCore.SUN)
+            .setUsesChronometer(true).setWhen(since)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(AppCore.openApp())

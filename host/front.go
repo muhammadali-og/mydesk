@@ -21,6 +21,7 @@ type frontSession struct {
 	Name    string `json:"name"`
 	Control bool   `json:"control"` // false: it only watches
 	Admin   bool   `json:"admin"`   // it may also answer Windows' own prompts
+	Since   int64  `json:"since,omitempty"` // unix seconds
 }
 
 // frontState is one line of the stream: sent at the start and on each change.
@@ -41,7 +42,7 @@ func (s *server) frontState() frontState {
 	sort.Slice(list, func(i, j int) bool { return list[i].since.Before(list[j].since) })
 	for _, ss := range list {
 		p := ss.permissions()
-		st.Sessions = append(st.Sessions, frontSession{Sid: ss.sid, Name: ss.info.Name, Control: p.Input, Admin: p.Admin})
+		st.Sessions = append(st.Sessions, frontSession{Sid: ss.sid, Name: ss.info.Name, Control: p.Input, Admin: p.Admin, Since: ss.since.Unix()})
 	}
 	return st
 }

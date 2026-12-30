@@ -430,9 +430,10 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
 // the viewer's touch gestures, on a stand-in page: what each one sends to the remote device
 {
   const node = () => {
-    const l = {};
+    const l = {}, cls = new Set();
+    const classList = { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c), toggle: (c, on = !cls.has(c)) => { if (on) cls.add(c); else cls.delete(c); } };
     return {
-      l, children: [], style: {}, classList: { toggle() {} }, dataset: {}, hidden: false, clientWidth: 1000, clientHeight: 600,
+      l, children: [], style: { setProperty() {} }, classList, remove() {}, animate: () => ({}), dataset: {}, hidden: false, clientWidth: 1000, clientHeight: 600,
       addEventListener: (t, f) => { (l[t] ||= []).push(f); }, setAttribute() {}, appendChild() {}, focus() {}, blur() {}, play: async () => {},
       getContext: () => ({ fillRect() {}, clearRect() {}, drawImage() {} }), getBoundingClientRect: () => ({ left: 0, top: 0, right: 1000, bottom: 600, width: 1000, height: 600 }),
     };
@@ -562,9 +563,14 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   // a Ctrl+V typed on the soft keyboard brings this device's clipboard along; no key when that failed
   let ready;
   v.setHooks({ beforePaste: async () => ready });
-  const ctrlV = async () => { for (const f of nodes.kbd.l.keydown) f({ key: 'v', ctrlKey: true, preventDefault() {} }); await new Promise((r) => setImmediate(r)); return said(); };
+  const ctrlV = async () => { for (const f of nodes.kbd.l.keydown) f({ key: 'v', ctrlKey: true, preventDefault() {} }); await new Promise((r) => setTimeout(r, 160)); return said(); };
   assert.equal(await ctrlV(), 'combo');
   ready = false; assert.equal(await ctrlV(), '');
+  // keys with a held modifier and F keys go to the other device, AltGr characters are text
+  let kept = 0; sent = [];
+  const kbdKey = (o) => { for (const f of nodes.kbd.l.keydown) f({ preventDefault() { kept++; }, getModifierState: () => !!o.altGr, ...o }); };
+  kbdKey({ key: 'ArrowRight', shiftKey: true }); kbdKey({ key: 'F5' }); kbdKey({ key: 'é', ctrlKey: true, altKey: true, altGr: true });
+  assert.equal(kept, 2); assert.deepEqual(sent[0], { t: 'combo', k: ['Shift', 'ArrowRight'] }); assert.ok(sent.slice(1).every((m) => (m.k || '').includes('F5')) && sent.length > 1); sent = [];
 
   // Android's Back closes the keyboard but not our field's focus: the height says so
   let blurred = 0;
@@ -648,15 +654,15 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   // the pointer is as large as in the picture, never tiny; while Windows draws it into the picture there is no second one
   const arrow = nodes.wrap.kids.find((n) => n.className === 'remote-pointer');
   globalThis.Image ||= class {};
-  const place = (w, h, m) => { nodes.stage.clientWidth = w; nodes.stage.clientHeight = h; v.handleHello(m); v.layout(); };
+  const place = (w, h, m) => { nodes.stage.clientWidth = nodes.app.clientWidth = w; nodes.stage.clientHeight = nodes.app.clientHeight = h; v.handleHello(m); v.layout(); };
   place(960, 540, { ...hello, w: 1920, h: 1080, monitors: [{ i: 0, w: 1920, h: 1080 }] });
   v.handleCursor({ id: 5, png: 'x', hx: 4, hy: 2 }); v.handleCursorPos({ x: 0.5, y: 0.5 });
   assert.equal(arrow.style.transform, 'translate(478px,269px) scale(0.5)');
   place(192, 400, { ...hello, w: 1920, h: 1080, monitors: [{ i: 0, w: 1920, h: 1080 }] });
   assert.match(arrow.style.transform, /scale\(0\.4\)$/);
   assert.equal(nodes.wrap.style.transform, 'translate(0px,146px) scale(1)');
-  globalThis.matchMedia = (q) => ({ matches: q === '(pointer: coarse)' }); v.layout();   // held in the hand: the picture on top, the trackpad below
-  assert.equal(nodes.wrap.style.transform, 'translate(0px,0px) scale(1)'); delete globalThis.matchMedia;
+  globalThis.matchMedia = (q) => ({ matches: q === '(pointer: coarse)' }); v.setMode('trackpad');   // held in the hand: the picture on top, the trackpad below
+  assert.equal(nodes.wrap.style.transform, 'translate(0px,0px) scale(1)'); v.setMode('touch'); delete globalThis.matchMedia;
   v.handleCursor({ id: 5, drawn: true }); assert.equal(arrow.hidden, true); assert.equal(nodes.wrap.style.cursor, 'none');
   v.handleCursor({ id: 5 }); assert.equal(arrow.hidden, false); assert.match(nodes.wrap.style.cursor, /^url/);
   sent = [];
@@ -830,6 +836,24 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   full = true;
   await assert.rejects(b.saveFile(new Blob([data]), 'a.bin'), /disk full/);
   assert.equal(log.at(-1), 'saveDrop');
+}
+
+// Settings, Look: kept, forgotten again, set before the first picture, and nothing breaks without storage
+{
+  const { runInNewContext } = await import('node:vm'), code = (await import('node:fs')).readFileSync(new URL('look.js', import.meta.url), 'utf8');
+  const start = (store) => {
+    const root = { dataset: {} }, metas = [{ media: '(prefers-color-scheme: light)' }, { media: '(prefers-color-scheme: dark)' }], window = {};
+    const localStorage = { getItem: (k) => { if (!store) throw new Error('blocked'); return store[k] ?? null; }, setItem: (k, v) => { if (!store) throw new Error('blocked'); store[k] = v; }, removeItem: (k) => { delete store[k]; } };
+    runInNewContext(code, { window, localStorage, document: { documentElement: root, querySelectorAll: () => metas } });
+    return { look: window.mydeskLook, root, bars: () => metas.map((m) => m.media) };
+  };
+  const store = {}, a = start(store);
+  assert.deepEqual([a.look.get(), a.root.dataset.look], ['auto', undefined]);
+  a.look.set('night'); assert.deepEqual([a.look.get(), a.root.dataset.look, ...a.bars()], ['night', 'night', 'not all', 'all']);
+  assert.equal(start(store).root.dataset.look, 'night');
+  a.look.set('auto'); assert.deepEqual([store['mydesk.look'], a.root.dataset.look, a.bars()[0]], [undefined, undefined, '(prefers-color-scheme: light)']);
+  assert.equal(start({ 'mydesk.look': 'purple' }).look.get(), 'auto');
+  const b = start(null); b.look.set('day'); assert.equal(b.root.dataset.look, 'day');
 }
 
 console.log('ui.test.mjs: all passed');

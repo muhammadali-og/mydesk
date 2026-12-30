@@ -104,7 +104,7 @@ export function normTrustDays(v) {
   return TRUST_DAYS.includes(n) ? n : 0;
 }
 export const TRUST_ALWAYS_WARNING =
-  'Anyone with that device can then connect and control this computer without asking, until you remove it in Settings → Trusted devices.';
+  'Anyone with that device can then connect and control this computer without asking, until you remove it in Settings, under Who can get in.';
 
 export const TRUST_OFF_HINT = 'Trusted devices are off (Settings)';
 
@@ -300,6 +300,7 @@ export function desktopBridge(fetchFn) {
     setUpdateCheck: (on) => api('POST', '/update/auto', { on: !!on }),
     // only in the app's window: its frame and the taskbar go too, which a page can't do there
     setFullscreen: globalThis.location?.hostname === 'wails.localhost' ? (on) => api('POST', '/window/fullscreen', { on: !!on }) : null,
+    setFrame: globalThis.location?.hostname === 'wails.localhost' ? (look) => api('POST', '/window/look', { look }) : null,   // its title bar
     exitApp: globalThis.location?.hostname === 'wails.localhost' ? () => api('POST', '/window/exit', {}) : null,
     wake: (mac) => api('POST', '/wake', { mac }),
     clip: clipBridge(api, f),
@@ -365,7 +366,7 @@ export function androidBridge(native) {
     wake: (mac) => call('wake', { mac }),
     pickFolder: () => call('pickFolder', {}),
     removeFolder: (name) => call('removeFolder', { name }),
-    setImmersive: (on) => call('setImmersive', { on: !!on }),
+    setImmersive: (on, look) => call('setImmersive', { on: !!on, night: look === 'night', day: look === 'day' }),   // night: a session is always dark, also around the page
     /** How far the round corners of the phone's screen reach into the page: [left, top, right, bottom] in px. */
     corners() {
       try { const c = JSON.parse(native.corners()); if (Array.isArray(c) && c.length === 4 && c.every(Number.isFinite)) return c; } catch { /* an older app */ }
