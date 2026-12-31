@@ -378,7 +378,7 @@ class TrustProtocolTest {
         val h = Harness()
         val k = TestDeviceKey()
         h.host.trust.grant(DeviceIdentity(k.spki, Mdp.deriveId(k.spki)), "Ali's phone", Perm.FULL, 30, "interactive")
-        val c1 = h.connect("whatever")
+        val c1 = h.connect("Ali's phone")
         val ok1 = c1.auth(c1.proof(k, device()))
         val ticket = ok1.getString("resume")
         assertTrue(c1.auth.getBoolean("resume"))

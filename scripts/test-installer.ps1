@@ -7,9 +7,9 @@ if (-not $setup) { throw 'no installer was built' }
 $user = "$env:LOCALAPPDATA\Programs\MyDesk"; $all = "$env:ProgramFiles\MyDesk"
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 function Check([bool]$ok, [string]$what) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
-function Setup([string]$file) {
+function Setup([string]$file, [int]$ends = 0) {
   $p = Start-Process $file '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$env:RUNNER_TEMP\setup.log" -PassThru -Wait
-  if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 60; throw "$file ended with $($p.ExitCode)" }
+  if ($p.ExitCode -ne $ends) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 60; throw "$file ended with $($p.ExitCode)" }
 }
 function Remove([string]$dir) {
   Start-Process "$dir\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
@@ -49,7 +49,7 @@ $old = "$env:RUNNER_TEMP\MyDesk-Setup-4.0.0.exe"
 Invoke-WebRequest https://github.com/muhammadali-og/mydesk/releases/download/v4.0.0/MyDesk-Setup-4.0.0.exe -OutFile $old
 $p = Start-Process $old '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=autostart,firewall,service' -PassThru -Wait
 Check ($p.ExitCode -eq 0 -and (Service).State -eq 'Running' -and (Test-Path "$all\unins000.exe")) '4.0.0 is installed'
-Setup $setup
+Setup $setup 1                                   # it hands over to an installer for all users and ends
 $new = (Get-Item $setup).VersionInfo.ProductVersion.Trim()
 Check (-not (Test-Path "$user\mydesk.exe")) 'the update does not install a second MyDesk'
 Check ((Get-Item "$all\mydesk.exe").VersionInfo.ProductVersion -like "$($new.Split('.')[0..2] -join '.')*") "Program Files has $new"

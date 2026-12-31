@@ -18,8 +18,8 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 DisableReadyMemo=yes
-; For this user only, so Windows doesn't ask for an administrator. An older MyDesk that an administrator
-; installed is updated where it is (UsePreviousPrivileges, on by default); /ALLUSERS does the same by hand.
+; For this user only, so Windows doesn't ask for an administrator. A MyDesk that an administrator installed
+; (all before 4.1) is updated where it is, see InitializeSetup.
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline
 UsedUserAreasWarning=no
@@ -96,11 +96,33 @@ begin
   Result := not UpdatesOlder;
 end;
 
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{5B7C1E52-9A63-4F0D-8C2A-7D3E4A1B6F90}_is1';
+
+// MyDesk is in Program Files: start again as an installer for all users, or there would be two of them.
+// UsePreviousPrivileges does this only together with a question at every new install.
+procedure InstallForAll();
+var
+  I, Code: Integer;
+  P, Params: String;
+begin
+  Params := '/ALLUSERS';
+  for I := 1 to ParamCount do
+  begin
+    P := Uppercase(ParamStr(I));
+    if (P = '/SILENT') or (P = '/VERYSILENT') or (P = '/SUPPRESSMSGBOXES') or (P = '/NORESTART') or (Pos('/LOG', P) = 1) then
+      Params := Params + ' "' + ParamStr(I) + '"';
+  end;
+  Exec(ExpandConstant('{srcexe}'), Params, '', SW_SHOW, ewWaitUntilTerminated, Code);   // it asks Windows for the administrator itself
+end;
+
 function InitializeSetup(): Boolean;
 begin
   ServiceExisted := ServiceKeyExists();
-  UpdatesOlder := RegKeyExists(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{5B7C1E52-9A63-4F0D-8C2A-7D3E4A1B6F90}_is1');
-  Result := True;
+  UpdatesOlder := RegKeyExists(HKA, UninstallKey);
+  Result := IsAdminInstallMode or not RegKeyExists(HKLM, UninstallKey);
+  if not Result then
+    InstallForAll();
 end;
 
 // Stop the service and the app so the exe can be replaced (upgrade / reinstall).
