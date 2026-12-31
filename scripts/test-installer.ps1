@@ -59,3 +59,4 @@ Check ((Service).State -eq 'Running' -and (Service).StartMode -eq 'Auto') 'its s
 Remove $all
 Check (-not (Service)) 'and goes with it'
 Write-Host 'installer: all passed'
+exit 0                                           # netsh leaves 1 when there is no rule, as there should be
