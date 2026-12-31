@@ -3,7 +3,7 @@ name: Service test
 
 on:
   push:
-    paths: ['host/service*.go', 'host/admin*.go', 'host/input*.go', 'host/mouse*.go', 'installer/**', 'scripts/test-*.ps1', '.github/workflows/service.yml']
+    paths: ['host/service*.go', 'host/front*.go', 'host/auth.go', 'host/admin*.go', 'host/input*.go', 'host/mouse*.go', 'installer/**', 'scripts/test-*.ps1', '.github/workflows/service.yml']
     branches-ignore: ['main']
 
 permissions:
