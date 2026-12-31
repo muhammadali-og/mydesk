@@ -115,7 +115,8 @@ begin
     else if Pos('/LOG', P) = 1 then   // a file of its own: this one is still in use
       Params := Params + ' /LOG';
   end;
-  Exec(ExpandConstant('{srcexe}'), Params, '', SW_SHOW, ewWaitUntilTerminated, Code);   // it asks Windows for the administrator itself
+  // Exec and CopyFile refuse the installer's own file, so Windows' start command does it. It asks for the administrator itself.
+  Exec(ExpandConstant('{cmd}'), '/c start "" /wait "' + ExpandConstant('{srcexe}') + '" ' + Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
   Log(Format('the installer for all users ended with %d', [Code]));
 end;
 
