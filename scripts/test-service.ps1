@@ -88,16 +88,21 @@ foreach ($how in 'the Task Manager', 'the taskbar', 'a crash') {
   Start-Process $exe '--minimized' | Out-Null
   $id = Front
   if ($how -eq 'the taskbar') {
+    Start-Process $exe | Out-Null                # opened by a person: started hidden it has no window yet
     $h = [IntPtr]::Zero; [uint32]$owner = 0
     $seen = @()
-    do {
-      $h = [U]::FindWindowEx([IntPtr]::Zero, $h, 'wailsWindow', [NullString]::Value); [void][U]::GetWindowThreadProcessId($h, [ref]$owner); $seen += "$h of $owner"
-    } while ($h -ne [IntPtr]::Zero -and $owner -ne $id)
+    for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) {
+      Start-Sleep -Milliseconds 500
+      do {
+        $h = [U]::FindWindowEx([IntPtr]::Zero, $h, 'wailsWindow', [NullString]::Value); [void][U]::GetWindowThreadProcessId($h, [ref]$owner); $seen += "$h of $owner"
+      } while ($h -ne [IntPtr]::Zero -and $owner -ne $id)
+    }
     if ($h -eq [IntPtr]::Zero) {
       Get-CimInstance Win32_Process -Filter "Name='mydesk.exe'" | Format-Table ProcessId, ParentProcessId, SessionId, CommandLine -AutoSize | Out-String -Width 200 | Out-Host
       Get-Content "$env:APPDATA\MyDesk\mydesk.log" -Tail 25 -ErrorAction SilentlyContinue | Out-Host
       throw "the window of $id was not found from session $((Get-Process -Id $PID).SessionId): $seen"
     }
+    Start-Sleep 5                                # its page is loaded
     [void][U]::EndTask($h, $false, $true)
   } elseif ($how -eq 'the Task Manager') { taskkill /F /PID $id | Out-Host }
   else { Stop-Process -Id $id -Force; Start-Sleep 8; Expect 'a window that failed does not stop it' Running Auto; continue }     # exit code -1, as when WebView2 fails

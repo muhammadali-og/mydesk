@@ -110,10 +110,13 @@ begin
   for I := 1 to ParamCount do
   begin
     P := Uppercase(ParamStr(I));
-    if (P = '/SILENT') or (P = '/VERYSILENT') or (P = '/SUPPRESSMSGBOXES') or (P = '/NORESTART') or (Pos('/LOG', P) = 1) then
-      Params := Params + ' "' + ParamStr(I) + '"';
+    if (P = '/SILENT') or (P = '/VERYSILENT') or (P = '/SUPPRESSMSGBOXES') or (P = '/NORESTART') then
+      Params := Params + ' ' + P
+    else if Pos('/LOG', P) = 1 then   // a file of its own: this one is still in use
+      Params := Params + ' /LOG';
   end;
   Exec(ExpandConstant('{srcexe}'), Params, '', SW_SHOW, ewWaitUntilTerminated, Code);   // it asks Windows for the administrator itself
+  Log(Format('the installer for all users ended with %d', [Code]));
 end;
 
 function InitializeSetup(): Boolean;

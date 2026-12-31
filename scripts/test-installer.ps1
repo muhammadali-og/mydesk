@@ -50,6 +50,8 @@ Invoke-WebRequest https://github.com/muhammadali-og/mydesk/releases/download/v4.
 $p = Start-Process $old '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=autostart,firewall,service' -PassThru -Wait
 Check ($p.ExitCode -eq 0 -and (Service).State -eq 'Running' -and (Test-Path "$all\unins000.exe")) '4.0.0 is installed'
 Setup $setup 1                                   # it hands over to an installer for all users and ends
+Select-String 'for all users ended' "$env:RUNNER_TEMP\setup.log" | Out-Host
+Get-ChildItem "$env:TEMP\Setup Log*.txt" | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 40 | Out-Host
 $new = (Get-Item $setup).VersionInfo.ProductVersion.Trim()
 Check (-not (Test-Path "$user\mydesk.exe")) 'the update does not install a second MyDesk'
 Check ((Get-Item "$all\mydesk.exe").VersionInfo.ProductVersion -like "$($new.Split('.')[0..2] -join '.')*") "Program Files has $new"
