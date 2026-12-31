@@ -726,9 +726,10 @@ details:not(.fold) > summary { min-height: 44px; padding: 10px 0; font-weight: 6
 .panel .row > .btn { flex: 1 1 auto; min-width: 48px; }
 .ease { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px; background: var(--sunk); border-radius: var(--r); }
 .choices { display: flex; flex-direction: column; gap: 4px; }
+.card > .choices { padding: 12px 0; }
 .choice { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px; background: transparent; border: 0; border-radius: var(--r); text-align: left; font-weight: 600; cursor: pointer; touch-action: manipulation; }
 .choice small { display: block; color: var(--ink-2); font-size: 14px; line-height: 20px; font-weight: 400; }
-.choice::before { content: ""; flex: 0 0 auto; width: 18px; height: 18px; border: 1.5px solid var(--edge); border-radius: 50%; }
+.choice::before { content: ""; flex: 0 0 auto; box-sizing: border-box; width: 21px; height: 21px; border: 1.5px solid var(--edge); border-radius: 50%; }
 .choice[aria-pressed="true"] { background: var(--press); }
 .choice[aria-pressed="true"]::before { border: 6px solid var(--ink); }
 @media (hover: hover) { .choice:hover { background: var(--hover); } }

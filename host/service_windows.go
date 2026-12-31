@@ -882,9 +882,11 @@ func uninstallService() error {
 		removeOldExes(exe)
 		if self, _ := os.Executable(); strings.EqualFold(filepath.Clean(self), filepath.Clean(exe)) {
 			fmt.Println("  Delete", idir, "after this program exits.")
-		} else if err := os.Remove(exe); err == nil {
-			os.Remove(idir)
+		} else {
 			_ = netsh("delete", "rule", "name=MyDesk", "program="+exe)
+			if waitFor(10*time.Second, func() bool { err := os.Remove(exe); return err == nil || errors.Is(err, os.ErrNotExist) }) { // its window closes itself a moment after the service
+				os.Remove(idir)
+			}
 		}
 	}
 	if dir, err := machineConfigDir(); err == nil {

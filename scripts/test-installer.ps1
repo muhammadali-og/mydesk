@@ -41,6 +41,7 @@ Check (-not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\MyDesk.lnk"))
 Remove $user
 Check (-not (Test-Path "$user\mydesk.exe") -and -not (Service)) 'uninstalling removes the service too'
 Check (-not (Rule)) 'and the firewall rule'
+Check (-not (Test-Path "$all\mydesk.exe")) 'and its program'
 Check (-not (Get-ItemProperty $run).MyDesk) 'and Start with Windows'
 
 # the version before, installed by an administrator with its service

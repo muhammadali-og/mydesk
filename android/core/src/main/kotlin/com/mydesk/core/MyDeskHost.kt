@@ -1130,6 +1130,9 @@ class MyDeskHost(
     }
 
     companion object {
+        /** "Online" is said again this often, as a public broker may forget it, and this soon after a broker said otherwise. */
+        private const val PRESENCE_AGAIN_S = 180L
+        private const val PRESENCE_FIX_GAP_S = 5L
         const val PBKDF2_ITER = 210_000
         const val MAX_PENDING = 8
         const val HELLO_TTL_MS = 10_000L

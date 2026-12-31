@@ -22,7 +22,7 @@ wss://test.mosquitto.org:8081/mqtt
 | topic | use |
 |---|---|
 | `mydesk/v1/h/<id>` | host inbox (host subscribes on **every** broker) |
-| `mydesk/v1/p/<id>` | presence, **retained**: `"1"` online. The host sets an MQTT Last Will of retained `"0"` and publishes retained `"1"` after connecting |
+| `mydesk/v1/p/<id>` | presence, **retained**: `"1"` online. The host sets an MQTT Last Will of retained `"0"` and publishes retained `"1"` after connecting, again every 3 minutes, and 5 s after the topic says anything else. Viewers listen on **every** broker: online when any says `"1"`, offline when none does |
 | `mydesk/v1/c/<32 lowercase hex>` | client inbox (random per connection attempt) |
 
 Envelopes (binary MQTT payloads):

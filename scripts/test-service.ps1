@@ -89,8 +89,11 @@ foreach ($how in 'the Task Manager', 'the taskbar', 'a crash') {
   $id = Front
   if ($how -eq 'the taskbar') {
     $h = [IntPtr]::Zero; [uint32]$owner = 0
-    do { $h = [U]::FindWindowEx([IntPtr]::Zero, $h, [NullString]::Value, 'MyDesk'); [void][U]::GetWindowThreadProcessId($h, [ref]$owner) } while ($h -ne [IntPtr]::Zero -and $owner -ne $id)
-    if ($h -eq [IntPtr]::Zero) { throw 'its window was not found' }
+    $seen = @()
+    do {
+      $h = [U]::FindWindowEx([IntPtr]::Zero, $h, 'wailsWindow', [NullString]::Value); [void][U]::GetWindowThreadProcessId($h, [ref]$owner); $seen += "$h of $owner"
+    } while ($h -ne [IntPtr]::Zero -and $owner -ne $id)
+    if ($h -eq [IntPtr]::Zero) { throw "the window of $id was not found: $seen" }
     [void][U]::EndTask($h, $false, $true)
   } elseif ($how -eq 'the Task Manager') { taskkill /F /PID $id | Out-Host }
   else { Stop-Process -Id $id -Force; Start-Sleep 8; Expect 'a window that failed does not stop it' Running Auto; continue }     # exit code -1, as when WebView2 fails

@@ -53,8 +53,8 @@ Built 2026-12-21. What is tested and what is not: `docs/CONTEXT.md`, newest log 
 * **Relay through one of your own devices** (a project of its own; until then the TURN field or `server/` covers these networks) for networks where direct P2P fails (strict CGNAT on both ends). A TURN-like role on a PC you trust, end-to-end encrypted.
 * **Remote printing**: high effort, rare need.
 
-## Next (after v4.0.0)
-1. **Test 4.0.0 on the real PCs and phones** (the "Not tested" lists in `docs/CONTEXT.md`): the new look on a phone and in a real session, administrator access, copying from a OneDrive desktop, the picture with NVIDIA and AMD.
+## Next (after v4.1.0)
+1. **Test 4.1.0 on the real PCs and phones** (the "Not tested" lists in `docs/CONTEXT.md`): the new look on a phone and in a real session, administrator access, copying from a OneDrive desktop, the picture with NVIDIA and AMD.
 2. **#17 code signing:** the owner applies at the SignPath Foundation.
 3. **Android installs without warnings (owner):** the standard APK installs after Google's *Scan app* (confirmed by the owner on 2026-12-23). To go further: file a Play Protect appeal for the phone-control APK (https://support.google.com/googleplay/android-developer/contact/protectappeals), and register for Android developer verification before it becomes worldwide (planned for 2027). The Play Store would end the warnings for the standard app.
 4. ~~The look of the app~~: done in v4.0.0.
