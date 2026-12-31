@@ -323,7 +323,7 @@ func TestAskAdmin(t *testing.T) {
 			t.Error("ask slot leaked")
 		}
 	}
-	ask("needs service mode")
+	ask("needs Administrator chosen")
 	s.adminPC = true
 	ss.perm.Input = false
 	ss.handle(&clientMsg{T: "askadmin"})

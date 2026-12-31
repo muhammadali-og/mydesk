@@ -257,19 +257,13 @@
               <p id="tfErr" class="err" role="alert"></p>
               </div>
             </details>
-            <label id="hsAdminRow" class="switch-row opt" hidden>
-              <i class="tile" data-ic="shield"></i>
-              <span class="switch-text"><b>Administrator access when nobody is at this PC</b><small>Password and trusted devices may answer Windows’ own prompts and use programs that run as administrator. Off: someone here has to allow it.</small></span>
-              <input id="hsAdmin" type="checkbox" role="switch">
-              <span class="switch" aria-hidden="true"></span>
-            </label>
           </div>
 
           <div id="trustCard" class="topic-part" hidden>
             <div class="over-card sec-head"><div><h3 id="tdTitle">Trusted devices</h3>
             <p class="note">They connect without anyone accepting and without the password. Trust only devices you own.</p></div>
             <button id="tdClear" type="button" class="btn plain danger" hidden>Remove all</button></div>
-            <p id="tdManaged" class="note" hidden>Service mode: an administrator changes these settings with <code>mydesk -machine -trust on|off</code> and <code>-trust-remember on|off</code>. Removing a device or giving it less time always works here.</p>
+            <p id="tdManaged" class="note" hidden>Administrator mode: an administrator changes these settings with <code>mydesk -machine -trust on|off</code> and <code>-trust-remember on|off</code>. Removing a device or giving it less time always works here.</p>
             <div class="card opts">
               <div id="tdList" class="rows" role="list" aria-labelledby="tdTitle"></div>
               <p id="tdEmpty" class="empty"></p>
@@ -345,9 +339,9 @@
 
         <section id="netCard" class="topic" data-group="Connecting to others" data-ic="globe" aria-labelledby="netTitle">
           <div class="topic-t"><h2 id="netTitle" tabindex="-1">Connecting to others</h2>
-          <p class="note">What the other side sees of you, and how the devices find each other.</p></div>
+          <p id="netNote" class="note">What the other side sees of you, and how the devices find each other.</p></div>
           <div class="card opts">
-            <div class="opt wrap"><i class="tile" data-ic="tag"></i><label class="switch-text" for="setName"><b>Your name</b><small>The other person sees it when you connect.</small></label>
+            <div id="nameRow" class="opt wrap"><i class="tile" data-ic="tag"></i><label class="switch-text" for="setName"><b>Your name</b><small>The other person sees it when you connect.</small></label>
             <input id="setName" type="text" maxlength="64" placeholder="The name of this device" autocomplete="off"></div>
             <details class="fold">
               <summary class="opt"><i class="tile" data-ic="servers"></i><span class="switch-text"><b>Network servers</b><small>The ones built in work for most people.</small></span><span id="netVal" class="val"></span></summary>
@@ -383,13 +377,22 @@
           </div>
         </section>
 
-        <section id="svcCard" class="topic" data-group="Service mode and exit" data-ic="power" hidden aria-labelledby="svcTitle">
-          <div class="topic-t"><h2 id="svcTitle" tabindex="-1">Service mode and exit</h2>
-          <p class="note">Whether this PC can be reached before anyone signs in, and how to stop MyDesk.</p></div>
+        <section id="svcCard" class="topic" data-group="Administrator and exit" data-ic="power" hidden aria-labelledby="svcTitle">
+          <div class="topic-t"><h2 id="svcTitle" tabindex="-1">Administrator and exit</h2>
+          <p class="note">What MyDesk may do on this PC, and how to stop it.</p></div>
           <div id="smRow" class="card opts" hidden>
-            <div class="opt wrap"><i class="tile" data-ic="service"></i><span class="switch-text"><b>Service mode</b><small id="smText"></small></span>
-            <button id="smBtn" type="button" class="btn"></button></div>
+            <div class="choices" role="group" aria-label="How MyDesk runs">
+              <button id="smNormal" type="button" class="choice"><span>Normal<small>Works while you are signed in to Windows. Right for most people.</small></span></button>
+              <button id="smAdmin" type="button" class="choice"><span>Administrator<small>This PC can also be reached at the lock screen and after a restart, and a visitor you allow can answer Windows’ own prompts. Windows asks you once.</small></span></button>
+            </div>
+            <p id="smWait" class="note" role="status" hidden>Waiting for your answer: Windows asks for approval on this PC. The question may be blinking in the taskbar.</p>
             <p id="smErr" class="err" role="alert"></p>
+            <label id="hsAdminRow" class="switch-row opt" hidden>
+              <i class="tile" data-ic="shield"></i>
+              <span class="switch-text"><b>Administrator access when nobody is at this PC</b><small>Password and trusted devices may answer Windows’ own prompts and use programs that run as administrator. Off: someone here has to allow it.</small></span>
+              <input id="hsAdmin" type="checkbox" role="switch">
+              <span class="switch" aria-hidden="true"></span>
+            </label>
           </div>
           <div id="exitRow" class="card opts loss" hidden>
             <div class="opt wrap"><i class="tile" data-ic="power"></i><span class="switch-text"><b>Exit MyDesk</b><small>Closing the window keeps MyDesk running, so this PC can still be reached. Exit to stop that: nobody can connect, trusted devices neither, until MyDesk is opened on this PC again.</small></span>
@@ -636,7 +639,7 @@
 
     <section id="p-power" class="panel" hidden>
       <div class="row" id="powerRow"></div>
-      <p id="powerNote" class="note">Restart, sign out and shut down need service mode on that PC.</p>
+      <p id="powerNote" class="note">Restart, sign out and shut down need administrator mode on that PC.</p>
     </section>
 
     <section id="p-system" class="panel" hidden>

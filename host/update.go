@@ -24,7 +24,7 @@ import (
 )
 
 // version is the app version; scripts/build.ps1 sets it from installer\mydesk.iss (-X main.version=...).
-var version = "4.0.0"
+var version = "4.1.0"
 
 const (
 	releaseAPI      = "https://api.github.com/repos/muhammadali-og/mydesk/releases/latest"
@@ -294,6 +294,18 @@ func (u *localUI) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"current": version, "latest": latest})
 }
 
+// saveOwn saves a setting that needs no administrator in service mode either.
+func (u *localUI) saveOwn(set func(c *Config) error) error {
+	if !u.srv.managed {
+		return u.srv.auth.update(set)
+	}
+	_, err := updateConfigFile(filepath.Dir(u.srv.auth.cfgPath), func(c *Config) (bool, error) { return true, set(c) })
+	if err == nil {
+		u.srv.auth.refresh()
+	}
+	return err
+}
+
 // handleUpdateAuto switches the daily check. In service mode too it needs no
 // administrator, unlike the settings in machinepatch.go: it only decides
 // whether this window tells about new versions.
@@ -303,16 +315,7 @@ func (u *localUI) handleUpdateAuto(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	set := func(c *Config) error { c.NoUpdateCheck = !body.On; return nil }
-	var err error
-	if u.srv.managed {
-		if _, err = updateConfigFile(filepath.Dir(u.srv.auth.cfgPath), func(c *Config) (bool, error) { return true, set(c) }); err == nil {
-			u.srv.auth.refresh()
-		}
-	} else {
-		err = u.srv.auth.update(set)
-	}
-	if err != nil {
+	if err := u.saveOwn(func(c *Config) error { c.NoUpdateCheck = !body.On; return nil }); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}

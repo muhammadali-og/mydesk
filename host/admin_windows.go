@@ -354,7 +354,7 @@ func (ss *session) askAdmin() error {
 	case !p.Input:
 		return errors.New("Administrator access goes together with control of the mouse and keyboard.")
 	case !s.adminPC && elevate == nil:
-		return errors.New("Administrator access needs service mode on the PC.")
+		return errors.New("For administrator access, the PC needs Administrator chosen in MyDesk's Settings.")
 	}
 	if wait := s.adminNoWait(ss.adminKey()); wait > 0 {
 		return fmt.Errorf("It was not allowed. You can ask again in %d s.", int(wait.Seconds())+1)
@@ -405,7 +405,7 @@ func (ss *session) elevatePC(elevate func(leaving func()) error) {
 		ss.adminSay("Windows' own prompt was not approved at the PC, so nothing has changed.")
 	default:
 		s.logf("service mode for %s: %v", ss.info.Name, err)
-		ss.adminSay("MyDesk could not switch to service mode on the PC, so administrator access isn't possible.")
+		ss.adminSay("MyDesk could not switch to Administrator on the PC, so administrator access isn't possible.")
 	}
 }
 

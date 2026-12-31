@@ -698,17 +698,23 @@ class MyDeskHost(
     private fun brokerSession(url: String) {
         val c = MqttClient.dial(url, MqttWill(topicPresence(), "0".toByteArray(), true))
         try {
-            c.subscribe(topicInbox())
-            c.publish(topicPresence(), "1".toByteArray(), true)
+            c.subscribe(topicInbox(), topicPresence())
+            var said = System.nanoTime()
+            fun online() { c.publish(topicPresence(), "1".toByteArray(), true); said = System.nanoTime() }
+            online()
+            var wrong = false // the broker tells others that this phone is offline, e.g. the will of a connection that broke before
             brokerOnline[url] = true
             changed()
             while (running) {
                 val m = c.messages.poll(500, TimeUnit.MILLISECONDS)
+                val quiet = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - said)
+                if (quiet >= PRESENCE_AGAIN_S || wrong && quiet >= PRESENCE_FIX_GAP_S) { online(); wrong = false }
                 if (m == null) {
                     if (c.isClosed) throw c.error ?: IOException("broker connection lost")
                     continue
                 }
                 if (m.topic == topicInbox()) onEnvelope(c, m.payload)
+                else if (m.topic == topicPresence()) wrong = String(m.payload) != "1"
             }
         } finally {
             // a clean disconnect discards the will, so say goodbye ourselves
@@ -954,11 +960,12 @@ class MyDeskHost(
                 val d = DeviceIdentity(spki, e.id) // the stored ID: no PBKDF2 for device sign-ins
                 dev = d
                 granted = e.perm and hostLimits()
-                // the name the host user approved, never the new hello's
-                grant = if (e.via == "password") Grant(e.name, d, Lineage.DEVICE_PASSWORD, store.get("pass_hash"))
-                else Grant(e.name, d, Lineage.DEVICE)
-                trust.touch(e.key)
-                log("trusted device accepted: ${e.name} (${e.id}, $ip)")
+                // its key says who it is: it may have been given a new name since
+                val now = if (name == cleanName("")) e.name else name
+                grant = if (e.via == "password") Grant(now, d, Lineage.DEVICE_PASSWORD, store.get("pass_hash"))
+                else Grant(now, d, Lineage.DEVICE)
+                trust.touch(e.key, now)
+                log("trusted device accepted: ${if (now == e.name) now else "$now, before ${e.name}"} (${e.id}, $ip)")
             }
             "resume" -> {
                 // not counted by the password limiter: 256-bit tickets can't be guessed
@@ -982,7 +989,7 @@ class MyDeskHost(
         }
         val resumed = mode == "resume"
         val g = grant ?: Grant(name, dev, lineage, passHash)
-        val effName = g.name // a resumed or trusted session keeps the name the host user approved
+        val effName = g.name // a resumed session keeps the name the host user approved
         (pipe as? DcPipe)?.authed()
         val s = Session(this, ch, pipe, SessionInfo(effName, ip, granted, g, resumed, video, sound))
         // re-check revocation under the store lock right before registering (host-user Disconnect may have raced us)

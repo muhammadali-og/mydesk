@@ -22,6 +22,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 var (
@@ -183,7 +184,7 @@ func serviceModeOn(owner uintptr, keepID string, release func()) error {
 		c.PassHash, c.Salt, c.Iter, c.Trusted = nil, nil, 0, nil
 		return true, nil
 	}); err != nil {
-		messageBox("MyDesk", "Service mode is on, but the desktop app's password and trusted devices could not be removed: "+err.Error())
+		messageBox("MyDesk", "MyDesk runs as Administrator now, but the desktop app's password and trusted devices could not be removed: "+err.Error())
 	}
 	release()
 	return nil
@@ -206,12 +207,30 @@ func serviceModeOff() error {
 			return errors.New("the MyDesk service is still running")
 		}
 		waitFor(15*time.Second, func() bool { return !appInstanceRunning() }) // the service's window closes itself
-		return startApp()                                                     // now as the desktop app, which hosts this PC
+		if own := userExe(); own != "" {
+			return exec.Command(own).Start()
+		}
+		return startApp() // now as the desktop app, which hosts this PC
 	}()
 	if err != nil {
-		messageBox("MyDesk", "Service mode could not be turned off.\n\n"+err.Error())
+		messageBox("MyDesk", "MyDesk could not go back to Normal.\n\n"+err.Error())
 	}
 	return err
+}
+
+// userExe is the program a setup without administrator rights installed for
+// this user; this one is the service's copy then. "": there is none.
+func userExe() string {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\{5B7C1E52-9A63-4F0D-8C2A-7D3E4A1B6F90}_is1`, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer k.Close()
+	dir, _, err := k.GetStringValue("InstallLocation")
+	if exe := filepath.Join(dir, "mydesk.exe"); err == nil && filepath.IsAbs(exe) && fileExists(exe) {
+		return exe
+	}
+	return ""
 }
 
 // startApp starts the desktop app, or shows its window if it runs already.

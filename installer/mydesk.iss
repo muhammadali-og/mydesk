@@ -1,9 +1,9 @@
 ; MyDesk installer (Inno Setup 6)
-;   ISCC.exe installer\mydesk.iss        ->  installer\Output\MyDesk-Setup-3.0.0.exe
+;   ISCC.exe installer\mydesk.iss        ->  installer\Output\MyDesk-Setup-<version>.exe
 ; Expects ..\dist\mydesk.exe (the GUI build, see scripts\build.ps1).
 
 #define AppName "MyDesk"
-#define AppVersion "4.0.0"
+#define AppVersion "4.1.0"
 #define AppExe "mydesk.exe"
 
 [Setup]
@@ -14,9 +14,14 @@ AppVerName={#AppName} {#AppVersion}
 AppPublisher=MyDesk
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
+; Nothing to decide: one page with Install. What can be chosen is chosen in the app's Settings.
 DisableProgramGroupPage=yes
-; per-machine install (Program Files); the service and firewall rule need it
-PrivilegesRequired=admin
+DisableDirPage=yes
+DisableReadyMemo=yes
+; For this user only, so Windows doesn't ask for an administrator. An older MyDesk that an administrator
+; installed is updated where it is (UsePreviousPrivileges, on by default); /ALLUSERS does the same by hand.
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=commandline
 UsedUserAreasWarning=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -34,59 +39,67 @@ WizardStyle=modern
 ; we stop the running app ourselves (see PrepareToInstall)
 CloseApplications=no
 
-[Tasks]
-Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
-Name: "autostart"; Description: "Start MyDesk with &Windows (minimized in the tray)"; GroupDescription: "Options:"
-Name: "firewall"; Description: "Allow MyDesk through the Windows &Firewall (needed for direct peer-to-peer connections)"; GroupDescription: "Options:"
-Name: "service"; Description: "&Reach this PC when nobody is at it: also at the lock screen and after a restart (runs as a Windows service)"; GroupDescription: "Options:"; Flags: unchecked
+[Messages]
+WizardReady=Install MyDesk
+ReadyLabel1=See and control your other devices, and let others help you on this PC.
+ReadyLabel2b=Click Install. Everything can be changed later in MyDesk, under Settings.
 
 [Files]
 Source: "..\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Check: FirstInstall
 
 [Run]
 ; Start with Windows: an entry in the installing user's list of startup apps, the same
-; thing the app's own "Start with Windows" switch does
+; thing the app's own "Start with Windows" switch does; if that is off, it stays off
 Filename: "{app}\{#AppExe}"; Parameters: "-autostart keep"; Flags: runhidden waituntilterminated runasoriginaluser; \
-    Tasks: autostart; StatusMsg: "Setting up Start with Windows..."
-; firewall rule for direct P2P (inbound UDP/TCP for the program, any profile)
+    StatusMsg: "Setting up Start with Windows..."
+; firewall rule for direct P2P (inbound UDP/TCP for the program, any profile). Without it devices still find
+; each other: MyDesk sends first, and Windows lets the answers in
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"" program=""{app}\{#AppExe}"""; \
-    Flags: runhidden; Tasks: firewall
+    Flags: runhidden; Check: IsAdminInstallMode
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#AppName}"" dir=in action=allow program=""{app}\{#AppExe}"" enable=yes profile=any"; \
-    Flags: runhidden; Tasks: firewall; StatusMsg: "Adding firewall rule..."
-; service mode (also re-registers an already installed service after an upgrade)
+    Flags: runhidden; Check: IsAdminInstallMode; StatusMsg: "Adding firewall rule..."
+; an update of a PC where Administrator was chosen in Settings: the service gets the new version too
 Filename: "{app}\{#AppExe}"; Parameters: "-service install"; Flags: runhidden waituntilterminated; \
-    Check: WantService; StatusMsg: "Installing the MyDesk service..."
+    Check: HasService and IsAdminInstallMode; StatusMsg: "Updating the MyDesk service..."
+Filename: "{app}\{#AppExe}"; Parameters: "-service install"; Verb: runas; Flags: shellexec runhidden waituntilterminated; \
+    Check: HasService and not IsAdminInstallMode; StatusMsg: "Updating the MyDesk service: Windows asks for your approval..."
 ; start the app as the normal user, not elevated
-Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\{#AppExe}"; Description: "Open {#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
-Filename: "{app}\{#AppExe}"; Parameters: "-service uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveService"
+Filename: "{app}\{#AppExe}"; Parameters: "-service uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveService"; Check: IsAdminInstallMode
 Filename: "{app}\{#AppExe}"; Parameters: "-autostart remove"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutostart"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden waituntilterminated; RunOnceId: "KillApp"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"" program=""{app}\{#AppExe}"""; \
-    Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewall"
+    Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewall"; Check: IsAdminInstallMode
 
 [Code]
 var
-  ServiceExisted: Boolean;
+  ServiceExisted, UpdatesOlder: Boolean;
 
 function ServiceKeyExists(): Boolean;
 begin
   Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\MyDesk');
 end;
 
-function WantService(): Boolean;
+function HasService(): Boolean;
 begin
-  Result := WizardIsTaskSelected('service') or ServiceExisted;
+  Result := ServiceExisted;
+end;
+
+function FirstInstall(): Boolean;
+begin
+  Result := not UpdatesOlder;
 end;
 
 function InitializeSetup(): Boolean;
 begin
   ServiceExisted := ServiceKeyExists();
+  UpdatesOlder := RegKeyExists(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{5B7C1E52-9A63-4F0D-8C2A-7D3E4A1B6F90}_is1');
   Result := True;
 end;
 
@@ -95,8 +108,10 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
-  if ServiceExisted then
-    Exec(ExpandConstant('{sys}\sc.exe'), 'stop MyDesk', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if ServiceExisted and IsAdminInstallMode then
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop MyDesk', '', SW_HIDE, ewWaitUntilTerminated, Code)
+  else if ServiceExisted then   // what Exit in the app does; it needs no administrator
+    Exec(ExpandConstant('{sys}\sc.exe'), 'control MyDesk 200', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Sleep(800);
   Result := '';
@@ -121,9 +136,18 @@ end;
 // User data (ID, password, address book) is kept on purpose; only startup entries go.
 // (-autostart remove above does it for the user who uninstalls; this is the same for an elevated uninstall.)
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
+    // Administrator was chosen in Settings: only an administrator can remove that part
+    if ServiceKeyExists() and not IsAdminInstallMode then
+      if not ShellExec('runas', ExpandConstant('{app}\{#AppExe}'), '-service uninstall', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      begin
+        SuppressibleMsgBox('MyDesk was not removed: it runs as Administrator on this PC, and Windows did not get your approval to change that.', mbError, MB_OK, IDOK);
+        Abort;
+      end;
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#AppName}');
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', '{#AppName}');
   end;

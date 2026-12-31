@@ -167,7 +167,7 @@ func (e *Chromium) errorCallback(err error) {
 
 func (e *Chromium) fatal(err error) {
 	e.globalErrorCallback(err)
-	os.Exit(1)
+	os.Exit(3) // MyDesk patch: exitFailed in host/main.go, was 1
 }
 
 const externalScript = "window.external={invoke:s=>window.chrome.webview.postMessage(s)}"

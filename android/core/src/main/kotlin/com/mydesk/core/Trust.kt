@@ -162,13 +162,13 @@ class TrustStore(
         gone
     }
 
-    /** Records a use. Kept in memory at once; persisted at most every [TOUCH_PERSIST_S] per device. */
-    fun touch(key: String) = synchronized(lock) {
+    /** Records a use, and what the device calls itself now. Kept in memory at once; persisted at most every [TOUCH_PERSIST_S] per device, a new name at once. */
+    fun touch(key: String, name: String? = null) = synchronized(lock) {
         loadLocked()
         val e = entries[key] ?: return@synchronized
         val now = clock()
-        entries[key] = e.copy(lastUsed = now)
-        if (now - (persistedUse[key] ?: e.lastUsed) >= TOUCH_PERSIST_S) saveLocked()
+        entries[key] = e.copy(lastUsed = now, name = name ?: e.name)
+        if (entries[key]!!.name != e.name || now - (persistedUse[key] ?: e.lastUsed) >= TOUCH_PERSIST_S) saveLocked()
     }
 
     private fun loadLocked() {

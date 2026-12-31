@@ -516,13 +516,15 @@ func (s *server) authAndServe(ctx context.Context, ch *secureChannel, th []byte,
 			dev.ensureID()
 		}
 		granted = s.trustedPerms(&cur, td)
-		name = td.Name // the name the host user approved, not the one in this hello
+		if name == cleanName("") {
+			name = td.Name
+		}
 		pwLineage, deviceAuth = td.Via == viaPassword, true
 		if pwLineage {
 			pwTag = tag
 		}
 		histMode = "trusted"
-		s.touchTrusted(dev)
+		s.touchTrusted(dev, name) // its key says who it is: it may have been given a new name since
 		s.logf("trusted device %s (%s) signed in from %s", name, dev.id, ip)
 	case "resume":
 		if !ai.Resume {

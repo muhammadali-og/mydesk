@@ -5,13 +5,15 @@ package main
 // bar; it holds one request open here for as long as it lives. When that
 // request ends, for whatever reason (Quit, End task, a crash), every remote
 // session ends with it: nobody can be connected while nothing on the screen
-// says so. At the sign-in screen no front runs and sessions don't need one.
+// says so. End task also stops the service, as Exit does: whoever ends MyDesk
+// wants it gone. At the sign-in screen no front runs and sessions don't need one.
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
 	"sort"
+	"strconv"
 	"time"
 )
 
@@ -51,9 +53,28 @@ func (s *server) frontState() frontState {
 func (u *localUI) handleFront(w http.ResponseWriter, r *http.Request) {
 	u.fronts.Add(1)
 	u.frontQuit.Store(false)
+	pid, _ := strconv.Atoi(r.Header.Get(frontPIDHeader))
+	endTask := watchEndTask(uint32(pid))
 	defer func() {
-		if u.fronts.Add(-1) == 0 && !signingOut() { // signing out: the viewer may come back by itself
+		if u.fronts.Load() == 1 && !signingOut() { // signing out: the viewer may come back by itself
 			u.srv.endAllSessions("MyDesk was closed on this PC")
+		}
+		ended := !u.frontQuit.Load() && endTask()
+		if ended {
+			u.frontQuit.Store(true) // don't start it again
+		}
+		u.fronts.Add(-1)
+		if !ended {
+			return
+		}
+		time.Sleep(time.Second) // Windows may only now say that it is signing out
+		if signingOut() {
+			return
+		}
+		u.srv.logf("End task: MyDesk stops until it is opened again")
+		u.srv.waitNoSessions(goodbyeWait)
+		if err := u.stopService(); err != nil {
+			u.srv.logf("%v", err)
 		}
 	}()
 	rc := http.NewResponseController(w)

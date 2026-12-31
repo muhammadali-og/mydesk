@@ -60,6 +60,7 @@ type localUI struct {
 
 	fronts    atomic.Int32 // service mode: front processes linked right now (front.go)
 	frontQuit atomic.Bool  // the user closed the front on purpose
+	stopService func() error // turnServiceOff (tests replace it)
 }
 
 func (u *localUI) start(name string, args ...string) error {
@@ -95,6 +96,7 @@ func startLocalUI(s *server) (*localUI, error) {
 	b := make([]byte, 24)
 	rand.Read(b)
 	u := &localUI{srv: s, ln: ln, addr: ln.Addr().String(), token: hex.EncodeToString(b)}
+	u.stopService = turnServiceOff
 	u.upd = newUpdateChecker()
 	go u.updateLoop()
 	hs := &http.Server{Handler: u.routes(), ReadHeaderTimeout: 10 * time.Second}
@@ -289,6 +291,7 @@ func (u *localUI) openBrowser(target string) error {
 const (
 	frontHeader     = "X-MyDesk-Front"
 	autostartHeader = "X-MyDesk-Autostart" // the front: true or false
+	frontPIDHeader  = "X-MyDesk-PID"       // the front's process
 )
 
 // errManaged rejects setting changes in service mode: the settings are
@@ -450,7 +453,7 @@ func (u *localUI) handleServiceMode(w http.ResponseWriter, r *http.Request) {
 	}
 	if !*body.On {
 		if !u.srv.managed {
-			writeErr(w, http.StatusConflict, "Service mode is already off.")
+			writeErr(w, http.StatusConflict, "MyDesk already runs as Normal.")
 			return
 		}
 		if !u.svcSwitch.claimOff() {
@@ -471,7 +474,7 @@ func (u *localUI) handleServiceMode(w http.ResponseWriter, r *http.Request) {
 	quit := u.onServiceOn.Load()
 	switch {
 	case u.srv.managed || u.serviceActive():
-		writeErr(w, http.StatusConflict, "Service mode is already on.")
+		writeErr(w, http.StatusConflict, "MyDesk already runs as Administrator.")
 		return
 	case quit == nil:
 		writeErr(w, http.StatusConflict, "Only the desktop app can do this. Run  mydesk.exe -service install  as administrator.")
@@ -727,14 +730,30 @@ func (p *settingsPatch) apply(c *Config) error {
 	return nil
 }
 
+// onlyName: just this device's name changes. It opens nothing to anybody, so
+// it needs no administrator, unlike the other settings of service mode.
+func (p settingsPatch) onlyName() bool {
+	named := p.Name != nil
+	p.Name = nil
+	return named && p == settingsPatch{}
+}
+
 func (u *localUI) handleSettings(w http.ResponseWriter, r *http.Request) {
-	if u.srv.managed {
-		writeErr(w, http.StatusForbidden, errManaged)
-		return
-	}
 	body := &settingsPatch{}
 	if decodeBody(r, body) != nil {
 		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if body.onlyName() {
+		if err := u.saveOwn(body.apply); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	if u.srv.managed {
+		writeErr(w, http.StatusForbidden, errManaged)
 		return
 	}
 	reconnect := false
@@ -908,7 +927,7 @@ func (u *localUI) handleSessionPerm(w http.ResponseWriter, r *http.Request) {
 	// service mode: the user's own programs can reach this window, so it
 	// may only take permissions away (see askUser)
 	if !ss.setPerm(p, u.srv.managed) {
-		writeErr(w, http.StatusForbidden, "In service mode permissions can only be reduced here.")
+		writeErr(w, http.StatusForbidden, "In administrator mode permissions can only be reduced here.")
 		return
 	}
 	if p.Admin && !ss.permissions().Admin { // granted in MyDesk's own prompt, not here

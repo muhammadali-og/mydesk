@@ -415,9 +415,14 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   assert.equal(book.findEntry('1234567890').trustedUntil, 0);
   assert.equal(book.importBook(file.replace('KEY', 'EVIL')), 0);
   assert.equal(book.findEntry('1234567890').pub, 'KEY');
+  // a device that was given a new name: the address book follows, unless the user named it
+  assert.equal(book.aliasFor(null, 'PC'), 'PC');
+  assert.equal(book.aliasFor({ alias: 'PC', host: 'PC' }, 'Studio'), 'Studio');
+  assert.equal(book.aliasFor({ alias: 'Mum', host: 'PC' }, 'Studio'), 'Mum');
+  assert.ok(book.unsureName({ alias: 'PC', host: '' }, 'Studio') && !book.unsureName({ alias: 'PC', host: '' }, 'PC') && !book.unsureName({ alias: 'Mum', host: 'PC' }, 'Studio') && !book.unsureName(null, 'PC'));
   mem.clear();
   assert.equal(book.importBook(file), 1);
-  assert.deepEqual(book.findEntry('1234567890'), { id: '1234567890', alias: 'Office', pub: 'KEY', fp: 'FP', group: 'Work', macs: ['00:11:22:33:44:55'], lastConnected: 0, trustedUntil: null });
+  assert.deepEqual(book.findEntry('1234567890'), { id: '1234567890', alias: 'Office', host: '', pub: 'KEY', fp: 'FP', group: 'Work', macs: ['00:11:22:33:44:55'], lastConnected: 0, trustedUntil: null });
   assert.throws(() => book.importBook('{}'), /address book/);
   assert.throws(() => book.importBook('nope'), /address book/);
   // who can wake a device: online, trusted and not the sleeping one
@@ -454,7 +459,7 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
     for (const f of nodes.stage.l[type]) f({ type, touches, timeStamp: at, preventDefault() {} });
   };
   const frame = () => { for (const f of frames.splice(0)) f(); };
-  const said = () => { const r = sent.filter((m) => m.t !== 'mm').map((m) => m.t + (m.b ?? '')).join(' '); sent = []; return r; };
+  const said = () => { const r = sent.filter((m) => m.t !== 'mm' && m.t !== 'nop').map((m) => m.t + (m.b ?? '')).join(' '); sent = []; return r; };
   const tap = (ms = 80, slip = 0, gap = 1000) => { fire('touchstart', [[500, 300]], gap); if (slip) fire('touchmove', [[500 + slip, 300]], ms - 20); fire('touchend', [], slip ? 20 : ms); };
 
   v.setMode('touch');
@@ -645,7 +650,7 @@ assert.equal(disconnectPrompt('', false), 'Disconnect this device?');
   const late = () => { const t = timers.find((x) => x.ms === 180); clearTimeout(t); t?.go(); };
   assert.equal(ours.hidden, true); v.setMode('trackpad'); assert.equal(ours.hidden, false); sent = [];
   tap(); assert.equal(said(), ''); late(); assert.deepEqual(sent.map((m) => m.t + (m.n ?? '')), ['click1']); sent = [];
-  tap(); fire('touchstart', [[500, 300]], 100); fire('touchend', []); late(); assert.deepEqual(sent.filter((m) => m.t !== 'mm').map((m) => m.t + m.n), ['click2']); sent = [];
+  tap(); fire('touchstart', [[500, 300]], 100); fire('touchend', []); late(); assert.deepEqual(sent.filter((m) => m.t !== 'mm' && m.t !== 'nop').map((m) => m.t + m.n), ['click2']); sent = [];
   tap(); fire('touchstart', [[500, 300]], 100); fire('touchmove', [[540, 300]]); late(); assert.equal(said(), 'md0'); fire('touchend', []); assert.equal(said(), 'mu0');
   v.setMode('touch'); assert.equal(ours.hidden, true); v.handleHello(pc);
   assert.equal(v.isViewOnly(), false); v.handleHello({ ...hello, noinput: 'off' }); assert.equal(v.isViewOnly(), true);

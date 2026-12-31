@@ -352,16 +352,16 @@ func TestServiceTrustE2E(t *testing.T) {
 	waitNoSessions(t, helper)
 
 	// device auth runs in the service; the session in the helper
-	r, ch, cp := dialAuth(ctx, t, svc, "Evil Name", authMsgFor(t, "device", dev, nil))
+	r, ch, cp := dialAuth(ctx, t, svc, "Ali's new phone", authMsgFor(t, "device", dev, nil))
 	defer cp.Close()
 	if r.T != "auth_ok" || r.Trusted == nil || r.Trusted.Until != now+7*day {
 		t.Fatalf("device auth in service mode: %+v", r)
 	}
 	ss = waitSession(t, helper) // history is written after auth_ok, before the hand-over
-	if h := svc.auth.config().History; len(h) == 0 || h[0].Mode != "trusted" || h[0].Name != "Ali's phone" {
+	if h := svc.auth.config().History; len(h) == 0 || h[0].Mode != "trusted" || h[0].Name != "Ali's new phone" {
 		t.Fatalf("history: %+v", h)
 	}
-	if ss.info.Name != "Ali's phone" || ss.info.device == nil {
+	if ss.info.Name != "Ali's new phone" || ss.info.device == nil {
 		t.Fatalf("helper session: %+v", ss.info)
 	}
 

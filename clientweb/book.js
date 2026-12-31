@@ -12,6 +12,7 @@ function load() {
     return a.filter((e) => e && ID_RE.test(String(e.id))).map((e) => ({
       id: String(e.id),
       alias: typeof e.alias === 'string' ? e.alias : '',
+      host: typeof e.host === 'string' ? e.host : '',             // what the device called itself last
       pub: typeof e.pub === 'string' ? e.pub : '',
       fp: typeof e.fp === 'string' ? e.fp : '',
       lastConnected: Number(e.lastConnected) || 0,
@@ -31,11 +32,15 @@ export function findEntry(id) { return load().find((e) => e.id === id) || null; 
 export function upsert(id, patch) {
   const list = load();
   let e = list.find((x) => x.id === id);
-  if (!e) { e = { id, alias: '', pub: '', fp: '', lastConnected: 0, trustedUntil: null, group: '', macs: [] }; list.push(e); }
+  if (!e) { e = { id, alias: '', host: '', pub: '', fp: '', lastConnected: 0, trustedUntil: null, group: '', macs: [] }; list.push(e); }
   Object.assign(e, patch);
   save(list);
   return e;
 }
+/** The name in the address book of a device that calls itself host now: a name the user gave it stays. */
+export const aliasFor = (e, host) => (!e || !e.alias || e.alias === e.host ? host : e.alias);
+/** Saved before the last name was kept: nobody knows whether the user chose this one. */
+export const unsureName = (e, host) => !!e && !!e.alias && !e.host && e.alias !== host;
 // ---------------------------------------------------------------- export / import
 // Trust is not exported: it belongs to this device's own key, which never leaves it.
 export function exportBook() {
@@ -60,7 +65,7 @@ export function importBook(text) {
       continue;
     }
     const pub = typeof d.pub === 'string' && d.pub.length < 1000 ? d.pub : '';
-    list.push({ id, alias, group: cleanGroup(d.group), pub, fp: pub && typeof d.fp === 'string' ? d.fp.slice(0, 200) : '', macs: cleanMacs(d.macs), lastConnected: 0, trustedUntil: null });
+    list.push({ id, alias, host: '', group: cleanGroup(d.group), pub, fp: pub && typeof d.fp === 'string' ? d.fp.slice(0, 200) : '', macs: cleanMacs(d.macs), lastConnected: 0, trustedUntil: null });
     added++;
   }
   save(list);

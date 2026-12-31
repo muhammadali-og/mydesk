@@ -9,6 +9,7 @@ package main
 // as the salted hash the config stores.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -116,6 +117,7 @@ type machineSettings struct {
 	elevate func(*machinePatch) error // asks Windows for approval and applies it
 	name    func() string             // this PC's name, for the authenticator app
 	inUse   func() bool               // someone is connected
+	direct  http.Handler              // the helper, for what needs no approval
 	busy    sync.Mutex
 	secret  []byte // two-step codes being set up
 }
@@ -173,8 +175,15 @@ func (m *machineSettings) handlePassword(w http.ResponseWriter, r *http.Request)
 
 func (m *machineSettings) handleSettings(w http.ResponseWriter, r *http.Request) {
 	s := &settingsPatch{}
-	if decodeBody(r, s) != nil {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, machinePatchMax))
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	if err != nil || decodeBody(r, s) != nil {
 		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if s.onlyName() {
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		m.direct.ServeHTTP(w, r)
 		return
 	}
 	if m.lock(w) {
