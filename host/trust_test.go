@@ -524,7 +524,7 @@ func TestFailLogLimiter(t *testing.T) {
 // ---------- end to end through authAndServe ----------
 
 // Accept with "trust 7 days" -> the device later connects with no prompt,
-// under the approved name, with the stored permissions cut down by the
+// under the name it has now, with the stored permissions cut down by the
 // host-wide limits.
 func TestTrustInteractiveThenDeviceE2E(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -554,7 +554,7 @@ func TestTrustInteractiveThenDeviceE2E(t *testing.T) {
 		t.Error("a trusted device must not be prompted for")
 		return askAnswer{action: "reject"}
 	}
-	r, _, cp = dialAuth(ctx, t, s, "Evil Name", authMsgFor(t, "device", dev, nil))
+	r, _, cp = dialAuth(ctx, t, s, "Ali's new phone", authMsgFor(t, "device", dev, nil))
 	defer cp.Close()
 	if r.T != "auth_ok" || r.Trusted == nil || r.Trusted.Until != now+7*day {
 		t.Fatalf("device auth: %+v", r)
@@ -563,10 +563,10 @@ func TestTrustInteractiveThenDeviceE2E(t *testing.T) {
 		t.Fatalf("perms not cut by -no-files: %+v", r.Perm)
 	}
 	ss := waitSession(t, s)
-	if ss.info.Name != "Ali's phone" || ss.info.device == nil || ss.info.device.id != deriveID(dev.spki) {
+	if ss.info.Name != "Ali's new phone" || trustedList(s)[0].Name != "Ali's new phone" || ss.info.device == nil || ss.info.device.id != deriveID(dev.spki) {
 		t.Fatalf("session: name %q device %+v", ss.info.Name, ss.info.device)
 	}
-	if h := s.auth.config().History; len(h) == 0 || h[0].Mode != "trusted" || h[0].Name != "Ali's phone" {
+	if h := s.auth.config().History; len(h) == 0 || h[0].Mode != "trusted" || h[0].Name != "Ali's new phone" {
 		t.Fatalf("history: %+v", h)
 	}
 	if len(s.asks.list()) != 0 {
@@ -582,7 +582,7 @@ func TestTrustInteractiveThenDeviceE2E(t *testing.T) {
 		t.Fatalf("state session: %v", sess)
 	}
 	tr := st["trusted"].([]any)[0].(map[string]any)
-	if tr["key"] != trustKey(b64.EncodeToString(dev.spki)) || tr["name"] != "Ali's phone" || tr["via"] != "interactive" ||
+	if tr["key"] != trustKey(b64.EncodeToString(dev.spki)) || tr["name"] != "Ali's new phone" || tr["via"] != "interactive" ||
 		tr["until"] != float64(now+7*day) || tr["id"] != deriveID(dev.spki) {
 		t.Fatalf("state trusted: %v", tr)
 	}
@@ -975,13 +975,13 @@ func TestTrustForwardModeOffersDeviceNotResume(t *testing.T) {
 	if ai := s.helloAuth(s.auth.config()); !ai.Device || !ai.Remember || ai.Resume {
 		t.Fatalf("forward mode hello with remember: %+v", ai)
 	}
-	r, _, cp := dialAuth(ctx, t, s, "Evil", authMsgFor(t, "device", dev, nil))
+	r, _, cp := dialAuth(ctx, t, s, "New phone", authMsgFor(t, "device", dev, nil))
 	defer cp.Close()
 	if r.T != "auth_ok" || r.Trusted == nil || r.Trusted.Until != 0 || r.Resume != "" {
 		t.Fatalf("forward-mode device auth: %+v", r)
 	}
 	info := <-forwarded
-	if info.Name != "Phone" || info.device == nil || info.device.id != deriveID(dev.spki) || info.trustSent != 0 {
+	if info.Name != "New phone" || info.device == nil || info.device.id != deriveID(dev.spki) || info.trustSent != 0 {
 		t.Fatalf("forwarded info: %+v", info)
 	}
 	if w := info.toWire(); w.DeviceID != info.device.id || w.DevicePub != info.device.pub || w.TrustSent == nil || *w.TrustSent != 0 {

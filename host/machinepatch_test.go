@@ -69,8 +69,19 @@ func TestSettingsWithApproval(t *testing.T) {
 		t.Errorf("not applied at once: %+v", c)
 	}
 
+	before := asked
+	call("settings", `{"name":"Kitchen PC"}`, 200)
+	if asked != before || state()["name"] != "Kitchen PC" {
+		t.Errorf("a new name: asked %d times, called %v", asked-before, state()["name"])
+	}
+
+	back := 0
+	f.back = func() { back++ }
 	answer = func(...string) error { return errUACDeclined }
 	call("settings", `{"idle_minutes":30}`, 409)
+	if back != 1 {
+		t.Error("the window stays behind the others after Windows' prompt")
+	}
 	answer = func(args ...string) error { // another program swaps the file
 		os.WriteFile(args[2], []byte(`{"settings":{"trust_enabled":true,"idle_minutes":60}}`), 0o600)
 		if err := approve(args...); !errors.Is(err, errPatch) {

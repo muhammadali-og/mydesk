@@ -175,6 +175,34 @@ func turnServiceOff() error {
 	return nil
 }
 
+// watchEndTask keeps an eye on a process. Call the result once, when it seems
+// gone: true if a person ended it, in the Task Manager or on the taskbar.
+func watchEndTask(pid uint32) func() bool {
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return func() bool { return false }
+	}
+	return func() bool {
+		defer windows.CloseHandle(h)
+		var code uint32
+		if r, _ := windows.WaitForSingleObject(h, 3000); r != windows.WAIT_OBJECT_0 || windows.GetExitCodeProcess(h, &code) != nil {
+			return false
+		}
+		return endTaskCode(code)
+	}
+}
+
+// endTaskCode tells End task (0 from Windows' EndTask, 1 from the Task Manager)
+// from a failure, which must not count: this PC would stay unreachable.
+func endTaskCode(code uint32) bool {
+	const signOut = 0x40010004 // DBG_TERMINATE_PROCESS
+	switch code {
+	case 2, exitFailed, signOut: // 2: Go's panic
+		return false
+	}
+	return code < 0xC0000000 // Windows' own codes for crashes, and Wails' -1
+}
+
 // turnServiceOn starts the service again. Without the right to (it was
 // installed by an older version, or hardened) an administrator is asked, if ask.
 func turnServiceOn(ask bool) error {

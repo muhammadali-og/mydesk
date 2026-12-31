@@ -14,5 +14,7 @@ and wired in with a `replace` in `host/go.mod`. Changed are `pkg/edge/chromium.g
    `errorCallback` only logs.
 4. The engine starts with `--disable_direct_composition_video_overlays=1`: no video
    planes of their own, which flicker on some graphics chips when something lies over them.
+5. An engine that can't start ends the app with exit code 3, not 1: 1 is what "End task"
+   leaves, which stops MyDesk's service (`exitFailed` in `host/main.go`).
 
 Still unfixed upstream in v1.0.23. When upgrading Wails, re-apply or drop if fixed.

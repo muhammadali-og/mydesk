@@ -3,8 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,7 +70,7 @@ func TestFrontEndEndsSessions(t *testing.T) {
 		t.Fatalf("state with a session = %+v", st)
 	}
 
-	killFront() // End task
+	killFront()
 	select {
 	case <-ended:
 	case <-time.After(5 * time.Second):
@@ -72,6 +78,63 @@ func TestFrontEndEndsSessions(t *testing.T) {
 	}
 	if !ss.byHost.Load() || !ss.normal.Load() {
 		t.Error("the viewer could resume the session by itself")
+	}
+}
+
+// End task closes MyDesk completely; a front that fails does not.
+func TestEndTaskStopsTheService(t *testing.T) {
+	if os.Getenv("MYDESK_FAIL") != "" {
+		log.SetOutput(failLog{io.Discard})
+		log.Print("goes on")
+		log.Fatal("as Wails does")
+	}
+	u := testUI(t)
+	u.srv.managed = true
+	stopped := make(chan struct{}, 1)
+	u.stopService = func() error { stopped <- struct{}{}; return nil }
+	ts := httptest.NewServer(nil)
+	defer ts.Close()
+	u.addr = ts.Listener.Addr().String()
+	ts.Config.Handler = u.routes()
+	front := func(end func(*exec.Cmd)) bool {
+		t.Helper()
+		cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "PING.EXE"), "-n", "60", "127.0.0.1")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		ctx, drop := context.WithCancel(context.Background())
+		req, _ := http.NewRequestWithContext(ctx, "GET", ts.URL+"/ui/api/front", nil)
+		req.Header.Set("X-MyDesk-UI", u.token)
+		req.Header.Set(frontPIDHeader, strconv.Itoa(cmd.Process.Pid))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatal(resp, err)
+		}
+		end(cmd)
+		cmd.Wait()
+		drop()
+		select {
+		case <-stopped:
+			return true
+		case <-time.After(2 * time.Second):
+			return false
+		}
+	}
+	if !front(func(c *exec.Cmd) { c.Process.Kill() }) {
+		t.Error("End task leaves the service running")
+	}
+	if front(func(c *exec.Cmd) { u.frontQuit.Store(true); c.Process.Kill() }) {
+		t.Error("Quit stopped the service")
+	}
+	for code, want := range map[uint32]bool{0: true, 1: true, 2: false, exitFailed: false, 0x40010004: false, 0xC0000005: false, 0xFFFFFFFF: false} {
+		if endTaskCode(code) != want {
+			t.Errorf("exit code %#x: %v", code, !want)
+		}
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestEndTaskStopsTheService$")
+	cmd.Env = append(os.Environ(), "MYDESK_FAIL=1")
+	if _ = cmd.Run(); cmd.ProcessState.ExitCode() != exitFailed {
+		t.Errorf("log.Fatal exits with %d", cmd.ProcessState.ExitCode())
 	}
 }
 

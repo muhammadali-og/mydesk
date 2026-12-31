@@ -1,11 +1,11 @@
 # MyDesk — project context / handoff (read this first)
 
-Last updated 2026-12-30. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
+Last updated 2026-12-31. Purpose: let a fresh session (after compaction) continue without re-deriving anything.
 
 ## What MyDesk is
 The user's own AnyDesk-style remote desktop, **free and serverless**. Devices find each other by a **10-digit ID** through free public MQTT brokers, then connect **directly with WebRTC**. Everything is **end-to-end encrypted** (MDP). Repo: https://github.com/muhammadali-og/mydesk (public, branch `main`). Web app: https://muhammadali-og.github.io/mydesk/ (GitHub Pages; `.github/workflows/pages.yml` publishes `clientweb/` on push).
 
-Status (2026-12-30): **v4.0.0** (Windows installer + exes, two signed Android APKs, relay servers) at https://github.com/muhammadali-og/mydesk/releases. New: the new look on every screen (rules in `DESIGN.md`), Settings by topic, day or night, a side menu that folds, a new bar on the controlled PC, and two access faults closed. See the newest progress-log entry, which also says what still needs a real device. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner).
+Status (2026-12-31): **v4.1.0** (Windows installer + exes, two signed Android APKs, relay servers) at https://github.com/muhammadali-og/mydesk/releases. New: a one-page installer without administrator, Normal or Administrator chosen in the app, End task closes MyDesk completely, new names show everywhere, steadier online status and clicks. 4.0.0 brought the new look (rules in `DESIGN.md`). See the newest progress-log entry, which also says what still needs a real device. ROADMAP tiers 1 and 2 are done except #17 (code signing needs the owner).
 
 ## Components and key files
 | Area | Path | Notes |
@@ -89,6 +89,16 @@ Status (2026-12-30): **v4.0.0** (Windows installer + exes, two signed Android AP
    Then propose improvements and new features.
 
 ## Progress log (newest first — update after every piece of work)
+* **2026-12-31, v4.1.0: the owner's list of the same day:**
+  * **Old names:** a trusted device kept the name it was approved with, on Windows and Android. Its key proves who it is, so the name in its hello counts now and is stored (`touchTrusted`, `TrustStore.touch`). A resumed session keeps the approved name on purpose (`TestResumeKeepsApprovedName`). In the app there is one name for both directions (*Your name* is only on the web page). The address book follows a device that is renamed unless the user named it (`aliasFor`, `host` in the entry); entries from before 4.1 are asked about once, after the session.
+  * **Renaming asked for an administrator** in administrator mode: a change of the name alone goes to the helper, which saves it (`onlyName`, `saveOwn`). After any Windows prompt the window comes to the front again (`serviceFront.back`).
+  * **"Offline" although it is on:** the app asked only the first broker that answered. Now all (`presence.js`), and hosts repeat "online" every 3 minutes; Android also corrects a late last will.
+  * **Left button:** a press or release that gets lost with nothing after it is sent again only after 0.4 s or more, and so long the button is held there. Six empty messages (`nop`) follow each one (`nudge` in `viewer.js`). Measured between two browsers, 10 % loss, 50 ms there and back: later than 0.2 s without them 48 of 480, with them 4 of 479.
+  * **End task** (taskbar, Task Manager) is the same as Exit now: the front sends its process number, the helper reads its exit code (`watchEndTask`). Windows' `EndTask` leaves 0, the Task Manager 1; MyDesk's own failures end with 3 (`exitFailed`), so a crash never switches the service off. **New code in the front must not exit with 0 or 1 without `front/quit`.**
+  * **Installer:** one page with *Install*, for this user, no administrator (`PrivilegesRequired=lowest`). A MyDesk that an administrator installed is updated in Program Files as before. The service, chosen in the app as *Administrator* (was *service mode*), still runs from Program Files and sets its firewall rule itself (`allowFirewall`).
+  * **Changed settings went unnoticed** when two saves fell in the same tick of the clock (up to 15 ms): the other process compared only the file's time. It compares the file itself too now (`configFile` in `auth.go`; every save makes a new file).
+  * **Tested:** all host, web and Android core tests; `service.yml` on throwaway PCs: End task both ways and a crash, a new install, an update with the service, uninstall, 4.0.0 with its service updated to this version.
+  * **Not tested:** the "End task" entry of a real Windows 11 taskbar (Windows' `EndTask` function was), whether Windows' firewall asks after an install without administrator, two real devices.
 * **2026-12-30, v4.0.0: the new look** (asked for by the owner on 2026-12-28, tried and approved by them on 2026-12-30). What the apps do is unchanged except where it says so. Rules, colours and movements: `DESIGN.md`.
   * **Every device is a place:** a picture drawn from its key (`place.js`), day when it is online, night when it is not. Connecting is a road between two places, then a "Connected" card that moves into the session bar.
   * **Settings** show one topic at a time, with what is set now beside each. **New there:** *Look* (like this device, day, night; `look.js`, kept on this device only; the Windows title bar follows). The change spreads from the button with a soft, glowing edge (`setLook` in `app.js`).

@@ -5,7 +5,7 @@ package main
 // desktop app, but the PC is hosted by the service: the window's API calls
 // go to the desktop helper's control server, and one request to it stays
 // open for the life of this process (front.go). End this process and every
-// remote session ends.
+// remote session ends, and the service with them.
 
 import (
 	"bufio"
@@ -53,10 +53,11 @@ type serviceFront struct {
 	sessions atomic.Int32
 	onState  func(frontState)
 	runAdmin func(args ...string) error // runs this program after a UAC prompt (tests replace it)
+	back     func()                     // the window comes to the front again: Windows leaves it behind the others after its prompt
 }
 
 func newServiceFront() *serviceFront {
-	return &serviceFront{endpoint: serviceUI, client: &http.Client{}, onState: func(frontState) {}, runAdmin: func(args ...string) error {
+	return &serviceFront{endpoint: serviceUI, client: &http.Client{}, onState: func(frontState) {}, back: func() {}, runAdmin: func(args ...string) error {
 		dir, err := installDir() // not this exe: a portable copy is in a folder other programs can write to
 		if err != nil {
 			return err
@@ -74,7 +75,9 @@ func (f *serviceFront) elevate(p *machinePatch) error {
 	if err != nil {
 		return err
 	}
-	if err := f.runAdmin("-machine", "-apply", path, "-apply-sum", sum); errors.Is(err, errUACDeclined) {
+	err = f.runAdmin("-machine", "-apply", path, "-apply-sum", sum)
+	f.back()
+	if errors.Is(err, errUACDeclined) {
 		return errors.New("Nothing was changed: Windows did not get administrator approval.")
 	} else if err != nil {
 		return errors.New("Nothing was changed: the settings could not be saved.")
@@ -111,6 +114,7 @@ func (f *serviceFront) request(ctx context.Context, method, path string) (*http.
 		return nil, err
 	}
 	req.Header.Set("X-MyDesk-UI", token)
+	req.Header.Set(frontPIDHeader, strconv.Itoa(os.Getpid()))
 	resp, err := f.client.Do(req)
 	if err == nil && resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
@@ -178,7 +182,7 @@ func (f *serviceFront) handler() http.Handler {
 		serveAutostart(w, r)
 		syncServiceStart()
 	})
-	(&machineSettings{elevate: f.elevate, name: f.deviceName, inUse: func() bool { return f.sessions.Load() > 0 }}).routes(mux)
+	(&machineSettings{direct: proxy, elevate: f.elevate, name: f.deviceName, inUse: func() bool { return f.sessions.Load() > 0 }}).routes(mux)
 	mux.Handle("/ui/api/", proxy)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -213,6 +217,7 @@ func runServiceFront(ctx context.Context, startHidden bool, watch func(context.C
 			syncServiceStart()
 		}
 	}()
+	f.back = a.show
 	f.onState = func(st frontState) { a.setSessions(formatID(st.ID), st.Sessions) }
 	go func() {
 		for gone := 0; ctx.Err() == nil; sleepCtx(ctx, time.Second) {

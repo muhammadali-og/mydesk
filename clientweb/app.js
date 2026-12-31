@@ -44,7 +44,7 @@ let attempt = 0;               // bumped to invalidate in-flight connect attempt
 let lastId = '';
 
 function clientName() {
-  const n = LS.get('name', '').trim() || (host && host.self().name) || '';
+  const n = (host ? host.self().name : LS.get('name', '').trim()) || '';       // an app has one name, for both directions
   return (n || 'MyDesk web client').slice(0, 64);
 }
 
@@ -399,6 +399,13 @@ $('authReq').addEventListener('click', async () => {
 $('authCancel').addEventListener('click', () => { attempt++; disconnect(''); });
 $('authRetry').addEventListener('click', () => { if (lastId) connectTo(lastId); });
 
+let renamed = null;            // a device whose name in the address book may be out of date: asked once, after the session
+async function askRenamed() {
+  const r = renamed;
+  renamed = null;
+  if (r && await ask(r.was + ' calls itself ' + r.name + ' now\n\nUse the new name in your address book too?', 'Use new name')) { book.upsert(r.id, { alias: r.name }); renderHome(); }
+}
+
 function onAuthMessage(m) {
   const c = conn;
   if (c.phase === 'resumewait') { onResumeAuth(c, m); return; }
@@ -410,11 +417,12 @@ function onAuthMessage(m) {
     const trusted = trustedOf(m);
     const old = book.findEntry(c.id);
     const patch = {
-      alias: old && old.alias ? old.alias : c.host,
+      alias: book.aliasFor(old, c.host), host: c.host,
       pub: c.hello.pub, fp: c.fp, lastConnected: Date.now(),
     };
     // With a device proof the host tells us whether this key is trusted now (absent = not trusted).
     if (c.sentDevice) patch.trustedUntil = trusted;
+    if (book.unsureName(old, c.host)) renamed = { id: c.id, was: old.alias, name: c.host };
     book.upsert(c.id, patch);
     startSession();
     const granted = ['input', 'clipboard', 'files', 'admin'].filter((k) => c.perm[k]).map((k) => ({ input: 'control', clipboard: 'clipboard', files: 'files', admin: 'administrator access' }[k]));
@@ -1609,6 +1617,7 @@ function enterHome() {
   if (currentTab === 'home') sortHome();
   startPresence();
   renderHome(false);
+  askRenamed();
 }
 function renderHome(moving = true) {
   if (currentScreen !== 'home') return;
@@ -1774,7 +1783,7 @@ function keepForNow() {
 const presence = createPresence({
   getBrokers: () => book.getBrokers(),
   onUpdate: (o) => {
-    if (Object.keys(raw).length && !Object.keys(o).length) keepForNow();
+    if (Object.keys(raw).some((id) => !(id in o))) keepForNow();
     raw = o;
     Object.assign(online, o);
     for (const id of waking.keys()) if (online[id]) { clearTimeout(waking.get(id).timer); waking.delete(id); }
@@ -2011,6 +2020,8 @@ detectBridge().then((bridge) => {
   setSaver(bridge.saveFile, bridge.openFile);
   if (bridge.corners) viewer.setCorners(bridge.corners);
   const sessionsTab = document.querySelector('.tab[data-tab="sessions"]');
+  $('nameRow').hidden = true;                      // it has a name already, under This device
+  $('netNote').textContent = 'How the devices find each other.';
   host = initHost(bridge, {
     onSwitch: (id, code) => connectTo(id, { support: code }),
     isSessionsTabOpen: () => currentTab === 'sessions' && currentScreen === 'home',

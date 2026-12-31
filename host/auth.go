@@ -45,7 +45,7 @@ type authManager struct {
 	mu        sync.Mutex
 	cfg       *Config
 	cfgPath   string // immutable copy of cfg.path
-	cfgMTime  time.Time
+	cfgFile   os.FileInfo
 	sessions  map[string]time.Time // token -> expiry
 	fails     map[string]*failRecord
 	now       func() time.Time
@@ -79,19 +79,21 @@ func newAuthManager(cfg *Config) *authManager {
 		now:       time.Now,
 		failDelay: failPenalty,
 	}
-	a.cfgMTime = a.configMTime()
+	a.cfgFile = a.configFile()
 	return a
 }
 
-func (a *authManager) configMTime() time.Time {
+// configFile says which file the settings are in now; nil: there is none.
+func (a *authManager) configFile() os.FileInfo {
 	if a.cfgPath == "" {
-		return time.Time{}
+		return nil
 	}
 	st, err := os.Stat(a.cfgPath)
 	if err != nil {
-		return time.Time{}
+		return nil
 	}
-	return st.ModTime()
+	os.SameFile(st, st) // Windows reads a file's identity only when it is asked for: ask before the next save
+	return st
 }
 
 // fileLock takes the cross-process config lock (configlock_windows.go) for
@@ -108,15 +110,16 @@ func (a *authManager) fileLock() (unlock func(), err error) {
 // Call with loginMu and the file lock held. A failed read is retried on the
 // next call (the time stamp is only taken after a good load).
 func (a *authManager) reloadIfChanged() error {
-	mt := a.configMTime()
-	if mt.IsZero() || mt.Equal(a.cfgMTime) {
+	st := a.configFile()
+	// each save makes a new file; two within a tick of the clock have the same time
+	if st == nil || a.cfgFile != nil && os.SameFile(st, a.cfgFile) && st.ModTime().Equal(a.cfgFile.ModTime()) {
 		return nil
 	}
 	c, err := loadConfig(filepath.Dir(a.cfgPath))
 	if err != nil {
 		return err
 	}
-	a.cfgMTime = mt
+	a.cfgFile = st
 	cur := a.config()
 	if !c.hasPassword() { // a file without a password never removes the current one
 		c.PassHash, c.Salt, c.Iter = cur.PassHash, cur.Salt, cur.Iter
@@ -127,7 +130,7 @@ func (a *authManager) reloadIfChanged() error {
 			c.Trusted = kept
 			if !a.readOnly { // the desktop helper: the service drops them in the file
 				if err := c.save(); err == nil {
-					a.cfgMTime = a.configMTime()
+					a.cfgFile = a.configFile()
 				}
 			}
 		}
@@ -230,7 +233,7 @@ func (a *authManager) apply(fn func(c *Config) error) (old, cur Config, err erro
 	a.mu.Lock()
 	a.cfg = &c
 	a.mu.Unlock()
-	a.cfgMTime = a.configMTime()
+	a.cfgFile = a.configFile()
 	a.notifySecurityChange(old, c)
 	if !bytes.Equal(old.PassHash, c.PassHash) || totpChanged(old, c) {
 		a.revokeAll()
@@ -248,7 +251,7 @@ func (a *authManager) reloadNow() {
 		return // the 3 s watch tries again
 	}
 	defer unlock()
-	a.cfgMTime = time.Time{}
+	a.cfgFile = nil
 	_ = a.reloadRetry() // on failure the 3 s watch tries again
 }
 

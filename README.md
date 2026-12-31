@@ -38,18 +38,18 @@ Install MyDesk on two devices and connect by **ID** over the internet, **free**:
 | Two-step codes for the password | ✅ any authenticator app, with backup codes |
 | Draw on the remote screen | ✅ show someone where to click |
 | Wake a sleeping PC | ✅ Wake-on-LAN through another of your devices on its network |
-| Lock, sign out, shut down, system info | ✅ (sign out, shut down and restart need service mode) |
+| Lock, sign out, shut down, system info | ✅ (sign out, shut down and restart need administrator mode) |
 | End idle sessions, lock when a session ends | ✅ Settings |
 | Switch sides, several viewers at once | ✅ |
 | Address book: who is online, groups, export and import | ✅ (presence via the brokers) |
 | PC user controls permissions and disconnects | ✅ |
 | Light and dark | ✅ like the device, or always day or night (*Settings → Look*) |
-| UAC / lock / login screen | ✅ with service mode (see "Service mode" below) |
+| UAC / lock / login screen | ✅ with administrator mode (see below) |
 | Administrator access only when somebody allows it | ✅ asked for during the session, answered at the PC |
 | Smooth video | ✅ up to 60 pictures a second. Windows: encoded by the graphics chip, the speed follows the connection. Android: hardware H.264 or VP8. Falls back to JPEG pictures |
 | The PC always shows who is connected | ✅ a bar on top of everything, with Disconnect. Closing MyDesk ends the session |
 | Privacy mode (black screen, block local input) | ✅ Windows 10 2004+ |
-| Remote restart, then auto-reconnect | ✅ in service mode |
+| Remote restart, then auto-reconnect | ✅ in administrator mode |
 | Trusted devices (connect with no one present) | ✅ change the time or remove them any time |
 | Device key protected at rest | ✅ Windows DPAPI |
 | Updates | ✅ Windows and Android: a daily check of GitHub Releases, installed from inside the app |
@@ -73,10 +73,11 @@ How AnyDesk was reverse-engineered: [docs/ANYDESK_RE.md](docs/ANYDESK_RE.md). Pr
   A signed release APK: set `MYDESK_KEYSTORE` (path to the release key) and `MYDESK_KEYSTORE_PASSWORD`, then run `:app:assembleRelease`.
 
 ## 2. Install on Windows
-Run **`MyDesk-Setup-<version>.exe`** from the [releases](https://github.com/muhammadali-og/mydesk/releases/latest). Options:
-* Start with Windows (on by default).
-* Firewall rule for direct connections (on by default).
-* *Install as Windows service* (off by default): lets you see and control the lock screen and UAC prompts.
+Run **`MyDesk-Setup-<version>.exe`** from the [releases](https://github.com/muhammadali-og/mydesk/releases/latest) and click **Install**. There is nothing to choose, and Windows doesn't ask for an administrator:
+* MyDesk is installed for you, gets a desktop shortcut and starts with Windows. All of that can be changed in its Settings.
+* To reach the PC at the lock screen or after a restart too, choose **Administrator** in Settings (see [below](#administrator-mode-uac--lock--login-screen)). Only then Windows asks.
+* An older MyDesk that an administrator installed (4.0.0 and before) is updated where it is, so there Windows still asks.
+* Windows' firewall may ask once about MyDesk. Either answer works: devices connect without a rule too, a rule only makes a direct connection easier in some networks.
 
 The **MyDesk app** then:
 * shows your **ID** (for example `1 968 122 273`), "Online" and your fingerprint;
@@ -88,7 +89,7 @@ While someone is connected, a **bar at the top of the screen** says who it is an
 
 Closing the window keeps MyDesk running in the **tray** (right-click: Open, Copy my ID, Start with Windows, Exit).
 
-**Exit** in the tray menu or under Settings **switches MyDesk off completely**: every session ends and nobody can connect any more, not even trusted devices, until you open MyDesk again. In service mode the PC then also stays unreachable after a restart, until somebody signs in with *Start with Windows* on, or opens MyDesk. Ending `mydesk.exe` in the Task Manager is not the same: the service then starts it again, so that the PC stays reachable. *Start with Windows* starts MyDesk again at the next sign-in. It is in Windows' own list too (Settings > Apps > Startup, or the Task Manager), and switching it off there works just as well.
+**Exit** in the tray menu or under Settings **switches MyDesk off completely**: every session ends and nobody can connect any more, not even trusted devices, until you open MyDesk again. In administrator mode the PC then also stays unreachable after a restart, until somebody signs in with *Start with Windows* on, or opens MyDesk. **End task** (on the taskbar or in the Task Manager) does the same. Closing the window does not, and after a crash MyDesk comes back by itself. *Start with Windows* starts MyDesk again at the next sign-in. It is in Windows' own list too (Settings > Apps > Startup, or the Task Manager), and switching it off there works just as well.
 
 Incoming requests pop up with **Allow full control / Allow viewing only / Reject**. **Copy link** next to your ID copies a link that opens MyDesk in the other person's browser with your ID filled in. They still need your yes or your password.
 
@@ -177,14 +178,14 @@ Windows' own prompts ("Do you want to allow this app to make changes?") and prog
 * **Let in with *Allow* or a support code:** without it. The mouse and keyboard work everywhere else. At such a window nothing happens, and the viewer reads why, with a button **Ask to allow**.
 * **The person at the PC answers** in a MyDesk prompt that the viewer can't click. The access ends with the session. It can also be ticked right away in the prompt for the incoming connection, and taken away again in the *Sessions* tab.
 * **With the password, and for trusted devices:** with it, because nobody may be there to answer. Switch that off under Settings, or elevated with `mydesk.exe -machine -unattended-admin off`.
-* **Needs service mode** on that PC. Without it, the same button offers to switch it on: the person there agrees, Windows asks them once, and the session comes back by itself. The PC then stays in service mode until you switch it off, and its password and trusted devices have to be set again.
+* **Needs administrator mode** on that PC. Without it, the same button offers to switch it on: the person there agrees, Windows asks them once, and the session comes back by itself. The PC then stays in service mode until you switch it off, and its password and trusted devices have to be set again.
 
 It is as strong as Windows' prompts on that PC: where they are switched off, it protects nothing.
 
-## Service mode (UAC / lock / login screen)
+## Administrator mode (UAC / lock / login screen)
 A normal program can't see or control the **lock screen, the sign-in screen or UAC prompts**: Windows puts them on a separate *secure desktop*. Installed as a service, MyDesk works like an installed AnyDesk, and the PC is reachable from boot, before anyone signs in.
 
-**Easiest way:** Settings → *Service mode and exit* → **Turn on service mode** (Windows asks for administrator approval; the PC keeps its ID). In service mode the same place has **Turn off service mode**. The desktop app's password and trusted devices are not carried over and are removed when you turn it on: set a password again under Settings, and approve your devices once more.
+**Easiest way:** Settings → *Administrator and exit* → **Administrator** (Windows asks for approval once; the PC keeps its ID). **Normal** in the same place goes back. The desktop app's password and trusted devices are not carried over and are removed when you turn it on: set a password again under Settings, and approve your devices once more.
 
 **When someone connects** without anyone clicking Accept (a trusted device or the password), Windows shows a notification ("MyDesk: a device connected"). Click it to open MyDesk and see or end the session.
 
@@ -197,6 +198,7 @@ From an **elevated** PowerShell (*Run as administrator*):
 This:
 * copies the program to `C:\Program Files\MyDesk\mydesk.exe` (a SYSTEM service must never run from a folder users can write to);
 * imports your device key and name (**not the password**) from `%AppData%\MyDesk` into `C:\ProgramData\MyDesk`, which only SYSTEM and Administrators can read, so the PC keeps its ID;
+* adds a Windows Firewall rule for that program;
 * registers and starts the `MyDesk` service (automatic start, restarts on failure);
 * allows services to send **Ctrl+Alt+Del** (policy `SoftwareSASGeneration`; the old value is restored on uninstall).
 
@@ -206,7 +208,7 @@ Afterwards:
 |---|---|
 | Open the control window | `mydesk.exe -ui` (or just `mydesk.exe`: it notices the service and opens its window) |
 | Set the unattended password | Settings in the window (Windows asks for administrator approval), or elevated: `mydesk.exe -machine -set-password` |
-| Change the name (or the optional relay server) | Settings in the window, or elevated: `mydesk.exe -machine -name "Home PC"` (`-server …`, `-server-key …`) |
+| Change the name | Settings in the window (no administrator needed), or elevated: `mydesk.exe -machine -name "Home PC"` (`-server …`, `-server-key …`) |
 | Trusted devices | Trust a device in the MyDesk prompt on the PC when you allow it (pick 1, 7 or 30 days, or Always). Elevated: `mydesk.exe -machine -trusted` lists them, `-untrust <device ID or key>`, `-untrust-all`, `-trust on\|off`, `-trust-remember on\|off` (`-trust-remember-days 7\|30\|90\|0`) |
 | Switch off until you open MyDesk again | **Exit** in the tray menu or Settings (no administrator needed) |
 | Remove | elevated: `mydesk.exe -service uninstall` (settings stay in `C:\ProgramData\MyDesk`; delete that folder to forget the ID) |
@@ -242,7 +244,7 @@ Under *Settings → Connecting to others → Network servers*:
 * **Copy and paste:** copy on one side (Ctrl+C, or right-click → Copy) and paste on the other with Ctrl+V. Text, pictures, files and folders work both ways between two PCs in the MyDesk app.
   * From the remote PC, up to 100 MB come over by themselves. For more, press **Copy to this PC** on the card that appears. To the remote PC, Ctrl+V sends any size (up to 4 GB a file).
   * **A card shows each copy:** the file, how many of how many, the size, the speed, the time left, and Cancel. If something can't be copied, it says why.
-  * After a lost connection the copy starts again at its first file (not when that PC is in service mode: there you connect and copy again).
+  * After a lost connection the copy starts again at its first file (not when that PC is in administrator mode: there you connect and copy again).
   * Up to 2000 files at once; empty folders are left out. A browser can't put files on your clipboard, so there they are offered as downloads.
   * A password that a password manager marks as hidden is never sent.
   * Connecting changes neither clipboard. Switch sharing off under *Clipboard* in the toolbar.
@@ -290,7 +292,7 @@ go test ./...                                   # unit + crypto + Go/JS interop
 go test -tags public -run "Public|P2P" -v .     # real P2P over the free brokers + STUN
 go test -tags e2e -run E2E -v .                 # LAN mode on the real desktop
 $env:MYDESK_DIAL_ID='1234567890'; go test -tags public -run DialDevice -v .   # this PC -> another device (accept it there)
-cd ..\clientweb; node p2p.test.mjs; node ui.test.mjs                         # web app
+cd ..\clientweb; node p2p.test.mjs; node ui.test.mjs; node presence.test.mjs                         # web app
 cd ..\android; .\gradlew.bat :core:test -PskipLive :app:lintDebug           # Android core + lint
 ```
 

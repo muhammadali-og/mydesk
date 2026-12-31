@@ -1,9 +1,9 @@
-# Exit and administrator access with a real Windows service. They can't be tested on a PC that is in use.
+# Exit, administrator access and the installer with a real Windows service. They can't be tested on a PC that is in use.
 name: Service test
 
 on:
   push:
-    paths: ['host/service*.go', 'host/admin*.go', 'host/input*.go', 'host/mouse*.go', 'scripts/test-service.ps1', 'scripts/test-admin.ps1', '.github/workflows/service.yml']
+    paths: ['host/service*.go', 'host/front*.go', 'host/auth.go', 'host/admin*.go', 'host/input*.go', 'host/mouse*.go', 'installer/**', 'scripts/test-*.ps1', '.github/workflows/service.yml']
     branches-ignore: ['main']
 
 permissions:
@@ -35,3 +35,17 @@ jobs:
         run: |
           scripts\build.ps1 -SkipTests
           scripts\test-admin.ps1
+
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: host/go.mod
+      - run: choco install innosetup --no-progress -y
+      - shell: pwsh
+        run: |
+          scripts\build.ps1 -SkipTests
+          scripts\test-installer.ps1

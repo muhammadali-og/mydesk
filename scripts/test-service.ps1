@@ -69,4 +69,45 @@ if ((AsUser "$env:WINDIR\System32\sc.exe" @('control', 'MyDesk', '202')) -ne 0) 
 Expect 'switched on again' Running Auto
 & dist\mydesk.exe -service install | Out-Host
 Expect 'installing turns it on' Running Auto
+
+# End task: MyDesk is gone completely, whichever way Windows ends it
+Add-Type 'using System; using System.Runtime.InteropServices; public class U {
+  [DllImport("user32.dll")] public static extern bool EndTask(IntPtr h, bool shutdown, bool force);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); }'
+function Front {                                 # the window's process, linked to the service
+  for ($i = 0; $i -lt 60; $i++) {
+    $f = Get-CimInstance Win32_Process -Filter "Name='mydesk.exe'" | Where-Object CommandLine -Like '*--minimized*' | Select-Object -First 1
+    if ($f) { Start-Sleep 10; if (Get-Process -Id $f.ProcessId -ErrorAction SilentlyContinue) { return $f.ProcessId } }
+    Start-Sleep -Milliseconds 500
+  }
+  Get-Content C:\ProgramData\MyDesk\helper.log -Tail 30 -ErrorAction SilentlyContinue | Out-Host
+  throw 'no window of the service'
+}
+foreach ($how in 'the Task Manager', 'the taskbar', 'a crash') {
+  Start-Process $exe '--minimized' | Out-Null
+  $id = Front
+  if ($how -eq 'the taskbar') {
+    Start-Process $exe | Out-Null                # opened by a person: started hidden it has no window yet
+    $h = [IntPtr]::Zero; [uint32]$owner = 0
+    $seen = @()
+    for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) {
+      Start-Sleep -Milliseconds 500
+      do {
+        $h = [U]::FindWindowEx([IntPtr]::Zero, $h, 'wailsWindow', [NullString]::Value); [void][U]::GetWindowThreadProcessId($h, [ref]$owner); $seen += "$h of $owner"
+      } while ($h -ne [IntPtr]::Zero -and $owner -ne $id)
+    }
+    if ($h -eq [IntPtr]::Zero) {
+      Get-CimInstance Win32_Process -Filter "Name='mydesk.exe'" | Format-Table ProcessId, ParentProcessId, SessionId, CommandLine -AutoSize | Out-String -Width 200 | Out-Host
+      Get-Content "$env:APPDATA\MyDesk\mydesk.log" -Tail 25 -ErrorAction SilentlyContinue | Out-Host
+      throw "the window of $id was not found from session $((Get-Process -Id $PID).SessionId): $seen"
+    }
+    Start-Sleep 5                                # its page is loaded
+    [void][U]::EndTask($h, $false, $true)
+  } elseif ($how -eq 'the Task Manager') { taskkill /F /PID $id | Out-Host }
+  else { Stop-Process -Id $id -Force; Start-Sleep 8; Expect 'a window that failed does not stop it' Running Auto; continue }     # exit code -1, as when WebView2 fails
+  Expect "ended from $how" Stopped Manual
+  if ((AsUser $exe @('-service', 'start')) -ne 0) { throw 'a user cannot start it again' }
+  Expect 'opened again' Running Auto
+}
 & $exe -service uninstall | Out-Host

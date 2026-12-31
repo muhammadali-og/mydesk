@@ -43,7 +43,7 @@ var (
 type trustedDevice struct {
 	Pub      string `json:"pub"`  // std base64 SPKI DER of the device key
 	ID       string `json:"id"`   // deriveID(SPKI), shown to the host user
-	Name     string `json:"name"` // the name the host user approved
+	Name     string `json:"name"` // what it called itself last
 	Perm     perms  `json:"perm"`
 	Added    int64  `json:"added"`              // unix s
 	Until    int64  `json:"until"`              // unix s; 0 = no expiry
@@ -456,18 +456,21 @@ func (s *server) clearTrusted() error {
 
 // touchTrusted records a device sign-in. The file is written at most once a
 // minute per entry, so last_used has minute precision.
-func (s *server) touchTrusted(dev *deviceKey) {
+func (s *server) touchTrusted(dev *deviceKey, name string) {
 	now := s.auth.now().Unix()
 	d, ok := findTrusted(s.auth.config().Trusted, dev.pub, now)
-	if !ok || now-d.LastUsed < trustTouchGap {
+	if !ok || d.Name == name && now-d.LastUsed < trustTouchGap {
 		return
+	}
+	if d.Name != name {
+		s.logf("trusted device %s (%s) is called %s now", d.Name, d.ID, name)
 	}
 	err := s.auth.update(func(c *Config) error {
 		out := make([]trustedDevice, len(c.Trusted))
 		copy(out, c.Trusted)
 		for i := range out {
 			if out[i].Pub == dev.pub {
-				out[i].LastUsed = now
+				out[i].LastUsed, out[i].Name = now, name
 			}
 		}
 		c.Trusted = out

@@ -158,15 +158,16 @@ class TrustProtocolTest {
         assertEquals("interactive", t.getString("via")); assertTrue(t.getJSONObject("perm").getBoolean("input"))
         c1.bye()
 
-        // later: the trusted device connects with a different hello name and gets in with no prompt
-        val c2 = h.connect("Somebody else")
+        // later: the trusted device has a new name and gets in with no prompt
+        val c2 = h.connect("Ali's new phone")
         val ok2 = c2.auth(c2.proof(k, device()))
         assertEquals("auth_ok", ok2.getString("t"))
         assertTrue(ok2.getJSONObject("perm").getBoolean("input"))
         assertEquals(ok1.getJSONObject("trusted").getLong("until"), ok2.getJSONObject("trusted").getLong("until"))
         assertEquals(1, h.ui.asks.get())
         val s2 = h.sessions().getJSONObject(0)
-        assertEquals("Ali's phone", s2.getString("name")) // stored approved name, never the new hello's
+        assertEquals("Ali's new phone", s2.getString("name"))
+        assertEquals("Ali's new phone", h.trusted().getJSONObject(0).getString("name"))
         assertEquals(expectedId, s2.getString("device_id"))
         assertTrue(s2.has("trusted_until"))
         assertEquals("trusted", h.state().getJSONArray("history").getJSONObject(0).getString("mode"))
@@ -377,7 +378,7 @@ class TrustProtocolTest {
         val h = Harness()
         val k = TestDeviceKey()
         h.host.trust.grant(DeviceIdentity(k.spki, Mdp.deriveId(k.spki)), "Ali's phone", Perm.FULL, 30, "interactive")
-        val c1 = h.connect("whatever")
+        val c1 = h.connect("Ali's phone")
         val ok1 = c1.auth(c1.proof(k, device()))
         val ticket = ok1.getString("resume")
         assertTrue(c1.auth.getBoolean("resume"))

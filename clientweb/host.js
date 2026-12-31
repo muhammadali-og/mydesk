@@ -13,13 +13,10 @@ import { qrSvg } from './qr.js';
 
 const POLL_MS = 1000;
 const CHAT_KEEP = 200;
-const SERVICE_OFF_TEXT = 'Off. Turn it on to reach this PC at the Windows sign-in screen, after a restart and, when you allow it, in administrator (UAC) prompts.';
-const SERVICE_ON_TEXT = 'On. MyDesk runs as a Windows service and works at the sign-in screen and after a restart. UAC prompts and programs run as administrator are only for sessions with administrator access.';
-const SERVICE_ON_CONFIRM = 'Turn on service mode?\n\nWindows asks for administrator approval. MyDesk then restarts as a service with the same ID; open sessions end.\n\n'
-  + 'Your trusted devices and unattended password are not carried over, and they are removed here too: approve your devices once more '
-  + '(set a password again here in Settings).';
-const SERVICE_OFF_CONFIRM = 'Turn off service mode?\n\nWindows asks for administrator approval. Open sessions end, '
-  + 'and MyDesk restarts as a normal app (it no longer works at the sign-in screen).';
+const ADMIN_ON_CONFIRM = 'Switch to Administrator?\n\nWindows asks for your approval. MyDesk then starts again with the same ID; open sessions end.\n\n'
+  + 'For safety, your trusted devices and the password are removed: allow your devices once more, and set the password again here in Settings.';
+const ADMIN_OFF_CONFIRM = 'Switch to Normal?\n\nWindows asks for your approval. Open sessions end and MyDesk starts again. '
+  + 'This PC can then be reached only while someone is signed in to Windows.';
 
 /**
  * @param {object} bridge HostBridge (see PLAN_NATIVE.md)
@@ -366,7 +363,7 @@ export function initHost(bridge, hooks) {
         x.perm = next;   // a second switch may follow before the next poll: it must not bring this one back
         run(() => bridge.setPerm(x.sid, next)).then((r) => { if (!r) sessSig = ''; });   // refused: show what is true again
       });
-      const hint = noFolder ? 'Share a folder in Settings first.' : !admin ? '' : vm.admin ? 'Windows’ own prompts and programs run as administrator' : 'Needs service mode, see Settings.';
+      const hint = noFolder ? 'Share a folder in Settings first.' : !admin ? '' : vm.admin ? 'Windows’ own prompts and programs run as administrator' : 'Choose Administrator in Settings first.';
       const sm = hint ? el('small', { text: hint }) : null;
       const text = el('span', { class: 'switch-text' }, [el('b', { text: label })].concat(sm ? [sm] : []));
       perms.appendChild(el('label', { class: 'switch-row opt' }, [el('i', { class: 'tile' }, [icon(pic)]), text, cb, el('span', { class: 'switch', 'aria-hidden': 'true' })]));
@@ -621,7 +618,7 @@ export function initHost(bridge, hooks) {
     say('hostSettings', vm.name);
     say('folderCard', vm.folders && vm.folders.length ? vm.folders.length + ' shared' : 'None');
     say('updCard', up ? up.version + ' is ready' : vm.version);
-    say('svcCard', isDesktop && vm.serviceSwitch.available ? 'Service mode ' + (vm.managed ? 'on' : 'off') : '');
+    say('svcCard', isDesktop && vm.serviceSwitch.available ? (vm.managed ? 'Administrator' : 'Normal') : '');
     $('updVer').textContent = 'MyDesk ' + vm.version;
     if (!$('hsUpdTxt').textContent && up) $('hsUpdTxt').textContent = isThere(up.version);
     $('hsService').hidden = !(vm.managed || locked);
@@ -664,30 +661,31 @@ export function initHost(bridge, hooks) {
     $('svcCard').hidden = $('smRow').hidden && $('exitRow').hidden;
   }
 
-  // Service mode on/off (Windows). Both ways Windows asks for administrator approval.
-  let smAskedAt = 0; // turning off: the prompt belongs to another process, so remember the click for a while
+  // Normal or Administrator (Windows): the second is service mode. Both ways Windows asks for administrator approval.
+  let smAskedAt = 0; // back to Normal: the prompt belongs to another process, so remember the click for a while
   function renderServiceMode() {
     const sw = vm.serviceSwitch;
     $('smRow').hidden = !(isDesktop && sw.available && typeof bridge.setServiceMode === 'function');
     if ($('smRow').hidden) return;
     const waiting = sw.busy || (vm.managed && Date.now() - smAskedAt < 60000);
-    $('smText').textContent = waiting
-      ? 'Waiting for administrator approval: answer the Windows prompt on this PC (it may be flashing in the taskbar).'
-      : vm.managed ? SERVICE_ON_TEXT : SERVICE_OFF_TEXT;
-    $('smBtn').textContent = vm.managed ? 'Turn off service mode' : 'Turn on service mode';
-    $('smBtn').disabled = waiting;
+    for (const [id, on] of [['smNormal', false], ['smAdmin', true]]) {
+      $(id).setAttribute('aria-pressed', String(vm.managed === on));
+      $(id).disabled = waiting;
+    }
+    $('smWait').hidden = !waiting;
     if (!waiting && sw.error) $('smErr').textContent = sw.error;
   }
-  $('smBtn').addEventListener('click', async () => {
-    const on = !vm.managed;
-    if (!await ask(on ? SERVICE_ON_CONFIRM : SERVICE_OFF_CONFIRM, on ? 'Turn on' : 'Turn off')) return;
+  async function setAdminMode(on) {
+    if (on === vm.managed || !await ask(on ? ADMIN_ON_CONFIRM : ADMIN_OFF_CONFIRM, on ? 'Administrator' : 'Normal')) return;
     $('smErr').textContent = '';
     try {
       await bridge.setServiceMode(on);
       if (!on) smAskedAt = Date.now(); // "on" reports its progress in the state (busy, error)
       renderServiceMode();
     } catch (e) { $('smErr').textContent = e.message || String(e); }
-  });
+  }
+  $('smNormal').addEventListener('click', () => setAdminMode(false));
+  $('smAdmin').addEventListener('click', () => setAdminMode(true));
   $('exitRow').hidden = !can('exitApp');
   $('exitBtn').addEventListener('click', async () => {
     if (!await ask('Exit MyDesk?\n\nNobody can connect to this PC, trusted devices neither, until MyDesk is opened here again.' +

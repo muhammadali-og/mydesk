@@ -129,7 +129,7 @@ export function trustOffer(trust, deviceId, managed = false) {
   // Service mode: only the SYSTEM prompt on this PC (or an administrator) can grant trust, never this window.
   return managed ? 'prompt' : 'offer';
 }
-export const TRUST_PROMPT_HINT = 'Service mode: a device can be trusted only in the MyDesk prompt on this PC, when its request is allowed.';
+export const TRUST_PROMPT_HINT = 'Administrator mode: a device can be trusted only in the MyDesk prompt on this PC, when its request is allowed.';
 
 /** A trust expiry (unix s, 0 = never) -> "Never expires" / "Expires in 3 days" / "Expired". */
 export function fmtExpiry(until, nowSec) {

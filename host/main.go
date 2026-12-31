@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -179,7 +180,7 @@ func main() {
 	if *background || gui {
 		// Libraries (Wails, WebView2) log through the standard logger; without this their
 		// startup errors go to a stderr nobody sees and the app just vanishes.
-		log.SetOutput(logW)
+		log.SetOutput(failLog{logW})
 	}
 
 	tc := trustCLI{list: *trustedList, untrust: *untrust, untrustAll: *untrustAll,
@@ -573,11 +574,30 @@ func printBanner(w io.Writer, scheme, bind string, port int, generated string, v
 
 const webView2Hint = "\n\nThe Microsoft Edge WebView2 runtime is required (https://go.microsoft.com/fwlink/p/?LinkId=2124703)."
 
+// exitFailed is the exit code of a failure: 0 and 1 are what a process gets
+// that a person ends (watchEndTask).
+const exitFailed = 3
+
+// failLog gives log.Fatal, which Wails uses, that exit code too.
+type failLog struct{ io.Writer }
+
+func (w failLog) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	pc := make([]uintptr, 16)
+	for fs, more := runtime.CallersFrames(pc[:runtime.Callers(2, pc)]), true; more; {
+		var f runtime.Frame
+		if f, more = fs.Next(); strings.HasPrefix(f.Function, "log.Fatal") {
+			os.Exit(exitFailed)
+		}
+	}
+	return n, err
+}
+
 func fatal(logger *log.Logger, format string, args ...any) {
 	if logger != nil {
 		logger.Printf("FATAL: "+format, args...)
 	} else {
 		fmt.Fprintf(os.Stderr, "FATAL: "+format+"\n", args...)
 	}
-	os.Exit(1)
+	os.Exit(exitFailed)
 }

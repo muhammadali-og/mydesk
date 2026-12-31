@@ -815,7 +815,7 @@ var powerKinds = []string{"restart", "signout", "shutdown"}
 // or sign-out, before anyone signs in. The hello offers it only then.
 func (ss *session) powerPC(kind string) {
 	if ss.srv.power == nil {
-		ss.sendJSON(map[string]string{"t": "error", "msg": "This needs MyDesk's service mode on the PC"})
+		ss.sendJSON(map[string]string{"t": "error", "msg": "For this, the PC needs Administrator chosen in MyDesk's Settings"})
 		return
 	}
 	ss.srv.logf("%s requested by %s (%s)", kind, ss.info.Name, ss.info.IP)

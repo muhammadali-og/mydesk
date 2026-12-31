@@ -127,6 +127,9 @@ func (p *p2pService) brokerLoop(ctx context.Context, url string) {
 // presenceFixGap limits how often a stale "offline" is corrected (brokerSession).
 const presenceFixGap = 5 * time.Second
 
+// presenceAgain: "online" is said again this often, as a public broker may forget it.
+const presenceAgain = 3 * time.Minute
+
 func (p *p2pService) brokerSession(ctx context.Context, url string) error {
 	will := &mqttWill{Topic: p.topicPresence(), Payload: []byte("0"), Retain: true}
 	c, err := mqttDial(ctx, url, will, 30*time.Second)
@@ -162,12 +165,18 @@ func (p *p2pService) brokerSession(ctx context.Context, url string) error {
 		lastFix, fixLater = time.Now(), nil
 		return c.Publish(ctx, p.topicPresence(), []byte("1"), true)
 	}
+	again := time.NewTicker(presenceAgain)
+	defer again.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-c.Done():
 			return c.Err()
+		case <-again.C:
+			if err := fix(); err != nil {
+				return err
+			}
 		case <-fixLater:
 			if err := fix(); err != nil {
 				return err

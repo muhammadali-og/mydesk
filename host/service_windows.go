@@ -29,6 +29,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -669,6 +670,9 @@ func installService(importFrom, keepID string) error {
 	if err := allowUsersToStart(s.Handle); err != nil {
 		fmt.Println("  warning: opening MyDesk after Exit will need an administrator:", err)
 	}
+	if err := allowFirewall(target); err != nil {
+		fmt.Println("  warning: firewall rule:", err)
+	}
 	if err := enableSoftwareSAS(); err != nil {
 		fmt.Println("  warning: could not allow Ctrl+Alt+Del for services:", err)
 	}
@@ -696,6 +700,22 @@ func installService(importFrom, keepID string) error {
 	}
 	fmt.Println("  Control window:      mydesk.exe -ui")
 	fmt.Println("  If you set up the user-mode autostart before, remove it:  scripts\\uninstall-autostart.ps1")
+	return nil
+}
+
+// allowFirewall lets other devices reach exe directly, as the installer does.
+// Windows can't ask anybody for a service.
+func allowFirewall(exe string) error {
+	_ = netsh("delete", "rule", "name=MyDesk", "program="+exe) // there may be none
+	return netsh("add", "rule", "name=MyDesk", "dir=in", "action=allow", "program="+exe, "enable=yes", "profile=any")
+}
+
+func netsh(args ...string) error {
+	cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "netsh.exe"), append([]string{"advfirewall", "firewall"}, args...)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }
 
@@ -862,8 +882,11 @@ func uninstallService() error {
 		removeOldExes(exe)
 		if self, _ := os.Executable(); strings.EqualFold(filepath.Clean(self), filepath.Clean(exe)) {
 			fmt.Println("  Delete", idir, "after this program exits.")
-		} else if err := os.Remove(exe); err == nil {
-			os.Remove(idir)
+		} else {
+			_ = netsh("delete", "rule", "name=MyDesk", "program="+exe)
+			if waitFor(10*time.Second, func() bool { err := os.Remove(exe); return err == nil || errors.Is(err, os.ErrNotExist) }) { // its window closes itself a moment after the service
+				os.Remove(idir)
+			}
 		}
 	}
 	if dir, err := machineConfigDir(); err == nil {

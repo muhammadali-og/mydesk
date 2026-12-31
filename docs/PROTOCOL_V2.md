@@ -179,9 +179,10 @@ H→C {"t":"trusted","until":<unix s>|0|-1}         in a session: trust granted 
 
 **Host trust store** (persisted with the config; the machine config in service mode):
 ```
-{"pub":"<b64 SPKI>","id":"<device_id>","name":"<name the host user approved>","perm":{"input":…,"clipboard":…,"files":…},
+{"pub":"<b64 SPKI>","id":"<device_id>","name":"<what the device calls itself>","perm":{"input":…,"clipboard":…,"files":…},
  "added":<unix s>,"until":<unix s>|0,"last_used":<unix s>,"via":"interactive"|"password"|"session","no_admin":true}
 ```
+`name`: the one of the last sign-in. The device proves its key, so a new name in its hello replaces the stored one; a **resumed** session keeps the name that was approved (a ticket proves no key).
 `no_admin`: trusted without administrator access (B4b). Missing, as in every entry before 3.7, means the device has it, as it had then. It is not part of the stored `perm`.
 **Host rules:**
 * **Granting trust** needs a verified device proof in the request or session, and can only happen in one of three ways:

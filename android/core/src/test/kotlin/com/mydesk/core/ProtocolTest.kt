@@ -337,7 +337,8 @@ class HandshakeAndSessionTest {
         assertEquals(listOf("dblclick:99,129", "key:Back", "key:Back", "text:hi", "edit:v"), input.events.toList())
         assertEquals(1L, host.chat.last())
         assertTrue(host.chatSince(0).contains("hello phone"))
-        assertTrue(ui.notices.any { it.startsWith("chat ") && "hello phone" in it })
+        val told = System.currentTimeMillis() + 5000 // the notice follows the message a moment later
+        while (ui.notices.none { it.startsWith("chat ") && "hello phone" in it }) { assertTrue(System.currentTimeMillis() < told); Thread.sleep(10) }
         // host -> client chat + perm change
         val sid = JSONObject(host.stateJson()).getJSONArray("sessions").getJSONObject(0).getString("sid")
         assertTrue(host.sendChat(sid, "hi back"))

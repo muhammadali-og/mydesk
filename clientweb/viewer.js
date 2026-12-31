@@ -279,8 +279,19 @@ export const kbdFocused = () => document.activeElement === kbd;
 
 const send = (o) => sender(o);
 function sendInput(o) {
-  if (o.t !== 'mm' && o.t !== 'wh') comp.fixed = [...comp.sent].length;   // a click or a key may have moved the caret there: what was typed before it stays
-  return isViewOnly() ? false : sender(o);
+  const often = o.t === 'mm' || o.t === 'wh';
+  if (!often) comp.fixed = [...comp.sent].length;   // a click or a key may have moved the caret there: what was typed before it stays
+  if (isViewOnly()) return false;
+  if (!often) nudge();
+  return sender(o);
+}
+// A lost message is sent again as soon as three later ones arrive, else only after 0.4 s or more: so long a button whose
+// release was lost stays pressed there. So a few empty messages follow each press and release; hosts ignore them.
+// Measured with 10 % loss: without them 1 in 10 came later than 0.2 s, with three 1 in 20, with six 1 in 100.
+let nudges = [];
+function nudge() {
+  nudges.forEach(clearTimeout);
+  nudges = [8, 16, 26, 40, 60, 90].map((ms) => setTimeout(() => sender({ t: 'nop' }), ms));
 }
 
 export function setPermInput(b) {
@@ -804,6 +815,7 @@ function releaseAll() {
 }
 export function releaseHeld() {
   clearTimeout(tapTimer); tapDown = false;
+  if (heldButtons.size) nudge();
   for (const b of Array.from(heldButtons)) { heldButtons.delete(b); sender({ t: 'mu', b }); }
   releaseKeys();
 }
